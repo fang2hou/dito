@@ -10,15 +10,13 @@ use gpui_kit::*;
 use super::hover::is_hovered_in;
 use super::primitives::white;
 use super::scope::{self, ScopeHandle, motion_scope};
-use super::tip_bubble::{TIP_BUBBLE_H, TipColors, paint_shared, tip_bubble};
-use super::tween::tweened_at;
+use super::tip_bubble::{TIP_BUBBLE_H, TipColors, paint_shared};
 use crate::Palette;
 
 use motion::{Geometry, TooltipMotion};
 
 const TIP_GAP: f32 = 6.;
 const TIP_RISE: f32 = 6.;
-const TIP_MS: u64 = 150;
 const TIP_FROM: f32 = 0.8;
 
 struct Anchor {
@@ -161,10 +159,19 @@ impl WindowTips {
         {
             motion.dismiss(Instant::now());
         }
-        let target = self.anchors.iter().rev().filter_map(Weak::upgrade).find(|anchor| {
-            let anchor = anchor.borrow();
-            anchor.frame == frame && anchor.requested()
-        });
+        let target = self
+            .anchors
+            .iter()
+            .rev()
+            .filter_map(Weak::upgrade)
+            .filter(|anchor| {
+                let anchor = anchor.borrow();
+                anchor.frame == frame && anchor.requested()
+            })
+            .min_by_key(|anchor| {
+                let anchor = anchor.borrow();
+                !(anchor.above && anchor.explicit == Some(true))
+            });
         let now = Instant::now();
         let reduced = super::motion::reduce_motion();
         if let Some(target) = &target {
@@ -228,20 +235,25 @@ impl WindowTips {
 }
 
 pub fn tip_above(p: &Palette, id: &ElementId) -> AnyElement {
+    above_anchor(p, id.clone(), None)
+}
+
+fn above_anchor(p: &Palette, id: ElementId, explicit: Option<(SharedString, bool)>) -> AnyElement {
     let scope = motion_scope();
     let (label, epoch) = scope
         .registry()
         .map(|registry| {
             let registry = registry.borrow();
-            (registry.tips.get(id).cloned().unwrap_or_default(), registry.tip_epoch)
+            (registry.tips.get(&id).cloned().unwrap_or_default(), registry.tip_epoch)
         })
         .unwrap_or_default();
     let (bg, fg) = if p.dark { (p.side, white()) } else { (p.hud_bg, p.text) };
+    let (label, explicit) = explicit.map_or((label, None), |(label, on)| (label, Some(on)));
     anchor_marker(Anchor {
         scope,
-        id: id.clone(),
+        id,
         epoch,
-        explicit: None,
+        explicit,
         frame: 0,
         label,
         bounds: Bounds::default(),
@@ -277,16 +289,9 @@ pub fn tip_pop_with(p: &Palette, id: ElementId, label: SharedString, on: bool, b
         .into_any_element()
 }
 
+/// A Settings notice takes priority over a hover tip in the same window.
 pub fn tip_pop(p: &Palette, id: ElementId, label: SharedString, on: bool) -> AnyElement {
-    let scope = motion_scope();
-    let p = *p;
-    let reduced = super::motion::reduce_motion();
-    let (bg, fg) = if p.dark { (p.side, white()) } else { (p.hud_bg, p.text) };
-    tweened_at(scope, id, if on { 1. } else { 0. }, TIP_MS, move |v| {
-        let v = 1. - (1. - v).powi(3);
-        let k = if reduced { 1. } else { TIP_FROM + (1. - TIP_FROM) * v };
-        div().mt(px(if reduced { 0. } else { (1. - v) * TIP_RISE })).child(tip_bubble(&p, &label, k, v, bg, fg))
-    })
+    above_anchor(p, id, Some((label, on)))
 }
 
 /// Called during the control's build, so the label always matches the rendered language.

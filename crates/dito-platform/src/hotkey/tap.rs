@@ -25,6 +25,7 @@ pub enum HotkeyError {
 /// Dropping it stops the thread.
 pub struct HotkeyService {
     machine: Arc<Mutex<Machine>>,
+    actions: Sender<Action>,
     stop: Arc<AtomicBool>,
 }
 
@@ -33,6 +34,7 @@ impl HotkeyService {
         let machine = Arc::new(Mutex::new(Machine::new(shortcut)));
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel::<Action>();
+        let actions = tx.clone();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), HotkeyError>>();
         let (m2, s2) = (machine.clone(), stop.clone());
         std::thread::Builder::new()
@@ -40,23 +42,21 @@ impl HotkeyService {
             .spawn(move || run_tap(m2, s2, tx, ready_tx))
             .map_err(|e| HotkeyError::Thread(e.to_string()))?;
         ready_rx.recv_timeout(Duration::from_secs(5)).map_err(|_| HotkeyError::Thread("timed out".into()))??;
-        Ok((Self { machine, stop }, rx))
+        Ok((Self { machine, actions, stop }, rx))
     }
 
-    pub fn set_shortcut(&self, s: Shortcut) {
-        self.machine.lock().expect("hotkey machine lock").set_shortcut(s);
-    }
-
-    /// A second shortcut, reported as [`Action::CommandDown`] and [`Action::CommandUp`]; `None` turns it off. The two
-    /// shortcuts never fire together, and when both are the same the main one wins.
-    pub fn set_command_shortcut(&self, s: Option<Shortcut>) {
-        self.machine.lock().expect("hotkey machine lock").set_command_shortcut(s);
-    }
-
-    /// The Tools window's shortcut, reported as [`Action::ToolsPressed`] once per press; `None` turns it off. It is
-    /// inert while it is the dictation or the command shortcut's key.
-    pub fn set_tools_shortcut(&self, s: Option<Shortcut>) {
-        self.machine.lock().expect("hotkey machine lock").set_tools_shortcut(s);
+    pub fn set_shortcuts(
+        &self,
+        main: Shortcut,
+        command: Option<Shortcut>,
+        secondary_main: Option<Shortcut>,
+        secondary_command: Option<Shortcut>,
+        tools: Option<Shortcut>,
+    ) {
+        let mut machine = self.machine.lock().expect("hotkey machine lock");
+        if let Some(action) = machine.set_shortcuts(main, command, secondary_main, secondary_command, tools) {
+            let _ = self.actions.send(action);
+        }
     }
 
     /// The next shortcut the user presses is reported as [`Action::Captured`]; Esc reports `CaptureCancelled`.
@@ -145,7 +145,8 @@ fn tap_callback(
             }
             _ => return CallbackResult::Keep,
         };
-        let out = machine.lock().expect("hotkey machine lock").feed(raw, Instant::now());
+        let mut machine = machine.lock().expect("hotkey machine lock");
+        let out = machine.feed(raw, Instant::now());
         for a in out.actions {
             let _ = tx.send(a);
         }

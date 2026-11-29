@@ -1795,15 +1795,14 @@ async fn in_hold_mode_a_command_started_with_the_modifier_first_ends_on_release(
 }
 
 #[tokio::test]
-async fn in_hold_mode_each_shortcut_ends_only_the_recording_it_started() {
+async fn in_hold_mode_only_the_originating_release_ends_a_recording_but_either_press_ends_it() {
     let r = command_rig_in(RecordMode::Hold, Some("teh text"), "the text");
     r.h.send(Command::CommandKeyDown);
     wait_for(&r.h, |s| matches!(s, HudState::Listening { mode: RecordMode::Hold })).await;
-    r.h.send(Command::KeyDown);
     r.h.send(Command::KeyUp);
     settle().await;
-    assert!(matches!(*r.h.hud().borrow(), HudState::Listening { .. }), "the other shortcut is ignored");
-    r.h.send(Command::CommandKeyUp);
+    assert!(matches!(*r.h.hud().borrow(), HudState::Listening { .. }));
+    r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| *s == HudState::Replaced).await;
 
     let r = rig(
@@ -1813,11 +1812,11 @@ async fn in_hold_mode_each_shortcut_ends_only_the_recording_it_started() {
     );
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
-    r.h.send(Command::CommandKeyDown);
     r.h.send(Command::CommandKeyUp);
     settle().await;
     assert!(matches!(*r.h.hud().borrow(), HudState::Listening { .. }));
-    r.h.send(Command::Cancel);
+    r.h.send(Command::CommandKeyDown);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
 }
 
 #[tokio::test]

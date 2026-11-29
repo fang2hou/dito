@@ -111,9 +111,13 @@ impl DisplayLanguage {
 #[serde(default)]
 pub struct General {
     pub shortcut: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_shortcut: Option<String>,
     /// Starts command mode; the same id format as `shortcut`. Empty means unset: the platform layer then derives it
     /// from `shortcut` (Shift plus the dictation shortcut), so it follows when `shortcut` changes.
     pub command_shortcut: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_command_shortcut: Option<String>,
     /// Opens the Tools window; the same id format as `shortcut`. Empty means no Tools shortcut.
     pub tools_shortcut: String,
     /// On: a command's result waits in a window for a click instead of replacing the selection at once.
@@ -164,7 +168,9 @@ impl Default for General {
     fn default() -> Self {
         Self {
             shortcut: DEFAULT_SHORTCUT.into(),
+            secondary_shortcut: None,
             command_shortcut: String::new(),
+            secondary_command_shortcut: None,
             tools_shortcut: DEFAULT_TOOLS_SHORTCUT.into(),
             confirm_before_replace: false,
             record_mode: RecordMode::Toggle,

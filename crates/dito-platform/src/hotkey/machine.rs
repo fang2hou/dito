@@ -13,6 +13,7 @@ pub enum RawEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     ShortcutDown,
+    SecondaryShortcutDown,
     ShortcutUp,
     /// The command shortcut, with the same hold semantics as the main one.
     CommandDown,
@@ -47,37 +48,25 @@ const CHORD_WINDOW: Duration = Duration::from_millis(400);
 enum Slot {
     Main,
     Command,
+    SecondaryMain,
+    SecondaryCommand,
 }
 
-const SLOTS: [Slot; 2] = [Slot::Main, Slot::Command];
+const SLOTS: [Slot; 4] = [Slot::Main, Slot::Command, Slot::SecondaryMain, Slot::SecondaryCommand];
 
 impl Slot {
     fn down(self) -> Action {
         match self {
             Self::Main => Action::ShortcutDown,
-            Self::Command => Action::CommandDown,
+            Self::Command | Self::SecondaryCommand => Action::CommandDown,
+            Self::SecondaryMain => Action::SecondaryShortcutDown,
         }
     }
 
     fn up(self) -> Action {
         match self {
-            Self::Main => Action::ShortcutUp,
-            Self::Command => Action::CommandUp,
-        }
-    }
-
-    fn other(self) -> Self {
-        match self {
-            Self::Main => Self::Command,
-            Self::Command => Self::Main,
-        }
-    }
-
-    /// What the press became when it was handed over to this shortcut.
-    fn handed_over(self) -> Action {
-        match self {
-            Self::Main => Action::CommandToShortcut,
-            Self::Command => Action::ShortcutToCommand,
+            Self::Main | Self::SecondaryMain => Action::ShortcutUp,
+            Self::Command | Self::SecondaryCommand => Action::CommandUp,
         }
     }
 }
@@ -125,6 +114,9 @@ impl ToolsTrigger {
 pub struct Machine {
     main: Trigger,
     command: Option<Trigger>,
+    secondary_main: Option<Trigger>,
+    secondary_command: Option<Trigger>,
+    active: Option<Slot>,
     tools: Option<ToolsTrigger>,
     capturing: bool,
     capture_candidate: Option<(Modifier, Mods)>,
@@ -141,6 +133,9 @@ impl Machine {
         Self {
             main: Trigger::new(shortcut),
             command: None,
+            secondary_main: None,
+            secondary_command: None,
+            active: None,
             tools: None,
             capturing: false,
             capture_candidate: None,
@@ -150,27 +145,74 @@ impl Machine {
         }
     }
 
-    pub fn set_shortcut(&mut self, s: Shortcut) {
-        self.main = Trigger::new(s);
-        if let Some(command) = self.command.as_mut().filter(|c| c.shortcut == s) {
-            command.release();
-        }
-        if let Some(tools) = self.tools.as_mut().filter(|t| t.shortcut == s) {
-            tools.release();
-        }
+    #[cfg(test)]
+    fn set_shortcut(&mut self, shortcut: Shortcut) {
+        let _ = self.set_shortcuts(
+            shortcut,
+            self.command.as_ref().map(|t| t.shortcut),
+            self.secondary_main.as_ref().map(|t| t.shortcut),
+            self.secondary_command.as_ref().map(|t| t.shortcut),
+            self.tools.as_ref().map(|t| t.shortcut),
+        );
     }
 
-    /// `None` turns the command shortcut off. The same shortcut as the main one is ignored: the main one wins.
-    pub fn set_command_shortcut(&mut self, s: Option<Shortcut>) {
-        self.command = s.map(Trigger::new);
-        if let Some(tools) = self.tools.as_mut().filter(|t| Some(t.shortcut) == s) {
-            tools.release();
-        }
+    #[cfg(test)]
+    fn set_command_shortcut(&mut self, shortcut: Option<Shortcut>) {
+        let _ = self.set_shortcuts(
+            self.main.shortcut,
+            shortcut,
+            self.secondary_main.as_ref().map(|t| t.shortcut),
+            self.secondary_command.as_ref().map(|t| t.shortcut),
+            self.tools.as_ref().map(|t| t.shortcut),
+        );
     }
 
-    /// `None` turns the Tools shortcut off. It fires on its own, so it never touches the dictation or command press.
-    pub fn set_tools_shortcut(&mut self, s: Option<Shortcut>) {
-        self.tools = s.map(ToolsTrigger::new);
+    #[cfg(test)]
+    fn set_tools_shortcut(&mut self, shortcut: Option<Shortcut>) {
+        let _ = self.set_shortcuts(
+            self.main.shortcut,
+            self.command.as_ref().map(|t| t.shortcut),
+            self.secondary_main.as_ref().map(|t| t.shortcut),
+            self.secondary_command.as_ref().map(|t| t.shortcut),
+            shortcut,
+        );
+    }
+
+    pub fn set_shortcuts(
+        &mut self,
+        main: Shortcut,
+        command: Option<Shortcut>,
+        secondary_main: Option<Shortcut>,
+        secondary_command: Option<Shortcut>,
+        tools: Option<Shortcut>,
+    ) -> Option<Action> {
+        let command = command.filter(|&key| key != main);
+        let tools = tools.filter(|&key| key != main && Some(key) != command);
+        let secondary_main = secondary_main.filter(|&key| key != main && Some(key) != command && Some(key) != tools);
+        let secondary_command = command
+            .and(secondary_command)
+            .filter(|&key| key != main && Some(key) != command && Some(key) != tools && Some(key) != secondary_main);
+        let active_key = self.active.and_then(|slot| self.trigger(slot)).map(|t| t.shortcut);
+        if self.main.shortcut != main {
+            self.main = Trigger::new(main);
+        }
+        for (trigger, shortcut) in [
+            (&mut self.command, command),
+            (&mut self.secondary_main, secondary_main),
+            (&mut self.secondary_command, secondary_command),
+        ] {
+            if trigger.as_ref().map(|t| t.shortcut) != shortcut {
+                *trigger = shortcut.map(Trigger::new);
+            }
+        }
+        if self.tools.as_ref().map(|t| t.shortcut) != tools {
+            self.tools = tools.map(ToolsTrigger::new);
+        }
+        if self.active.and_then(|slot| self.trigger(slot)).map(|t| t.shortcut) != active_key {
+            // Removing the key while it is down must still end a hold, since its key up is no longer registered.
+            return self.active.take().map(Slot::up);
+        }
+        None
     }
 
     pub fn begin_capture(&mut self) {
@@ -188,50 +230,40 @@ impl Machine {
         self.capturing
     }
 
-    fn command_is_distinct(&self) -> bool {
-        self.command.as_ref().is_some_and(|c| c.shortcut != self.main.shortcut)
-    }
-
-    /// The Tools shortcut is inert while it is the dictation or the command shortcut's key: those win.
-    fn tools_mut(&mut self) -> Option<&mut ToolsTrigger> {
-        let shortcut = self.tools.as_ref()?.shortcut;
-        let taken = shortcut == self.main.shortcut || self.command.as_ref().is_some_and(|c| c.shortcut == shortcut);
-        if taken {
-            return None;
-        }
-        self.tools.as_mut()
-    }
-
     fn trigger_mut(&mut self, slot: Slot) -> Option<&mut Trigger> {
         match slot {
             Slot::Main => Some(&mut self.main),
-            Slot::Command if self.command_is_distinct() => self.command.as_mut(),
-            Slot::Command => None,
+            Slot::Command => self.command.as_mut(),
+            Slot::SecondaryMain => self.secondary_main.as_mut(),
+            Slot::SecondaryCommand => self.secondary_command.as_mut(),
         }
     }
 
     fn trigger(&self, slot: Slot) -> Option<&Trigger> {
         match slot {
             Slot::Main => Some(&self.main),
-            Slot::Command if self.command_is_distinct() => self.command.as_ref(),
-            Slot::Command => None,
+            Slot::Command => self.command.as_ref(),
+            Slot::SecondaryMain => self.secondary_main.as_ref(),
+            Slot::SecondaryCommand => self.secondary_command.as_ref(),
         }
     }
 
-    /// Whether the press that `from` is holding may become a press of `to`: `to` is `from` plus more modifiers, and
-    /// `from` went down only a moment ago, so the extra modifiers were the second half of one chord.
-    fn can_hand_over(&self, from: Slot, to: Slot, now: Instant) -> bool {
-        let (Some(a), Some(b)) = (self.trigger(from), self.trigger(to)) else { return false };
-        a.held
-            && a.shortcut.may_hand_over_to(&b.shortcut)
-            && a.held_since.is_some_and(|since| now.duration_since(since) < CHORD_WINDOW)
+    fn release(&mut self, slot: Slot, actions: &mut Vec<Action>) {
+        if let Some(trigger) = self.trigger_mut(slot) {
+            trigger.release();
+        }
+        // A later press already ended the run this key started. Its release belongs to that earlier press.
+        if self.active == Some(slot) {
+            self.active = None;
+            actions.push(slot.up());
+        }
     }
 
-    /// The two shortcuts never fire together: a held one blocks the other from starting.
-    fn other_held(&self, slot: Slot) -> bool {
-        match slot {
-            Slot::Main => self.command_is_distinct() && self.command.as_ref().is_some_and(|c| c.held),
-            Slot::Command => self.main.held,
+    fn press(&mut self, slot: Slot, now: Instant, modifier: bool) {
+        if let Some(trigger) = self.trigger_mut(slot) {
+            trigger.held = true;
+            trigger.held_since = modifier.then_some(now);
+            self.active = Some(slot);
         }
     }
 
@@ -252,11 +284,10 @@ impl Machine {
                 && t.held
                 && !down(t.shortcut)
             {
-                t.release();
-                actions.push(slot.up());
+                self.release(slot, &mut actions);
             }
         }
-        if let Some(t) = self.tools_mut()
+        if let Some(t) = self.tools.as_mut()
             && !down(t.shortcut)
         {
             t.release();
@@ -288,13 +319,12 @@ impl Machine {
                         && keycode == key
                         && t.held
                     {
-                        t.release();
+                        self.release(slot, &mut out.actions);
                         out.swallow = true;
-                        out.actions.push(slot.up());
                     }
                 }
                 // The Tools combo fired on its way down; its key up only stops the repeats.
-                if let Some(t) = self.tools_mut()
+                if let Some(t) = self.tools.as_mut()
                     && let Shortcut::Combo { key, .. } = t.shortcut
                     && keycode == key
                     && t.held
@@ -312,10 +342,6 @@ impl Machine {
         // A trigger starts when its key is down with exactly its co-modifiers, and lasts while its key and those
         // co-modifiers stay down. A modifier added meanwhile does not end it: Shift pressed late next to a held right
         // ⌘ is ignored, and releasing right ⌘ still ends the press.
-        let starts = |t: &Trigger| match t.shortcut {
-            Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m) == mods,
-            Shortcut::Combo { .. } => false,
-        };
         let lasts = |t: &Trigger| match t.shortcut {
             Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m).contains(mods),
             Shortcut::Combo { .. } => true,
@@ -325,8 +351,7 @@ impl Machine {
                 && t.held
                 && !lasts(t)
             {
-                t.release();
-                out.actions.push(slot.up());
+                self.release(slot, &mut out.actions);
             }
         }
         // A Tools modifier press fires when it ends, and only if nothing was typed meanwhile: it has no down event and
@@ -335,7 +360,7 @@ impl Machine {
             Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m).contains(mods),
             Shortcut::Combo { .. } => true,
         };
-        if let Some(t) = self.tools_mut()
+        if let Some(t) = self.tools.as_mut()
             && t.armed
             && !tools_last(t)
         {
@@ -344,67 +369,82 @@ impl Machine {
         }
         // Only a key press starts a trigger. Lifting Shift from Shift+Right ⌘ while Right ⌘ stays down must not start
         // the plain Right ⌘ shortcut.
-        if !Modifier::from_keycode(keycode).is_some_and(|m| m.is_down(flags)) {
-            return;
-        }
+        let Some(pressed) = Modifier::from_keycode(keycode).filter(|m| m.is_down(flags)) else { return };
         let tools_starts = |t: &ToolsTrigger| match t.shortcut {
             Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m) == mods,
             Shortcut::Combo { .. } => false,
         };
-        if let Some(t) = self.tools_mut()
+        if let Some(t) = self.tools.as_mut()
             && !t.armed
             && tools_starts(t)
         {
             t.armed = true;
         }
-        for slot in SLOTS {
-            let blocked = self.other_held(slot);
-            let hand_over = blocked && self.can_hand_over(slot.other(), slot, now);
-            let Some(t) = self.trigger_mut(slot) else { continue };
-            if t.held || !starts(t) || (blocked && !hand_over) {
-                continue;
-            }
-            t.held = true;
-            t.held_since = Some(now);
-            if hand_over {
-                // Right ⌘ pressed a moment before Shift was the first half of Shift+Right ⌘: one press, carried over.
-                if let Some(from) = self.trigger_mut(slot.other()) {
-                    from.release();
-                }
-                out.actions.push(slot.handed_over());
-            } else {
-                out.actions.push(slot.down());
-            }
+        let matches = |slot| {
+            let trigger = self.trigger(slot)?;
+            let Shortcut::Modifier { m, mods } = trigger.shortcut else { return None };
+            let direct = pressed == m;
+            let completes = mods.without(pressed) != mods;
+            (!trigger.held && m.is_down(flags) && held.without(m) == mods && (direct || completes)).then_some(direct)
+        };
+        // Only the primary pair can hand over a press. Check it before looking for a separate shortcut on this event.
+        let handover = match self.active {
+            Some(Slot::Main) => Some((Slot::Main, Slot::Command, Action::ShortcutToCommand)),
+            Some(Slot::Command) => Some((Slot::Command, Slot::Main, Action::CommandToShortcut)),
+            _ => None,
+        };
+        if let Some((from, to, action)) = handover
+            && matches(to).is_some()
+            && let (Some(origin), Some(next)) = (self.trigger(from), self.trigger(to))
+            && origin.shortcut.may_hand_over_to(&next.shortcut)
+            && origin.held_since.is_some_and(|since| now.duration_since(since) < CHORD_WINDOW)
+        {
+            self.trigger_mut(from).expect("the origin is still held").release();
+            self.press(to, now, true);
+            out.actions.push(action);
+            return;
         }
+        // A held trigger plus another modifier is the same physical press. Without a handover it cannot fire twice.
+        // Among independent bindings, favor the trigger key over a co-modifier that completes a chord.
+        let slot = SLOTS
+            .into_iter()
+            .filter_map(|slot| {
+                let direct = matches(slot)?;
+                let shortcut = self.trigger(slot)?.shortcut;
+                let same_press = SLOTS
+                    .into_iter()
+                    .any(|other| self.trigger(other).is_some_and(|t| t.held && t.shortcut.may_hand_over_to(&shortcut)));
+                (!same_press).then_some((slot, direct))
+            })
+            .min_by_key(|(_, direct)| !direct)
+            .map(|(slot, _)| slot);
+        let Some(slot) = slot else { return };
+        self.press(slot, now, true);
+        out.actions.push(slot.down());
     }
 
     fn feed_key_down(&mut self, keycode: u16, flags: u64, repeat: bool, now: Instant, out: &mut Output) {
         // A key pressed during a Tools modifier press makes it typing, not a tap.
-        if let Some(t) = self.tools_mut() {
+        if let Some(t) = self.tools.as_mut() {
             t.armed = false;
         }
-        let mut matched = false;
         for slot in SLOTS {
-            let blocked = self.other_held(slot);
-            if let Some(t) = self.trigger_mut(slot)
+            if let Some(t) = self.trigger(slot)
                 && let Shortcut::Combo { mods, key } = t.shortcut
                 && keycode == key
-                && Mods::from_flags(flags) == mods
+                && (t.held || Mods::from_flags(flags) == mods)
             {
-                matched = true;
                 out.swallow = true;
-                if !repeat && !t.held && !blocked {
-                    t.held = true;
+                if !repeat && !t.held {
+                    self.press(slot, now, false);
                     out.actions.push(slot.down());
                 }
+                return;
             }
-        }
-        if matched {
-            return;
         }
         // A combo fires on its key down and stops there: repeats are swallowed without a second press, and the key
         // stays ours until it comes up.
-        if let Some(t) = self.tools_mut()
+        if let Some(t) = self.tools.as_mut()
             && let Shortcut::Combo { mods, key } = t.shortcut
             && keycode == key
             && Mods::from_flags(flags) == mods
@@ -416,16 +456,12 @@ impl Machine {
             }
             return;
         }
-        for slot in SLOTS {
-            if let Some(t) = self.trigger_mut(slot)
-                && t.held
-                && t.held_since.is_some_and(|since| now.duration_since(since) < CHORD_WINDOW)
-            {
-                // Option+E and friends: the modifier was part of typing.
-                t.held_since = None;
-                out.actions.push(Action::ChordAbort);
-                break;
-            }
+        if let Some(t) = self.active.and_then(|slot| self.trigger_mut(slot))
+            && t.held_since.is_some_and(|since| now.duration_since(since) < CHORD_WINDOW)
+        {
+            // Option+E and friends: the modifier was part of typing.
+            t.held_since = None;
+            out.actions.push(Action::ChordAbort);
         }
     }
 
@@ -734,9 +770,18 @@ mod tests {
     #[test]
     fn no_command_shortcut_means_no_command_actions() {
         let mut m = Machine::new(lone(Modifier::RightOption));
-        m.set_command_shortcut(Some(lone(Modifier::RightCommand)));
+        let primary = lone(Modifier::RightOption);
+        let alternate = Shortcut::parse("F9");
+        let now = t0();
+        let _ = m.set_shortcuts(primary, Some(lone(Modifier::RightCommand)), None, alternate, None);
+        assert_eq!(
+            m.feed(RawEvent::KeyDown { keycode: 101, flags: 0, repeat: false }, now).actions,
+            [Action::CommandDown]
+        );
+        assert_eq!(m.feed(RawEvent::KeyUp { keycode: 101, flags: 0 }, now).actions, [Action::CommandUp]);
         m.set_command_shortcut(None);
-        assert_eq!(m.feed(flags_change(Modifier::RightCommand, true), t0()).actions, []);
+        assert!(m.feed(flags_change(Modifier::RightCommand, true), now).actions.is_empty());
+        assert!(m.feed(RawEvent::KeyDown { keycode: 101, flags: 0, repeat: false }, now).actions.is_empty());
     }
 
     #[test]
@@ -764,21 +809,80 @@ mod tests {
     }
 
     #[test]
-    fn a_held_shortcut_blocks_the_other_one() {
-        let mut m = two("RightOption", "LeftOption");
+    fn an_independent_shortcut_can_press_while_another_key_is_held() {
         let now = t0();
-        assert_eq!(m.feed(flags_change(Modifier::RightOption, true), now).actions, [Action::ShortcutDown]);
-        let both = flags_change_with(Modifier::LeftOption, true, R_ALT | F_ALT);
-        assert_eq!(m.feed(both, now).actions, [], "the command shortcut cannot start while the main one is held");
-
         let mut m = two("Control+Option+Space", "Control+Option+Return");
         let down = |key| RawEvent::KeyDown { keycode: key, flags: F_CTRL | F_ALT, repeat: false };
+        let up = |key| RawEvent::KeyUp { keycode: key, flags: F_CTRL | F_ALT };
         assert_eq!(m.feed(down(36), now).actions, [Action::CommandDown]);
-        let out = m.feed(down(49), now);
-        assert_eq!((out.actions, out.swallow), (vec![], true), "blocked, but the key is still ours");
-        let up = m.feed(RawEvent::KeyUp { keycode: 36, flags: F_CTRL | F_ALT }, now);
-        assert_eq!((up.actions, up.swallow), (vec![Action::CommandUp], true));
         assert_eq!(m.feed(down(49), now).actions, [Action::ShortcutDown]);
+        let out = m.feed(up(36), now);
+        assert!(out.actions.is_empty() && out.swallow, "the earlier release no longer controls recording");
+        assert_eq!(m.feed(up(49), now).actions, [Action::ShortcutUp]);
+    }
+
+    #[test]
+    fn both_secondary_keys_press_release_and_stop_across_rows() {
+        let mut m = shift_variant();
+        assert_eq!(
+            m.set_shortcuts(
+                Shortcut::parse("RightCommand").unwrap(),
+                Shortcut::parse("Shift+RightCommand"),
+                Shortcut::parse("F8"),
+                Shortcut::parse("Control+F9"),
+                None,
+            ),
+            None
+        );
+        let now = t0();
+        let press = |keycode, flags| RawEvent::KeyDown { keycode, flags, repeat: false };
+        let release = |keycode, flags| RawEvent::KeyUp { keycode, flags };
+        assert_eq!(m.feed(press(100, 0), now).actions, [Action::SecondaryShortcutDown]);
+        assert_eq!(m.feed(release(100, 0), now).actions, [Action::ShortcutUp]);
+        assert_eq!(m.feed(press(101, F_CTRL), now).actions, [Action::CommandDown]);
+        assert_eq!(m.feed(press(100, 0), now).actions, [Action::SecondaryShortcutDown]);
+        assert!(m.feed(release(101, F_CTRL), now).actions.is_empty());
+        assert_eq!(m.feed(release(100, 0), now).actions, [Action::ShortcutUp]);
+
+        assert_eq!(m.feed(press(100, 0), now).actions, [Action::SecondaryShortcutDown]);
+        assert_eq!(
+            m.set_shortcuts(
+                Shortcut::parse("RightCommand").unwrap(),
+                Shortcut::parse("Shift+RightCommand"),
+                None,
+                Shortcut::parse("Control+F9"),
+                None,
+            ),
+            Some(Action::ShortcutUp)
+        );
+        assert!(m.feed(release(100, 0), now).actions.is_empty());
+    }
+
+    #[test]
+    fn a_secondary_modifier_has_its_own_typing_window_and_cannot_hand_over() {
+        let mut m = shift_variant();
+        assert_eq!(
+            m.set_shortcuts(
+                Shortcut::parse("RightCommand").unwrap(),
+                Shortcut::parse("Shift+RightCommand"),
+                Shortcut::parse("RightOption"),
+                Shortcut::parse("Shift+RightOption"),
+                None,
+            ),
+            None
+        );
+        let now = t0();
+        let quick = now + Duration::from_millis(100);
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, true), now).actions, [Action::SecondaryShortcutDown]);
+        let shifted = flags_change_with(Modifier::LeftShift, true, R_ALT | F_ALT);
+        assert!(m.feed(shifted, quick).actions.is_empty());
+        let typing = RawEvent::KeyDown { keycode: 14, flags: R_ALT | F_ALT | L_SHIFT | F_SHIFT, repeat: false };
+        assert_eq!(m.feed(typing, quick).actions, [Action::ChordAbort]);
+        assert!(m.feed(typing, quick).actions.is_empty());
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, false), quick).actions, [Action::ShortcutUp]);
+
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, true), now).actions, [Action::SecondaryShortcutDown]);
+        assert!(m.feed(typing, now + Duration::from_millis(400)).actions.is_empty());
     }
 
     #[test]

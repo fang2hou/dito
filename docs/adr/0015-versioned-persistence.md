@@ -33,8 +33,11 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 12 | The Local API service gains its `local_api` table: `enabled` (off), `port` (17841), `api_any_token` (off) and `mcp_any_token` (on). The access token is stored separately as the owner-only `local_api.token` file in Dito's data directory |
 | 13 | The chat tool gains its `chat` table: `thinking` maps a text model (`local:` with the catalog id, `cloud:` with the configuration id) to its thinking choice. It starts empty and nothing is rewritten |
 | 14 | The chat can use a model of its own, which starts as the text model. Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice |
+| 15 | Dictation and Command each gain an optional second shortcut in `general`. The existing shortcut ids and record mode keep their meanings. Both second slots start absent |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
+
+A build that supports config schema 14 leaves a schema-15 file untouched and reports that it was saved by a newer Dito. After an upgrade from schema 14, keep the current file separately and restore `config.toml.v14.bak` as `config.toml` to use the earlier build with its pre-upgrade settings.
 
 The SQLite store counts its migrations in `PRAGMA user_version` (`MIGRATIONS` in `store/schema.rs`):
 
