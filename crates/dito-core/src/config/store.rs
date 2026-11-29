@@ -480,6 +480,23 @@ reasoning_effort = "minimal"
     }
 
     #[test]
+    fn version_fourteen_keeps_the_primary_shortcuts_and_press_style() {
+        let old = "schema_version = 14\n[general]\nshortcut = 'F8'\ncommand_shortcut = 'F9'\nrecord_mode = 'hold'\n";
+        let (dir, path) = config_file(old);
+        let migrated = ConfigStore::open(&path).unwrap();
+        let config = migrated.get();
+        assert_eq!(config.general.shortcut, "F8");
+        assert_eq!(config.general.command_shortcut, "F9");
+        assert_eq!(config.general.record_mode, crate::config::RecordMode::Hold);
+        assert_eq!(config.general.secondary_shortcut, None);
+        assert_eq!(config.general.secondary_command_shortcut, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v14.bak")).unwrap(), old);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with("schema_version = 15\n") && !saved.contains("secondary_"));
+        assert_eq!(ConfigStore::open(path).unwrap().get(), config);
+    }
+
+    #[test]
     fn a_newer_schema_is_refused_and_the_file_is_left_alone() {
         let newer = "schema_version = 999\nfuture_setting = true\n";
         let (dir, path) = config_file(newer);

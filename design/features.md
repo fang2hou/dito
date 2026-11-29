@@ -13,10 +13,10 @@ What the app is for and what it does, from the user's side. How it looks and mov
 
 ## Dictation
 
-- Press the shortcut (right ⌥ alone by default), speak, and the speech is transcribed, optionally polished, and typed at the cursor.
-- **Toggle mode** (default): press to start, press again to finish; while recording, a press of either shortcut (dictation or command) finishes the run, whichever kind it is. **Hold mode**: speak while holding, release to finish.
+- Press either configured dictation shortcut (right ⌥ alone by default), speak, and the speech is transcribed, optionally polished, and typed at the cursor.
+- **Toggle mode** (default): press to start, press again to finish. **Hold mode**: speak while holding the key, release to finish. While recording in either mode, a new dictation or command shortcut press finishes the current run.
 - Esc or × cancels while recording, for a dictation and for a command; ✓ finishes; Stop cancels transcription or polishing.
-- A lone-modifier shortcut followed quickly (within 0.4 s) by another key counts as typing, not as a dictation. It only drops the recording that press just started, never one that was already running.
+- Each lone-modifier shortcut has its own 0.4 s typing window. An ordinary key pressed within that window drops the recording that modifier press started.
 - Recordings stop at 5 minutes; a countdown appears in the last minute.
 - Insertion uses key input (default) or paste, with automatic fallback, and restores the clipboard afterwards.
 - Other audio is muted while the microphone is live (on by default).
@@ -24,6 +24,8 @@ What the app is for and what it does, from the user's side. How it looks and mov
 - The polishing style follows the app in front: the built-in Slack, Teams and Herdr styles when those apps are installed, custom app styles, or Other.
 
 ## Command
+
+- Either configured command shortcut starts a command. The primary shortcuts support the chord described below. Each secondary shortcut triggers its action directly.
 
 - Select text in any app, press the command shortcut (Shift plus the dictation shortcut by default, so ⇧ right ⌥ at first; it follows the dictation shortcut until you set your own in General) and say what to do with it: polish, rewrite, translate, summarize, reply to it or ask something about it. A polish, rewrite or translation replaces the selection; a reply is the response to a message you received, shown for confirmation with Copy only, never written over the message or inserted. Text that cannot be edited (a preview, a web page, a read-only view) is never written over: the confirm window opens with Copy only, as for a reply, and only an editable selection whose write fails falls back to the gold Copied outcome. Apps that expose no text to Accessibility, such as Zed, are read by copying the selection (also in a read-only preview, where the Edit menu's Copy item stays disabled); the clipboard is put back as it was, and the result is pasted over the selection when the app's Cut item shows it can be edited.
 - The two keys of the default command shortcut can go down in either order. When the dictation modifier lands first and Shift follows within 0.4 s, the recording that just started becomes a command in place (the selection is read then and the capsule turns blue) instead of being cancelled and started again; Shift added later is ignored. Recording starts at the first key either way, but the capsule waits up to 150 ms for Shift: with Shift it pops in blue and never gold, without it pops in gold 150 ms later than a plain dictation, and a typing chord such as Cmd+C inside the wait shows no capsule at all. Shift after the wait fades the visible gold capsule to blue over 160 ms (the reverse handover fades back the same way). The gap between the two keys is logged as `chord_gap_ms` for tuning the wait. The selection is read again when the recording ends, so you can change it while you speak; if that second reading fails, the first one stands. In toggle mode press once, speak, and press again to finish; Esc cancels.
@@ -86,6 +88,8 @@ What the app is for and what it does, from the user's side. How it looks and mov
 | ステータス (Status) | Whether dictation works right now: a verdict, then shortcut, microphone, speech recognition, polishing and insertion in order, each with what it uses or how long it takes, and the reason and one fix when it fails; the システムオーディオ録音 permission for transcription is listed too but never blocks dictation |
 
 The sidebar groups pages under 設定 (Settings) and 利用状況 (Activity). It shows a health dot (green when ready, red with the reason when a local model is stopped) and collapses to a rail in narrow windows.
+
+In General, Dictation and Command each accept a primary shortcut and an optional second shortcut (`design:settings/general/multiple-shortcuts`). The add button opens capture immediately. Escape or the remove button cancels capture of an empty second field. A second shortcut already in use shows a three-second warning and keeps the previous setting. The remove button clears a saved second shortcut.
 
 The Wordbook can find candidate terms in pasted text or in a Markdown, plain text, Word or PowerPoint file, and can generate a prompt for pasting into another AI that received a PDF or image Dito cannot read. It uses the selected text model and lets the user choose which candidates to add (`README.md`, `Wordbook`; `crates/dito-app/src/services/find_words.rs`).
 

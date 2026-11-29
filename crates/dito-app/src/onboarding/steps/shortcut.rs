@@ -4,7 +4,6 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::hotkeys::ShortcutTarget;
-use crate::services;
 use crate::settings::Ctx;
 use crate::ui::{self, text};
 
@@ -52,8 +51,7 @@ fn quick_keys(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>) -> Div {
                 if this.capturing {
                     this.st.hotkeys.cancel_capture();
                 }
-                services::save_config(&st, |c| c.general.shortcut = id.to_string());
-                st.hotkeys.set_shortcut(id);
+                st.hotkeys.choose_dictation_shortcut(&st.cfg, Shortcut::parse(id).expect("preset shortcut parses"));
                 cx.notify();
             }),
         ));

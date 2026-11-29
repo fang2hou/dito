@@ -254,13 +254,8 @@ impl Actor {
                 self.start_recording(mode, Start::Dictation, may_hand_over)
             }
             (State::Idle | State::Showing { .. }, Command::CommandKeyDown) => self.start_command(mode),
-            // Toggle: a press of either shortcut ends the recording, whichever kind of run it is, and that press
-            // does nothing else: the handover and chord messages that follow it from the same keys find no
-            // recording and are ignored.
-            (State::Listening { .. }, Command::KeyDown | Command::CommandKeyDown) if mode == RecordMode::Toggle => {
-                self.finish_listening()
-            }
-            // Hold: releasing the shortcut that started the recording ends it; the other shortcut is ignored.
+            (State::Listening { .. }, Command::KeyDown | Command::CommandKeyDown) => self.finish_listening(),
+            // Hold ends when the press that started or took over the recording is released.
             (State::Listening { command: None, .. }, Command::KeyUp) if mode == RecordMode::Hold => {
                 self.finish_listening()
             }

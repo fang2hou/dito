@@ -9,7 +9,7 @@ use crate::prompts::{AppTarget, default_set};
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 14;
+pub const SCHEMA_VERSION: u32 = 15;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -30,6 +30,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     local_api_settings,
     chat_settings,
     chat_model,
+    secondary_shortcuts,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -346,6 +347,9 @@ fn chat_settings(_table: &mut Table) {}
 /// 13 to 14: the chat can use a model of its own, which starts as the text model. Nothing is rewritten; the version
 /// bump lets an older build refuse the file instead of dropping the choice.
 fn chat_model(_table: &mut Table) {}
+
+/// 14 to 15: the existing ids and record mode keep their meanings, and the optional second slots start absent.
+fn secondary_shortcuts(_table: &mut Table) {}
 
 #[cfg(test)]
 mod tests {

@@ -188,9 +188,7 @@ fn start_hotkeys(st: &Arc<AppState>) {
         Ok((service, rx)) => {
             tracing::info!("shortcut tap live ({id})");
             st.hotkeys.set_service(Some(Arc::new(service)));
-            let config = st.cfg.get();
-            st.hotkeys.sync_command_shortcut(&config.general);
-            st.hotkeys.sync_tools_shortcut(&config.general);
+            st.hotkeys.sync_shortcuts(&st.cfg);
             hotkeys::spawn_dispatcher(rx, st.hotkeys.clone(), st.cfg.clone(), st.dictation.clone());
         }
         Err(e) => {
@@ -200,15 +198,14 @@ fn start_hotkeys(st: &Arc<AppState>) {
     }
 }
 
-/// The command and Tools shortcuts follow the saved settings; the command one follows the dictation shortcut while it is
-/// unset. No two of the three may be the same key.
+/// Hotkeys follow the persisted settings, including edits from onboarding.
 fn follow_shortcuts(st: &Arc<AppState>) {
-    let (hotkeys, mut cfg) = (st.hotkeys.clone(), st.cfg.subscribe());
+    let (hotkeys, store) = (st.hotkeys.clone(), st.cfg.clone());
+    let mut cfg = store.subscribe();
     st.rt.spawn(async move {
         loop {
-            let general = cfg.borrow_and_update().general.clone();
-            hotkeys.sync_command_shortcut(&general);
-            hotkeys.sync_tools_shortcut(&general);
+            cfg.borrow_and_update();
+            hotkeys.sync_shortcuts(&store);
             if cfg.changed().await.is_err() {
                 break;
             }

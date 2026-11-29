@@ -123,6 +123,11 @@ layer = "Controls"
 board = "20.01"
 layer = "General"
 
+[settings.general.multiple-shortcuts]
+board = "20.01"
+item = "20.01.8"
+layer = "Multiple shortcuts"
+
 [settings.wordbook.failure-banner]
 board = "20.02"
 item = "20.02.4"

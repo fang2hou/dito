@@ -1,6 +1,6 @@
 //! Bridge between the global shortcut tap and the UI: capture mode for the shortcut field, and Esc handling.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,23 +19,59 @@ pub enum ShortcutTarget {
     Dictation,
     Command,
     Tools,
+    SecondaryDictation,
+    SecondaryCommand,
 }
 
 impl ShortcutTarget {
-    const ALL: [Self; 3] = [Self::Dictation, Self::Command, Self::Tools];
+    const ALL: [Self; 5] =
+        [Self::Dictation, Self::Command, Self::Tools, Self::SecondaryDictation, Self::SecondaryCommand];
 
-    /// The shortcut this target stands for now, as the running app uses it. `None` is an off target.
-    fn current(self, general: &General) -> Option<Shortcut> {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dictation => "shortcut-field",
+            Self::Command => "command-shortcut-field",
+            Self::Tools => "tools-shortcut-field",
+            Self::SecondaryDictation => "secondary-shortcut-field",
+            Self::SecondaryCommand => "secondary-command-shortcut-field",
+        }
+    }
+
+    pub fn secondary(self) -> Option<Self> {
+        match self {
+            Self::Dictation => Some(Self::SecondaryDictation),
+            Self::Command => Some(Self::SecondaryCommand),
+            _ => None,
+        }
+    }
+
+    pub fn is_secondary(self) -> bool {
+        matches!(self, Self::SecondaryDictation | Self::SecondaryCommand)
+    }
+
+    /// Resolve a saved shortcut for display and conflict checks.
+    pub fn current(self, general: &General) -> Option<Shortcut> {
         match self {
             Self::Dictation => Some(dictation_shortcut(&general.shortcut)),
             Self::Command => command_shortcut(&general.shortcut, &general.command_shortcut),
             Self::Tools => tools_shortcut(&general.tools_shortcut),
+            Self::SecondaryDictation => general.secondary_shortcut.as_deref().and_then(Shortcut::parse),
+            Self::SecondaryCommand => general.secondary_command_shortcut.as_deref().and_then(Shortcut::parse),
         }
     }
 
-    /// The other target this combination would take from, if any: no two of the three may share a key.
     fn conflict(self, general: &General, shortcut: Shortcut) -> Option<Self> {
         Self::ALL.into_iter().find(|&other| other != self && other.current(general) == Some(shortcut))
+    }
+
+    fn set(self, general: &mut General, id: Option<String>) {
+        match self {
+            Self::Dictation => general.shortcut = id.expect("dictation needs a primary shortcut"),
+            Self::Command => general.command_shortcut = id.unwrap_or_default(),
+            Self::Tools => general.tools_shortcut = id.unwrap_or_default(),
+            Self::SecondaryDictation => general.secondary_shortcut = id,
+            Self::SecondaryCommand => general.secondary_command_shortcut = id,
+        }
     }
 }
 
@@ -58,10 +94,7 @@ impl CaptureState {
 
 pub struct Hotkeys {
     service: Mutex<Option<Arc<HotkeyService>>>,
-    /// What `sync_command_shortcut` gave the running service: `None` before the first sync, `Some(None)` for off.
-    applied_command: Mutex<Option<Option<Shortcut>>>,
-    /// The same for `sync_tools_shortcut`.
-    applied_tools: Mutex<Option<Option<Shortcut>>>,
+    capture_revision: AtomicU64,
     /// Counts presses of the Tools shortcut. The dispatcher thread has no window context, so the main thread drains
     /// this and opens the window.
     tools_pressed: watch::Sender<u64>,
@@ -82,8 +115,7 @@ impl Hotkeys {
     pub fn new() -> Self {
         Self {
             service: Mutex::new(None),
-            applied_command: Mutex::new(None),
-            applied_tools: Mutex::new(None),
+            capture_revision: AtomicU64::new(0),
             tools_pressed: watch::channel(0).0,
             capture: watch::channel(CaptureState::Idle).0,
             unavailable: watch::channel(false).0,
@@ -94,9 +126,6 @@ impl Hotkeys {
     pub fn set_service(&self, s: Option<Arc<HotkeyService>>) {
         self.unavailable.send_replace(s.is_none());
         *self.service.lock().unwrap() = s;
-        // A new service starts without a command or Tools shortcut.
-        *self.applied_command.lock().unwrap() = None;
-        *self.applied_tools.lock().unwrap() = None;
     }
 
     pub fn available(&self) -> bool {
@@ -105,8 +134,9 @@ impl Hotkeys {
 
     pub fn begin_capture(&self, target: ShortcutTarget) {
         if let Some(s) = self.service.lock().unwrap().as_ref() {
-            s.begin_capture();
+            self.capture_revision.fetch_add(1, Ordering::Relaxed);
             self.capture.send_replace(CaptureState::Waiting(target));
+            s.begin_capture();
         }
     }
 
@@ -117,41 +147,65 @@ impl Hotkeys {
         self.capture.send_replace(CaptureState::Idle);
     }
 
-    pub fn set_shortcut(&self, id: &str) {
-        if let (Some(s), Some(sc)) = (self.service.lock().unwrap().as_ref(), Shortcut::parse(id)) {
-            s.set_shortcut(sc);
+    pub fn sync_shortcuts(&self, cfg: &ConfigStore) {
+        let service = self.service.lock().unwrap();
+        let Some(service) = service.as_ref() else { return };
+        let config = cfg.get();
+        let general = &config.general;
+        service.set_shortcuts(
+            dictation_shortcut(&general.shortcut),
+            ShortcutTarget::Command.current(general),
+            ShortcutTarget::SecondaryDictation.current(general),
+            ShortcutTarget::SecondaryCommand.current(general),
+            ShortcutTarget::Tools.current(general),
+        );
+    }
+
+    pub fn choose_dictation_shortcut(&self, cfg: &ConfigStore, shortcut: Shortcut) {
+        self.save_shortcut(cfg, ShortcutTarget::Dictation, Some(shortcut));
+    }
+
+    pub fn remove_secondary(&self, cfg: &ConfigStore, target: ShortcutTarget) {
+        self.save_shortcut(cfg, target, None);
+    }
+
+    pub fn reset_command(self: &Arc<Self>, cfg: &ConfigStore) {
+        if let Some(conflicting) = self.save_shortcut(cfg, ShortcutTarget::Command, None) {
+            self.refuse(ShortcutTarget::Command, conflicting);
         }
     }
 
-    /// Gives the service the command shortcut the settings resolve to unless it already has it: unset follows the
-    /// dictation shortcut, and none is left on when it is unusable (see `command_shortcut`).
-    pub fn sync_command_shortcut(&self, general: &General) {
-        let service = self.service.lock().unwrap();
-        let Some(service) = service.as_ref() else { return };
-        let wanted = command_shortcut(&general.shortcut, &general.command_shortcut);
-        let mut applied = self.applied_command.lock().unwrap();
-        if *applied == Some(wanted) {
-            return;
+    /// Validate inside the store's update lock, including the derived Command key when Dictation changes.
+    fn save_shortcut(
+        &self,
+        cfg: &ConfigStore,
+        target: ShortcutTarget,
+        shortcut: Option<Shortcut>,
+    ) -> Option<ShortcutTarget> {
+        let mut conflict = None;
+        let result = cfg.update(|c| {
+            let general = &mut c.general;
+            conflict = shortcut.and_then(|key| target.conflict(general, key));
+            if conflict.is_some() {
+                return;
+            }
+            let mut next = general.clone();
+            target.set(&mut next, shortcut.map(|key| key.id()));
+            if let Some(command) = ShortcutTarget::Command.current(&next)
+                && (target == ShortcutTarget::Command || ShortcutTarget::Command.current(general) != Some(command))
+            {
+                conflict = ShortcutTarget::Command.conflict(&next, command);
+            }
+            if conflict.is_none() {
+                *general = next;
+            }
+        });
+        if let Err(error) = result {
+            tracing::warn!("could not save shortcut: {error}");
+        } else if conflict.is_none() {
+            self.sync_shortcuts(cfg);
         }
-        if wanted.is_none() {
-            tracing::info!("no command shortcut (saved {:?}); command mode is off", general.command_shortcut);
-        }
-        service.set_command_shortcut(wanted);
-        *applied = Some(wanted);
-    }
-
-    /// Gives the service the Tools shortcut the settings resolve to unless it already has it: an empty saved id turns
-    /// it off (see `tools_shortcut`).
-    pub fn sync_tools_shortcut(&self, general: &General) {
-        let service = self.service.lock().unwrap();
-        let Some(service) = service.as_ref() else { return };
-        let wanted = tools_shortcut(&general.tools_shortcut);
-        let mut applied = self.applied_tools.lock().unwrap();
-        if *applied == Some(wanted) {
-            return;
-        }
-        service.set_tools_shortcut(wanted);
-        *applied = Some(wanted);
+        conflict
     }
 
     /// Called from the dispatcher thread, which has no window to open: the main thread drains the count.
@@ -170,38 +224,23 @@ impl Hotkeys {
     /// when it is another target's shortcut.
     fn finish_capture(self: &Arc<Self>, shortcut: Shortcut, cfg: &ConfigStore) {
         let CaptureState::Waiting(target) = *self.capture.borrow() else { return };
-        if let Some(conflicting) = target.conflict(&cfg.get().general, shortcut) {
+        if let Some(conflicting) = self.save_shortcut(cfg, target, Some(shortcut)) {
             self.refuse(target, conflicting);
             return;
         }
-        let id = shortcut.id();
-        let saved = cfg.update(|c| match target {
-            ShortcutTarget::Dictation => c.general.shortcut = id.clone(),
-            ShortcutTarget::Command => c.general.command_shortcut = id.clone(),
-            ShortcutTarget::Tools => c.general.tools_shortcut = id.clone(),
-        });
-        if let Err(e) = saved {
-            tracing::warn!("could not save shortcut: {e}");
-        }
-        if target == ShortcutTarget::Dictation {
-            self.set_shortcut(&id);
-        }
-        let config = cfg.get();
-        let general = &config.general;
-        self.sync_command_shortcut(general);
-        self.sync_tools_shortcut(general);
         self.capture.send_replace(CaptureState::Idle);
     }
 
     /// Shows the refusal for a few seconds, unless another capture has started by then.
     fn refuse(self: &Arc<Self>, target: ShortcutTarget, conflicting: ShortcutTarget) {
+        let revision = self.capture_revision.fetch_add(1, Ordering::Relaxed) + 1;
         let refused = CaptureState::Refused { target, conflicting };
         self.capture.send_replace(refused);
         let hotkeys = self.clone();
         std::thread::spawn(move || {
             std::thread::sleep(REFUSED_SHOWN);
             hotkeys.capture.send_if_modified(|state| {
-                let shown = *state == refused;
+                let shown = *state == refused && hotkeys.capture_revision.load(Ordering::Relaxed) == revision;
                 if shown {
                     *state = CaptureState::Idle;
                 }
@@ -244,7 +283,8 @@ pub fn spawn_dispatcher(
             let hud = dictation.hud();
             while let Ok(action) = rx.recv() {
                 match action {
-                    Action::ShortcutDown | Action::CommandDown if hotkeys.starts_paused() => {}
+                    Action::ShortcutDown | Action::SecondaryShortcutDown | Action::CommandDown
+                        if hotkeys.starts_paused() => {}
                     Action::ShortcutDown => {
                         let config = cfg.get();
                         let general = &config.general;
@@ -254,6 +294,7 @@ pub fn spawn_dispatcher(
                             Command::KeyDown
                         })
                     }
+                    Action::SecondaryShortcutDown => dictation.send(Command::KeyDown),
                     Action::ShortcutUp => dictation.send(Command::KeyUp),
                     Action::CommandDown => dictation.send(Command::CommandKeyDown),
                     Action::CommandUp => dictation.send(Command::CommandKeyUp),
@@ -365,6 +406,68 @@ mod tests {
         let config = ConfigStore::open(&path).unwrap().get();
         let general = &config.general;
         assert_eq!((general.tools_shortcut.as_str(), general.shortcut.as_str()), ("Control+Shift+3", "RightOption"));
+    }
+
+    #[test]
+    fn secondary_shortcuts_keep_their_previous_value_on_conflict_and_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let cfg = ConfigStore::open(&path).unwrap();
+        let hotkeys = Arc::new(Hotkeys::new());
+        use ShortcutTarget::{Command, Dictation, SecondaryCommand, SecondaryDictation, Tools};
+
+        capture(&hotkeys, &cfg, SecondaryDictation, "F8");
+        capture(&hotkeys, &cfg, SecondaryCommand, "F9");
+        for (target, id, conflicting) in [
+            (SecondaryDictation, "RightOption", Dictation),
+            (SecondaryDictation, "F9", SecondaryCommand),
+            (SecondaryCommand, "Shift+RightOption", Command),
+            (SecondaryCommand, "Control+Option+T", Tools),
+            (Dictation, "F8", SecondaryDictation),
+            (Command, "F9", SecondaryCommand),
+            (Tools, "F8", SecondaryDictation),
+        ] {
+            capture(&hotkeys, &cfg, target, id);
+            assert_eq!(*hotkeys.capture.borrow(), CaptureState::Refused { target, conflicting });
+        }
+
+        let read = ConfigStore::open(&path).unwrap();
+        assert_eq!(read.get().general.secondary_shortcut.as_deref(), Some("F8"));
+        assert_eq!(read.get().general.secondary_command_shortcut.as_deref(), Some("F9"));
+        hotkeys.capture.send_replace(CaptureState::Waiting(SecondaryDictation));
+        hotkeys.cancel_capture();
+        hotkeys.finish_capture(Shortcut::parse("F10").unwrap(), &cfg);
+        assert_eq!(cfg.get().general.secondary_shortcut.as_deref(), Some("F8"));
+
+        hotkeys.remove_secondary(&cfg, SecondaryDictation);
+        let read = ConfigStore::open(&path).unwrap();
+        assert_eq!(read.get().general.secondary_shortcut, None);
+        assert_eq!(read.get().general.secondary_command_shortcut.as_deref(), Some("F9"));
+        assert_eq!(read.get().general.shortcut, "RightOption");
+    }
+
+    #[test]
+    fn moving_or_resetting_the_derived_command_cannot_take_another_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ConfigStore::open(dir.path().join("config.toml")).unwrap();
+        let hotkeys = Arc::new(Hotkeys::new());
+        use ShortcutTarget::{Command, Dictation, SecondaryCommand, SecondaryDictation};
+
+        capture(&hotkeys, &cfg, SecondaryCommand, "Shift+F8");
+        capture(&hotkeys, &cfg, Dictation, "F8");
+        assert_eq!(
+            *hotkeys.capture.borrow(),
+            CaptureState::Refused { target: Dictation, conflicting: SecondaryCommand }
+        );
+        assert_eq!(cfg.get().general.shortcut, "RightOption");
+        capture(&hotkeys, &cfg, Command, "F10");
+        capture(&hotkeys, &cfg, SecondaryDictation, "Shift+RightOption");
+        hotkeys.reset_command(&cfg);
+        assert_eq!(
+            *hotkeys.capture.borrow(),
+            CaptureState::Refused { target: Command, conflicting: SecondaryDictation }
+        );
+        assert_eq!(cfg.get().general.command_shortcut, "F10");
     }
 
     #[test]

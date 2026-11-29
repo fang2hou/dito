@@ -1,12 +1,10 @@
 use dito_core::i18n::Tr;
-use dito_platform::hotkey::{Shortcut, command_shortcut, tools_shortcut};
 use gpui_kit::*;
 
 use super::bindings::{CONFIRM_BEFORE_REPLACE, INSERT_METHOD, MUSIC_MUTE, POLISH_ENABLED, RECORD_MODE};
 use super::page::GeneralPage;
 use crate::assets::Ic;
 use crate::hotkeys::{CaptureState, ShortcutTarget};
-use crate::services;
 use crate::settings::Ctx;
 use crate::theme::Palette;
 use crate::ui::{self, cbk, text};
@@ -21,8 +19,12 @@ impl GeneralPage {
                 ui::row_described(
                     &p,
                     c.t(Tr::GeneralShortcut),
-                    c.t(Tr::GeneralShortcutHint),
-                    self.shortcut_field(c, cx, ShortcutTarget::Dictation),
+                    c.t(self.shortcut_description(
+                        ShortcutTarget::Dictation,
+                        Tr::GeneralShortcutHint,
+                        Tr::GeneralEitherDictationShortcut,
+                    )),
+                    self.shortcut_control(c, cx, ShortcutTarget::Dictation),
                     false,
                 ),
                 ui::row_described(
@@ -60,8 +62,12 @@ impl GeneralPage {
                 ui::row_described(
                     &p,
                     c.t(Tr::GeneralShortcut),
-                    c.t(Tr::GeneralCommandShortcutHint),
-                    self.command_shortcut_control(c, cx),
+                    c.t(self.shortcut_description(
+                        ShortcutTarget::Command,
+                        Tr::GeneralCommandShortcutHint,
+                        Tr::GeneralEitherCommandShortcut,
+                    )),
+                    self.shortcut_control(c, cx, ShortcutTarget::Command),
                     false,
                 ),
                 ui::row_described(
@@ -95,10 +101,57 @@ impl GeneralPage {
         self.bound_switch(p, "confirm-before-replace", &CONFIRM_BEFORE_REPLACE)
     }
 
-    /// The command shortcut field. While the user has set a shortcut, a reset button sits 8 pt left of it and gives
-    /// back the default (Shift plus the dictation shortcut); it fades with `motion/hover` and never moves the field.
-    fn command_shortcut_control(&self, c: &Ctx, cx: &mut Context<Self>) -> Div {
-        let p = &c.p;
+    fn shortcut_description(&self, target: ShortcutTarget, single: Tr, dual: Tr) -> Tr {
+        let secondary = target.secondary().expect("dictation and command have a second slot");
+        if self.show_secondary(target, secondary) { dual } else { single }
+    }
+
+    fn show_secondary(&self, target: ShortcutTarget, secondary: ShortcutTarget) -> bool {
+        let config = self.st.cfg.get();
+        target.current(&config.general).is_some()
+            && (secondary.current(&config.general).is_some() || self.capture.is_waiting_for(secondary))
+    }
+
+    /// `design:settings/general/multiple-shortcuts`
+    fn shortcut_control(&self, c: &Ctx, cx: &mut Context<Self>, target: ShortcutTarget) -> Div {
+        let secondary = target.secondary().expect("dictation and command have a second slot");
+        let show_secondary = self.show_secondary(target, secondary);
+        let config = self.st.cfg.get();
+        let button = target.current(&config.general).is_some().then(|| {
+            let (icon, label) = if show_secondary {
+                (Ic::X, Tr::GeneralRemoveSecondShortcut)
+            } else {
+                (Ic::Plus, Tr::GeneralAddSecondShortcut)
+            };
+            shortcut_button(
+                c,
+                ElementId::from((target.id(), 1usize)),
+                icon,
+                label,
+                cbk(cx, move |this: &mut Self, _, cx| {
+                    if this.st.hotkeys.capture.borrow().is_waiting_for(secondary) {
+                        this.st.hotkeys.cancel_capture();
+                    } else if show_secondary {
+                        this.st.hotkeys.remove_secondary(&this.st.cfg, secondary);
+                    } else {
+                        this.st.hotkeys.begin_capture(secondary);
+                    }
+                    cx.notify();
+                }),
+            )
+        });
+        let reset = (target == ShortcutTarget::Command).then(|| self.command_reset(c, cx)).flatten();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .children(reset)
+            .children(button)
+            .child(self.shortcut_field(c, cx, target))
+            .children(show_secondary.then(|| self.shortcut_field(c, cx, secondary)))
+    }
+
+    fn command_reset(&self, c: &Ctx, cx: &mut Context<Self>) -> Option<Div> {
         let set = !self.st.cfg.get().general.command_shortcut.is_empty();
         let duration = if ui::Motion::system().is_reduced() { 80 } else { ui::HOVER_MS };
         let (opacity, fading) =
@@ -106,34 +159,24 @@ impl GeneralPage {
         if fading {
             self.fading.set(true);
         }
-        let reset = (set || opacity > 0.).then(|| {
-            let id = ElementId::from("command-shortcut-reset");
-            let label = c.t(Tr::GeneralRestoreDefault);
-            ui::tip_label(id.clone(), label.clone());
-            let button = ui::icon_button_with(
-                id.clone(),
-                p,
+        (set || opacity > 0.).then(|| {
+            let button = shortcut_button(
+                c,
+                ElementId::from("command-shortcut-reset"),
                 Ic::Reset,
-                false,
-                ui::CircleSize::Regular,
+                Tr::GeneralRestoreDefault,
                 cbk(cx, |this: &mut Self, _, cx| {
-                    if this.capture.is_waiting_for(ShortcutTarget::Command) {
+                    if this.capture.is_waiting_for(ShortcutTarget::Command)
+                        || this.capture.is_waiting_for(ShortcutTarget::SecondaryCommand)
+                    {
                         this.st.hotkeys.cancel_capture();
                     }
-                    services::save_config(&this.st, |c| c.general.command_shortcut.clear());
+                    this.st.hotkeys.reset_command(&this.st.cfg);
                     cx.notify();
                 }),
-            )
-            .role(Role::Button)
-            .aria_label(label)
-            .child(ui::tip_above(p, &id));
+            );
             div().opacity(opacity).child(button)
-        });
-        div().flex().items_center().gap(px(8.)).children(reset).child(self.shortcut_field(
-            c,
-            cx,
-            ShortcutTarget::Command,
-        ))
+        })
     }
 
     pub(super) fn shortcut_field(&self, c: &Ctx, cx: &mut Context<Self>, target: ShortcutTarget) -> Div {
@@ -141,47 +184,35 @@ impl GeneralPage {
         let waiting = self.capture.is_waiting_for(target);
         let field = if waiting { self.capturing_field(c, target) } else { self.idle_field(c, cx, target) };
         let (hint, shown) = match self.capture {
+            CaptureState::Refused { target: refused, .. }
+                if refused.is_secondary()
+                    && (refused == target
+                        || (target.secondary() == Some(refused) && !self.show_secondary(target, refused))) =>
+            {
+                (Tr::GeneralShortcutAlreadyUsed, true)
+            }
             CaptureState::Refused { target: refused, conflicting } if refused == target => {
                 (shortcut_taken_message(conflicting), true)
             }
             _ => {
                 let hint = match target {
                     ShortcutTarget::Dictation => Tr::GeneralPressEscToCancel,
-                    ShortcutTarget::Command | ShortcutTarget::Tools => Tr::GeneralShortcutTakenHint,
+                    _ => Tr::GeneralShortcutTakenHint,
                 };
                 (hint, waiting)
             }
         };
         let hint = c.t(hint);
-        let hint_id = match target {
-            ShortcutTarget::Dictation => "shortcut-hint",
-            ShortcutTarget::Command => "command-shortcut-hint",
-            ShortcutTarget::Tools => "tools-shortcut-hint",
-        };
-        // Static positioned box: an animated one re-lays out against the wrong ancestor. The symmetric box (non-zero
-        // insets) centres the bubble without measuring the text, and the top offset clears the field. Deferred, so
-        // following rows' separators cannot paint over the bubble.
-        div().relative().child(field).child(deferred(
-            div()
-                .absolute()
-                .top(px(-(ui::TIP_BUBBLE_H + 6.)))
-                .left(px(0.5))
-                .right(px(0.5))
-                .flex()
-                .justify_center()
-                .child(ui::tip_pop(p, ElementId::from(hint_id), hint, shown)),
-        ))
+        let hint_id = ElementId::from((target.id(), 2usize));
+        div().relative().child(field).child(ui::tip_pop(p, hint_id, hint, shown))
     }
 
     fn capturing_field(&self, c: &Ctx, target: ShortcutTarget) -> AnyElement {
         let p = &c.p;
         div()
-            .id(match target {
-                ShortcutTarget::Dictation => "shortcut-recording",
-                ShortcutTarget::Command => "command-shortcut-recording",
-                ShortcutTarget::Tools => "tools-shortcut-recording",
-            })
-            .w(px(190.))
+            .id((target.id(), 3usize))
+            .min_w(px(120.))
+            .px(px(12.))
             .h(px(ui::CONTROL_H))
             .flex()
             .items_center()
@@ -200,30 +231,15 @@ impl GeneralPage {
 
     fn idle_field(&self, c: &Ctx, cx: &mut Context<Self>, target: ShortcutTarget) -> AnyElement {
         let p = &c.p;
-        let (id, label) = match target {
-            ShortcutTarget::Dictation => {
-                let shortcut = self.st.cfg.get().general.shortcut.clone();
-                let label = Shortcut::parse(&shortcut)
-                    .map(|s| dito_platform::keymap::label(&s, c.lang))
-                    .unwrap_or_else(|| shortcut.clone());
-                ("shortcut-field", label)
-            }
-            ShortcutTarget::Command => {
-                let general = self.st.cfg.get().general.clone();
-                let label = command_shortcut(&general.shortcut, &general.command_shortcut)
-                    .map_or_else(|| c.t(Tr::GeneralOff).to_string(), |s| dito_platform::keymap::label(&s, c.lang));
-                ("command-shortcut-field", label)
-            }
-            ShortcutTarget::Tools => {
-                let general = self.st.cfg.get().general.clone();
-                let label = tools_shortcut(&general.tools_shortcut)
-                    .map_or_else(|| c.t(Tr::GeneralOff).to_string(), |s| dito_platform::keymap::label(&s, c.lang));
-                ("tools-shortcut-field", label)
-            }
-        };
+        let config = self.st.cfg.get();
+        let general = &config.general;
+        let label = target
+            .current(general)
+            .map_or_else(|| c.t(Tr::GeneralOff).to_string(), |key| dito_platform::keymap::label(&key, c.lang));
         div()
-            .id(id)
-            .w(px(190.))
+            .id(target.id())
+            .min_w(px(120.))
+            .px(px(12.))
             .h(px(ui::CONTROL_H))
             .flex()
             .items_center()
@@ -239,11 +255,20 @@ impl GeneralPage {
     }
 }
 
+fn shortcut_button(c: &Ctx, id: ElementId, icon: Ic, label: Tr, on_click: ui::Cb) -> Stateful<Div> {
+    let label = c.t(label);
+    ui::tip_label(id.clone(), label.clone());
+    ui::icon_button(id.clone(), &c.p, icon, false, on_click)
+        .role(Role::Button)
+        .aria_label(label)
+        .child(ui::tip_above(&c.p, &id))
+}
+
 /// The bubble that says which shortcut a refused combination already belongs to.
 fn shortcut_taken_message(taken: ShortcutTarget) -> Tr {
     match taken {
-        ShortcutTarget::Dictation => Tr::GeneralShortcutSameAsDictation,
-        ShortcutTarget::Command => Tr::GeneralShortcutSameAsCommand,
+        ShortcutTarget::Dictation | ShortcutTarget::SecondaryDictation => Tr::GeneralShortcutSameAsDictation,
+        ShortcutTarget::Command | ShortcutTarget::SecondaryCommand => Tr::GeneralShortcutSameAsCommand,
         ShortcutTarget::Tools => Tr::GeneralShortcutSameAsTools,
     }
 }

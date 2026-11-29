@@ -16,8 +16,7 @@ pub enum Command {
     Dismiss,
     /// Keep an error or the not-recognized notice visible while it is being inspected.
     ErrorHover(bool),
-    /// The command shortcut. Toggle: a press of either shortcut ends a recording of either kind. Hold: a recording
-    /// ends when the shortcut that started it is released.
+    /// A command shortcut press. During recording, another shortcut press ends the current run.
     CommandKeyDown,
     CommandKeyUp,
     /// The command shortcut's keys completed the dictation shortcut's press that started this recording: it carries
