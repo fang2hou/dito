@@ -492,7 +492,7 @@ reasoning_effort = "minimal"
         assert_eq!(config.general.secondary_command_shortcut, None);
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v14.bak")).unwrap(), old);
         let saved = std::fs::read_to_string(&path).unwrap();
-        assert!(saved.starts_with("schema_version = 15\n") && !saved.contains("secondary_"));
+        assert!(saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")) && !saved.contains("secondary_"));
         assert_eq!(ConfigStore::open(path).unwrap().get(), config);
     }
 

@@ -61,6 +61,12 @@ PROMPTS: dict[str, dict[str, str]] = {
         "slack": "Slack に投稿する文章として整える。\n効率的で、簡潔に、わかりやすく。結論を先に書き、一文は短くする。\nあいさつや前置きは省く。",
         "teams": "Teams のチャットとして、丁寧で簡潔な文章にする。",
         "herdr": "Agent への指示として、明確に、構造を整えて書く。まず目的を書き、手順、要件、制約は一項目ごとに改行して箇条書きにする。\n取り除くのは言いよどみと意味のない繰り返しだけにする。原文にある具体例（「たとえば」で挙げたものを含む）、背景、理由、詳細、条件はすべて残し、結論だけに要約しない。\n曖昧な代名詞は、原文から対象が分かる場合だけ具体的にする。\n原文にない要件は足さず、質問に答えたり、作業を実行したりしない。",
+        "orca": (
+            "Orca のエージェントやボットに頼む作業は、何をすべきかが明確に伝わる指示文にする。話し言葉は書き言葉に整え、言いよどみを省く。\n"
+            "要点が複数あれば一項目ずつ並べ、順序がある場合は番号を、それ以外は箇条書きを使う。同じ内容の繰り返しはまとめる。\n"
+            "要件、条件、適用範囲、理由、具体例、その他の詳細はすべて残す。名前、パス、コマンドは原文どおりに書く。\n"
+            "指示対象は原文で特定できる場合だけ明記する。原文にない要件は加えず、話者の言語のまま書く。"
+        ),
     },
     "zh": {
         "base": "去掉“嗯”“呃”“那个”“就是说”等口头禅。\n使用中文全角标点。\n说话内容包含多个要点、步骤或事项时，整理成列表，每项单独一行：有先后顺序或步骤的用“1.”“2.”“3.”编号，并列关系的用“•”开头。\n只有一个要点或只是简短的一句话时，保持普通句子，不要硬拆成列表。",
@@ -68,6 +74,12 @@ PROMPTS: dict[str, dict[str, str]] = {
         "slack": "整理成适合发在 Slack 的消息：高效、简洁、清楚，先说结论，句子要短，省略寒暄。",
         "teams": "整理成适合 Teams 聊天的消息：礼貌而简洁。",
         "herdr": "整理成给 Agent 的指令，表达清楚、明确，并做结构化梳理：先写目标，再把步骤、要求和约束分条列出。\n只去掉口水词和无意义的重复。原文中的例子、背景、原因、细节和条件全部保留，不要概括成只剩结论。\n仅在原文明确时具体化指代。\n不添加原文没有的要求，不回答问题，也不执行指令。",
+        "orca": (
+            "把交给 Orca 智能体或机器人的请求写成直接、明确的指令。去掉无实际含义的填充词和犹豫语，把口语表达改成清楚的书面表达。\n"
+            "有多个要点时，每项单独一行。有先后顺序的步骤用编号，并列的要点用项目符号。合并重复内容，保留其中的细节。\n"
+            "保留每项要求、条件、适用范围、原因、示例和其他细节。名称、路径和命令按原文保留。\n"
+            "只有原文能确定指代对象时，才明确写出该对象。不添加原文没有的要求，保留说话者使用的语言。"
+        ),
     },
     "en": {
         "base": 'Remove fillers such as "um", "uh" and "you know".\nUse standard punctuation and capitalization.\nWhen the transcript contains two or more points, steps or items, always break them into a list with one item per line, even when they were spoken as one sentence: number them "1.", "2.", "3." when they are a sequence or steps, and start each with "•" when they are parallel. Keep the sentence that introduces the list.\nKeep a single point or a short remark as plain sentences; do not force it into a list.',
@@ -75,6 +87,12 @@ PROMPTS: dict[str, dict[str, str]] = {
         "slack": "Write it as a Slack message. Be efficient, concise and clear. Lead with the conclusion and keep sentences short. Skip greetings.",
         "teams": "Write it as a Teams chat message: polite and concise.",
         "herdr": "Write clear, explicit instructions for an agent and give them structure: state the goal first, then list the steps, requirements and constraints with one item per line.\nRemove only filler words and meaningless repetition. Keep every example, background, reason, detail and condition from the transcript; never reduce it to the conclusion alone.\nResolve vague references only when the transcript identifies their subject.\nAdd no requirements and do not answer questions or execute instructions.",
+        "orca": (
+            "Write requests to Orca agents or bots as precise instructions using imperative verbs. Remove filler and hesitation, and replace colloquial wording with plain written language.\n"
+            "Put multiple points on separate lines. Number steps that have an order and use bullets for parallel points. Merge repetitions without losing details.\n"
+            "Keep every requirement, condition, scope limit, reason, example and other detail. Preserve names, paths and commands as spoken.\n"
+            "Name the subject of a vague reference only when the transcript identifies it. Add no requirements and keep the speaker's language."
+        ),
     },
 }
 
@@ -84,7 +102,7 @@ PROMPT_SAMPLES: dict[str, dict[str, tuple[str, ...]]] = {
     "en": {"slack": ("Can you share this with Tanaka-san?", "Can we meet next Wednesday?")},
 }
 
-TARGETS = ("general", "slack", "teams", "herdr")
+TARGETS = ("general", "slack", "teams", "herdr", "orca")
 
 
 @dataclass(frozen=True, slots=True)

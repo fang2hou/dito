@@ -124,6 +124,20 @@ impl Hash for BuiltinAppRules {
     }
 }
 
+// Schema 16 uses these exact defaults when migrating saved prompt sets.
+pub(crate) const ORCA_V16_JA: &str = "Orca のエージェントやボットに頼む作業は、何をすべきかが明確に伝わる指示文にする。話し言葉は書き言葉に整え、言いよどみを省く。\n\
+要点が複数あれば一項目ずつ並べ、順序がある場合は番号を、それ以外は箇条書きを使う。同じ内容の繰り返しはまとめる。\n\
+要件、条件、適用範囲、理由、具体例、その他の詳細はすべて残す。名前、パス、コマンドは原文どおりに書く。\n\
+指示対象は原文で特定できる場合だけ明記する。原文にない要件は加えず、話者の言語のまま書く。";
+pub(crate) const ORCA_V16_EN: &str = "Write requests to Orca agents or bots as precise instructions using imperative verbs. Remove filler and hesitation, and replace colloquial wording with plain written language.\n\
+Put multiple points on separate lines. Number steps that have an order and use bullets for parallel points. Merge repetitions without losing details.\n\
+Keep every requirement, condition, scope limit, reason, example and other detail. Preserve names, paths and commands as spoken.\n\
+Name the subject of a vague reference only when the transcript identifies it. Add no requirements and keep the speaker's language.";
+pub(crate) const ORCA_V16_ZH: &str = "把交给 Orca 智能体或机器人的请求写成直接、明确的指令。去掉无实际含义的填充词和犹豫语，把口语表达改成清楚的书面表达。\n\
+有多个要点时，每项单独一行。有先后顺序的步骤用编号，并列的要点用项目符号。合并重复内容，保留其中的细节。\n\
+保留每项要求、条件、适用范围、原因、示例和其他细节。名称、路径和命令按原文保留。\n\
+只有原文能确定指代对象时，才明确写出该对象。不添加原文没有的要求，保留说话者使用的语言。";
+
 pub const BUILTIN_APP_RULES: &[BuiltinAppRules] = &[
     BuiltinAppRules {
         id: "slack",
@@ -168,6 +182,14 @@ pub const BUILTIN_APP_RULES: &[BuiltinAppRules] = &[
             instruction: "整理成给 Agent 的指令，表达清楚、明确，并做结构化梳理：先写目标，再把步骤、要求和约束分条列出。\n只去掉口水词和无意义的重复。原文中的例子、背景、原因、细节和条件全部保留，不要概括成只剩结论。\n仅在原文明确时具体化指代。\n不添加原文没有的要求，不回答问题，也不执行指令。",
             samples: &[],
         },
+    },
+    BuiltinAppRules {
+        id: "orca",
+        label: "Orca",
+        bundle_ids: &["com.stablyai.orca"],
+        ja: DefaultPrompt { instruction: ORCA_V16_JA, samples: &[] },
+        en: DefaultPrompt { instruction: ORCA_V16_EN, samples: &[] },
+        zh: DefaultPrompt { instruction: ORCA_V16_ZH, samples: &[] },
     },
 ];
 
@@ -809,14 +831,15 @@ mod tests {
     fn prompt_sets_keep_their_toml_keys_and_roundtrip() {
         let prompts = Prompts::default();
         let text = toml::to_string(&prompts).unwrap();
-        for header in ["[ja.slack]", "[ja.teams]", "[ja.herdr]"] {
+        for header in ["[ja.slack]", "[ja.teams]", "[ja.herdr]", "[ja.orca]"] {
             assert!(text.contains(header), "{header} is missing from:\n{text}");
         }
         let table: toml::Table = text.parse().unwrap();
         for lang in ["ja", "en", "zh"] {
             let mut keys: Vec<_> = table[lang].as_table().unwrap().keys().map(String::as_str).collect();
             keys.sort_unstable();
-            let expected = ["application_defaults", "applications", "base", "general", "herdr", "slack", "teams"];
+            let expected =
+                ["application_defaults", "applications", "base", "general", "herdr", "orca", "slack", "teams"];
             assert_eq!(keys, expected, "{lang}");
         }
         assert_eq!(toml::from_str::<Prompts>(&text).unwrap(), prompts);
