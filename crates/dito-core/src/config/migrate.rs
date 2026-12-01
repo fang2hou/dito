@@ -5,11 +5,11 @@ use toml::{Table, Value};
 
 use super::DisplayLanguage;
 use crate::i18n::Lang;
-use crate::prompts::{AppTarget, default_set};
+use crate::prompts::{AppRules, AppTarget, ORCA_V16_EN, ORCA_V16_JA, ORCA_V16_ZH, default_set};
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 15;
+pub const SCHEMA_VERSION: u32 = 16;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -31,6 +31,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     chat_settings,
     chat_model,
     secondary_shortcuts,
+    orca_defaults,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -351,10 +352,56 @@ fn chat_model(_table: &mut Table) {}
 /// 14 to 15: the existing ids and record mode keep their meanings, and the optional second slots start absent.
 fn secondary_shortcuts(_table: &mut Table) {}
 
+/// 15 to 16: add Orca to saved prompt sets without replacing existing app rules.
+fn orca_defaults(table: &mut Table) {
+    let Some(prompts) = table.get_mut("prompts").and_then(Value::as_table_mut) else { return };
+    for (key, instruction) in [("ja", ORCA_V16_JA), ("en", ORCA_V16_EN), ("zh", ORCA_V16_ZH)] {
+        let Some(set) = prompts.get_mut(key).and_then(Value::as_table_mut) else { continue };
+        set.entry("orca").or_insert_with(|| {
+            Value::try_from(AppRules { instruction: instruction.into(), samples: Vec::new() })
+                .expect("app rules encode as a TOML table")
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{CloudAsrConfigurations, Config};
+
+    #[test]
+    fn version_fifteen_adds_orca_defaults_and_keeps_existing_app_rules() {
+        let mut legacy = parse(
+            r#"
+schema_version = 15
+
+[prompts.applications]
+"com.stablyai.orca" = "Orca"
+
+[prompts.ja.applications."com.stablyai.orca"]
+instruction = "my custom app rule"
+
+[prompts.en.orca]
+instruction = ""
+samples = ["my sample"]
+"#,
+        );
+
+        assert_eq!(upgrade(&mut legacy), Ok(15));
+        assert!(legacy["prompts"].get("zh").is_none());
+        let config: Config = legacy.try_into().unwrap();
+        let orca = AppTarget::builtin("orca").unwrap();
+        let prompts = config.prompts;
+        assert_eq!(prompts.ja.app_rules(&orca).instruction, ORCA_V16_JA);
+        assert_eq!(
+            prompts.en.app_rules(&orca),
+            &AppRules { instruction: String::new(), samples: vec!["my sample".into()] }
+        );
+        assert_eq!(prompts.zh.app_rules(&orca).instruction, ORCA_V16_ZH);
+        let target = prompts.for_application("com.stablyai.orca");
+        assert_eq!(target, AppTarget::Application("com.stablyai.orca".into()));
+        assert_eq!(prompts.ja.app_rules(&target).instruction, "my custom app rule");
+    }
 
     #[test]
     fn version_thirteen_keeps_its_thinking_choices_and_the_chat_follows_the_text_model() {
@@ -472,8 +519,6 @@ mod tests {
         let saved = config.text_model.cloud_text.expect("the saved cloud list");
         assert_eq!(saved.active().map(|active| active.name.as_str()), Some("Mine"));
     }
-    use crate::prompts::AppRules;
-
     fn parse(text: &str) -> Table {
         text.parse().unwrap()
     }
