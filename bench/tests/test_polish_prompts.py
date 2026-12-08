@@ -28,9 +28,12 @@ def test_transcript_cannot_close_its_fence() -> None:
     assert prompt.messages()[-1] == {"role": "user", "content": prompt.user}
 
 
-def test_herdr_rules_keep_details_and_slack_samples_are_mirrored() -> None:
-    herdr = build("en", "Move the release.", "herdr")
-    assert "Keep every example, background, reason, detail and condition" in herdr.system
+@pytest.mark.parametrize("lang", sorted(PROMPTS))
+def test_agent_targets_use_the_same_prompt(lang: str) -> None:
+    assert build(lang, "Inspect the log.", "herdr") == build(lang, "Inspect the log.", "orca")
+
+
+def test_slack_samples_are_mirrored() -> None:
     slack = build("ja", "共有してください", "slack")
     for sample in PROMPT_SAMPLES["ja"]["slack"]:
         assert f"<example>{sample}</example>" in slack.system
