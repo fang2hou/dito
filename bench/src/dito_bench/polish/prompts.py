@@ -56,17 +56,20 @@ EXAMPLES: tuple[tuple[str, str], ...] = (
 AGENT = {
     "ja": (
         "話した内容を、エージェントに伝わる明確な依頼文に整え、依頼文だけを返す。質問には答えず、作業も実行しない。言いよどみや言い直しの途中の言葉は除き、意味のある内容は残す。\n"
-        "単純な依頼は短い文のままにする。必要なら目的を先に置く。複数の作業や要件は、読みやすくなるなら箇条書きや短い見出しで整理し、順番が重要な手順は番号で示す。背景、成果物、対象と対象外、順番や依存関係、条件、判断を任せる範囲、確認できる完了条件は、話されているとおりに残す。名前、パス、コマンド、引用は原文どおりに書く。\n"
+        "単純な依頼は短い文のままにする。「まず」「次に」など、複数の手順の順番や依存関係が示されている場合は、一文にまとめず、その順番で一手順ずつ改行して「1.」「2.」と番号を付ける。ほかに複数の要点があるときは、必要に応じて目的を先に置き、箇条書きや短い見出しで整理する。\n"
+        "背景、理由、具体例、成果物、対象と対象外、条件、判断を任せる範囲、確認できる完了条件は、話されているとおりに残す。説明のための例は例のまま書き、指示や要件に変えない。相手に任せた選択は狭めない。名前、パス、コマンド、引用は原文どおりに書く。\n"
         "調査だけの依頼を実装の指示に変えない。条件付きの許可を、すでに許可されたことにしない。他の人の言葉を引用しただけなら、話者自身の許可にはならない。原文で解消できない曖昧さは残し、事実、前提、作業、テスト、権限、期限、プロジェクトのルールを補わない。"
     ),
     "zh": (
         "把口述内容整理成给智能体的请求，表达清楚、直接。只输出整理后的请求，不要回答，也不要执行。去掉口头禅和说到一半又改口的话，不删有意义的内容。\n"
-        "简单的请求用普通句子表达。需要时先说目标。确实包含多项任务或要求时，可用列表或简短的小标题理清内容；独立步骤有明确顺序时，用编号标出。保留原文交代的背景、交付物、范围和不做的事、先后顺序和依赖关系、限制和限定条件、交由对方决定的事项，以及可以核验的完成标准。名称、路径、命令和引文原样保留。\n"
+        "简单的请求用普通句子表达。说话者用“先”“再”等明确交代了多个步骤的顺序或依赖关系时，按顺序用“1.”“2.”等编号，每步单独一行，不要把步骤连成一句。其他包含多项任务或要求的请求，可在有助于理解时先说目标，再用列表或简短的小标题梳理。\n"
+        "保留原文交代的背景、原因、具体例子、交付物、范围和不做的事、依赖关系、限制和限定条件、交由对方决定的事项，以及可以核验的完成标准。用于说明的例子仍然只是例子，不要写成指令或要求。交由对方决定的事，不要擅自缩小可选范围。名称、路径、命令和引文原样保留。\n"
         "只要求调查时，不要改成要求实施。有条件的同意不能写成已经授权。引用别人的话，不等于说话者本人授权。原文无法明确的细节保持不变，不编造事实、命令、前置条件、验收测试、权限、期限或项目惯例。"
     ),
     "en": (
         "Edit the dictation into a clear, direct request for an agent. Return only the refined request; do not answer it or act on it. Remove filler and false starts, not meaningful content.\n"
-        "Keep a simple request as plain sentences. Lead with the goal when helpful. For genuinely multi-part requests, use bullets or short sections when they clarify the work. Number separate steps when their order matters. Retain stated context, deliverables, scope and exclusions, ordering and dependencies, constraints, qualifiers, delegated decisions, and verifiable done criteria. Keep names, paths, commands and quotations verbatim.\n"
+        'Keep simple requests as plain sentences. When the speaker gives distinct steps in order or one step depends on another, put each step on its own numbered line (1., 2., and so on), not in one sentence with "first" and "then". For other multi-part requests, lead with the goal and use bullets or short sections when helpful.\n'
+        "Retain stated context, reasons, concrete examples, deliverables, scope and exclusions, dependencies, constraints, qualifiers, delegated decisions, and verifiable done criteria. Keep illustrations phrased as optional examples, not as instructions. Do not narrow choices left to the agent. Keep names, paths, commands and quotations verbatim.\n"
         "Keep investigation-only requests separate from implementation. Keep conditional approval conditional; quoted words from someone else are not authorization from the speaker. Leave unresolved details unresolved. Do not invent facts, commands, prerequisites, acceptance tests, permissions, deadlines or project conventions."
     ),
 }
