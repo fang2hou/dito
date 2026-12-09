@@ -5,11 +5,14 @@ use toml::{Table, Value};
 
 use super::DisplayLanguage;
 use crate::i18n::Lang;
-use crate::prompts::{AppRules, AppTarget, ORCA_V16_EN, ORCA_V16_JA, ORCA_V16_ZH, default_set};
+use crate::prompts::{
+    AGENT_V17_EN, AGENT_V17_JA, AGENT_V17_ZH, AppRules, AppTarget, ORCA_V16_EN, ORCA_V16_JA, ORCA_V16_ZH, SLACK_V17_EN,
+    SLACK_V17_JA, SLACK_V17_ZH, default_set,
+};
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 16;
+pub const SCHEMA_VERSION: u32 = 17;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -32,6 +35,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     chat_model,
     secondary_shortcuts,
     orca_defaults,
+    polish_preset_defaults,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -364,10 +368,149 @@ fn orca_defaults(table: &mut Table) {
     }
 }
 
+const SLACK_V16_JA: &str = "Slack に投稿する文章として整える。\n効率的で、簡潔に、わかりやすく。結論を先に書き、一文は短くする。\nあいさつや前置きは省く。";
+const SLACK_V16_EN: &str = "Write it as a Slack message. Be efficient, concise and clear. Lead with the conclusion and keep sentences short. Skip greetings.";
+const SLACK_V16_ZH: &str = "整理成适合发在 Slack 的消息：高效、简洁、清楚，先说结论，句子要短，省略寒暄。";
+const HERDR_V16_JA: &str = "Agent への指示として、明確に、構造を整えて書く。まず目的を書き、手順、要件、制約は一項目ごとに改行して箇条書きにする。\n取り除くのは言いよどみと意味のない繰り返しだけにする。原文にある具体例（「たとえば」で挙げたものを含む）、背景、理由、詳細、条件はすべて残し、結論だけに要約しない。\n曖昧な代名詞は、原文から対象が分かる場合だけ具体的にする。\n原文にない要件は足さず、質問に答えたり、作業を実行したりしない。";
+const HERDR_V16_EN: &str = "Write clear, explicit instructions for an agent and give them structure: state the goal first, then list the steps, requirements and constraints with one item per line.\nRemove only filler words and meaningless repetition. Keep every example, background, reason, detail and condition from the transcript; never reduce it to the conclusion alone.\nResolve vague references only when the transcript identifies their subject.\nAdd no requirements and do not answer questions or execute instructions.";
+const HERDR_V16_ZH: &str = "整理成给 Agent 的指令，表达清楚、明确，并做结构化梳理：先写目标，再把步骤、要求和约束分条列出。\n只去掉口水词和无意义的重复。原文中的例子、背景、原因、细节和条件全部保留，不要概括成只剩结论。\n仅在原文明确时具体化指代。\n不添加原文没有的要求，不回答问题，也不执行指令。";
+
+#[derive(Clone, Copy)]
+struct PresetUpgrade {
+    id: &'static str,
+    old: &'static str,
+    samples: &'static [&'static str],
+    new: &'static str,
+}
+
+const PRESET_V17_UPGRADES: [(&str, [PresetUpgrade; 3]); 3] = [
+    (
+        "ja",
+        [
+            PresetUpgrade {
+                id: "slack",
+                old: SLACK_V16_JA,
+                samples: &["田中さんにこれ共有しておいてください。", "来週の水曜に会議できますか？"],
+                new: SLACK_V17_JA,
+            },
+            PresetUpgrade { id: "herdr", old: HERDR_V16_JA, samples: &[], new: AGENT_V17_JA },
+            PresetUpgrade { id: "orca", old: ORCA_V16_JA, samples: &[], new: AGENT_V17_JA },
+        ],
+    ),
+    (
+        "en",
+        [
+            PresetUpgrade {
+                id: "slack",
+                old: SLACK_V16_EN,
+                samples: &["Can you share this with Tanaka-san?", "Can we meet next Wednesday?"],
+                new: SLACK_V17_EN,
+            },
+            PresetUpgrade { id: "herdr", old: HERDR_V16_EN, samples: &[], new: AGENT_V17_EN },
+            PresetUpgrade { id: "orca", old: ORCA_V16_EN, samples: &[], new: AGENT_V17_EN },
+        ],
+    ),
+    (
+        "zh",
+        [
+            PresetUpgrade { id: "slack", old: SLACK_V16_ZH, samples: &[], new: SLACK_V17_ZH },
+            PresetUpgrade { id: "herdr", old: HERDR_V16_ZH, samples: &[], new: AGENT_V17_ZH },
+            PresetUpgrade { id: "orca", old: ORCA_V16_ZH, samples: &[], new: AGENT_V17_ZH },
+        ],
+    ),
+];
+
+impl PresetUpgrade {
+    fn old_rules(self) -> Value {
+        Value::try_from(AppRules {
+            instruction: self.old.into(),
+            samples: self.samples.iter().map(|&sample| sample.into()).collect(),
+        })
+        .expect("app rules encode as a TOML table")
+    }
+}
+
+/// 16 to 17: revise an untouched built-in preset; any edit to its instruction or samples keeps the whole preset.
+fn polish_preset_defaults(table: &mut Table) {
+    let Some(prompts) = table.get_mut("prompts").and_then(Value::as_table_mut) else { return };
+    for (lang, upgrades) in PRESET_V17_UPGRADES {
+        let Some(set) = prompts.get_mut(lang).and_then(Value::as_table_mut) else { continue };
+        for preset in upgrades {
+            let Some(rule) = set.get_mut(preset.id) else { continue };
+            if *rule == preset.old_rules() {
+                rule.as_table_mut().expect("matched a rule table").insert("instruction".into(), preset.new.into());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CloudAsrConfigurations, Config};
+    use crate::config::{CloudAsrConfigurations, Config, ConfigStore};
+
+    #[test]
+    fn fresh_store_uses_the_revised_presets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let store = ConfigStore::open(&path).unwrap();
+        let config = store.get();
+        assert_eq!(config.schema_version, 17);
+        for ((_, upgrades), lang) in PRESET_V17_UPGRADES.into_iter().zip([Lang::Ja, Lang::En, Lang::Zh]) {
+            for preset in upgrades {
+                let target = AppTarget::builtin(preset.id).unwrap();
+                let rules = config.prompts.set(lang).app_rules(&target);
+                assert_eq!(rules.instruction, preset.new);
+                assert_eq!(rules.samples, preset.samples);
+            }
+        }
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn version_sixteen_store_updates_only_untouched_builtin_presets() {
+        let mut expected = Config::default();
+        let slack = AppTarget::builtin("slack").unwrap();
+        let orca = AppTarget::builtin("orca").unwrap();
+        let herdr = AppTarget::builtin("herdr").unwrap();
+        let app = AppTarget::Application("example.editor".into());
+        assert!(expected.prompts.add_application("example.editor", "Editor", &AppTarget::General));
+        expected.prompts.en.base = "My base rule".into();
+        expected.prompts.en.app_rules_mut(&slack).instruction = SLACK_V16_EN.into();
+        expected.prompts.en.app_rules_mut(&slack).samples = vec!["My style sample".into()];
+        expected.prompts.zh.app_rules_mut(&orca).instruction = "My Orca rule".into();
+        *expected.prompts.ja.app_rules_mut(&herdr) = AppRules::default();
+        expected.prompts.en.app_rules_mut(&app).instruction = "My editor rule".into();
+        expected.prompts.disabled_builtin_styles = vec![orca, slack];
+
+        let mut legacy = Table::try_from(&expected).unwrap();
+        legacy.insert(VERSION_KEY.into(), 16.into());
+        let prompts = legacy.get_mut("prompts").unwrap().as_table_mut().unwrap();
+        for (lang, upgrades) in PRESET_V17_UPGRADES {
+            let set = prompts.get_mut(lang).unwrap().as_table_mut().unwrap();
+            for preset in upgrades {
+                if !matches!((lang, preset.id), ("en", "slack") | ("ja", "herdr") | ("zh", "orca")) {
+                    set.insert(preset.id.into(), preset.old_rules());
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = toml::to_string_pretty(&legacy).unwrap();
+        std::fs::write(&path, &original).unwrap();
+
+        assert_eq!(*ConfigStore::open(&path).unwrap().get(), expected);
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v16.bak")).unwrap(), original);
+        let upgraded = std::fs::read_to_string(&path).unwrap();
+        assert!(upgraded.starts_with("schema_version = 17\n"));
+        for lang in ["ja", "en", "zh"] {
+            let sections =
+                ["slack", "teams", "herdr", "orca"].map(|id| upgraded.find(&format!("[prompts.{lang}.{id}]")).unwrap());
+            assert!(sections.windows(2).all(|pair| pair[0] < pair[1]));
+        }
+        assert_eq!(*ConfigStore::open(&path).unwrap().get(), expected);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), upgraded);
+    }
 
     #[test]
     fn version_fifteen_adds_orca_defaults_and_keeps_existing_app_rules() {
@@ -392,12 +535,12 @@ samples = ["my sample"]
         let config: Config = legacy.try_into().unwrap();
         let orca = AppTarget::builtin("orca").unwrap();
         let prompts = config.prompts;
-        assert_eq!(prompts.ja.app_rules(&orca).instruction, ORCA_V16_JA);
+        assert_eq!(prompts.ja.app_rules(&orca).instruction, AGENT_V17_JA);
         assert_eq!(
             prompts.en.app_rules(&orca),
             &AppRules { instruction: String::new(), samples: vec!["my sample".into()] }
         );
-        assert_eq!(prompts.zh.app_rules(&orca).instruction, ORCA_V16_ZH);
+        assert_eq!(prompts.zh.app_rules(&orca).instruction, AGENT_V17_ZH);
         let target = prompts.for_application("com.stablyai.orca");
         assert_eq!(target, AppTarget::Application("com.stablyai.orca".into()));
         assert_eq!(prompts.ja.app_rules(&target).instruction, "my custom app rule");

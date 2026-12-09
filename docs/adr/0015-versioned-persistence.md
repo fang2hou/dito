@@ -35,6 +35,7 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 14 | The chat can use a model of its own, which starts as the text model. Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice |
 | 15 | Dictation and Command each gain an optional second shortcut in `general`. The existing shortcut ids and record mode keep their meanings. Both second slots start absent |
 | 16 | Saved prompt sets gain the default Orca rules wherever the Orca entry is missing. Existing rules and custom application targets keep their values |
+| 17 | The Slack, Herdr and Orca presets get revised instructions only where both the saved instruction and style samples match the previous built-in preset exactly. Custom rules, bindings and disabled presets keep their settings |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
 

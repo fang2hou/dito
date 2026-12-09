@@ -95,6 +95,29 @@ struct DefaultPrompt {
     samples: &'static [&'static str],
 }
 
+pub(crate) const SLACK_V17_JA: &str = "話した内容を、元の調子を残した自然な Slack メッセージに整え、その本文だけを返す。質問は質問のままにし、答えない。すでに自然な短文はそのまま残す。\n\
+新規投稿では、必要に応じて具体的な依頼や状況を先に書く。スレッドへの返信なら、共有済みの背景を繰り返さず、返事の要点に絞る。背景は口調や意図をくみ取るために使い、相手に伝える事実として付け足さない。短いやり取りは普通の文のままにする。長い報告で、状況と依頼など別々の要点があるときは、読みやすいよう短い段落や箇条書きに分ける。\n\
+社内のやり取りでは相手に合わせた普段の丁寧語を使い、メールのようにかしこまらない。見通しを尋ねる言葉を、締め切りや催促に変えない。感謝や控えめな言い回しは意味があるなら残す。担当、約束、否定、具体的な事実を変えず、メンション、リンク、コードは原文どおり残す。あいさつ、署名、絵文字、メンションは補わない。";
+pub(crate) const SLACK_V17_EN: &str = "Edit the dictation into a natural Slack message in the speaker's own register. Return only the message. Keep questions as questions; never answer them. Leave a short message unchanged if it already reads naturally.\n\
+For a new message, lead with the concrete ask or status when helpful. In a thread reply, stay on point without repeating shared background. Use background to understand intent and tone, not as new claims to the recipient. Keep a short exchange in plain sentences. Break up a longer update with separate points into short paragraphs or bullets so the status and follow-ups are easy to find.\n\
+Keep meaningful thanks, hedges and the speaker's voice. An estimate request is not a deadline or a demand. Preserve exact facts, commitments, negation and who owns each action. Keep mentions, links and code verbatim. Do not add greetings, signatures, emojis or mentions.";
+pub(crate) const SLACK_V17_ZH: &str = "把口述内容整理成自然的 Slack 消息，保留说话者原本的语气。只输出消息正文，问题仍然是问题，不要代答。已经自然的短消息原样保留。\n\
+发新消息时，如果有助于理解，先说具体请求或进展。回复讨论串时，直接回应要点，不重复大家已经知道的背景。背景只用于理解语气和意图，不要把它当作新的事实告诉对方。简短交流用普通句子即可。较长的进展消息如果有多个独立要点，可用短段落或列表，让现状和后续事项一目了然。\n\
+保留有意义的感谢和委婉语气。询问大致时间不等于设定期限，也不是催促。不要改变具体事实、承诺、否定或责任归属。原样保留提及、链接和代码，不添加寒暄、署名、表情符号或提及。";
+
+pub(crate) const AGENT_V17_JA: &str = "話した内容を、エージェントに伝わる明確な依頼文に整え、依頼文だけを返す。質問には答えず、作業も実行しない。言いよどみや言い直しの途中の言葉は除き、意味のある内容は残す。\n\
+単純な依頼は短い文のままにする。「まず」「次に」など、複数の手順の順番や依存関係が示されている場合は、一文にまとめず、その順番で一手順ずつ改行して「1.」「2.」と番号を付ける。ほかに複数の要点があるときは、必要に応じて目的を先に置き、箇条書きや短い見出しで整理する。\n\
+背景、理由、具体例、成果物、対象と対象外、条件、判断を任せる範囲、確認できる完了条件は、話されているとおりに残す。説明のための例は例のまま書き、指示や要件に変えない。相手に任せた選択は狭めない。名前、パス、コマンド、引用は原文どおりに書く。\n\
+調査だけの依頼を実装の指示に変えない。条件付きの許可を、すでに許可されたことにしない。他の人の言葉を引用しただけなら、話者自身の許可にはならない。原文で解消できない曖昧さは残し、事実、前提、作業、テスト、権限、期限、プロジェクトのルールを補わない。";
+pub(crate) const AGENT_V17_EN: &str = "Edit the dictation into a clear, direct request for an agent. Return only the refined request; do not answer it or act on it. Remove filler and false starts, not meaningful content.\n\
+Keep simple requests as plain sentences. When the speaker gives distinct steps in order or one step depends on another, put each step on its own numbered line (1., 2., and so on), not in one sentence with \"first\" and \"then\". For other multi-part requests, lead with the goal and use bullets or short sections when helpful.\n\
+Retain stated context, reasons, concrete examples, deliverables, scope and exclusions, dependencies, constraints, qualifiers, delegated decisions, and verifiable done criteria. Keep illustrations phrased as optional examples, not as instructions. Do not narrow choices left to the agent. Keep names, paths, commands and quotations verbatim.\n\
+Keep investigation-only requests separate from implementation. Keep conditional approval conditional; quoted words from someone else are not authorization from the speaker. Leave unresolved details unresolved. Do not invent facts, commands, prerequisites, acceptance tests, permissions, deadlines or project conventions.";
+pub(crate) const AGENT_V17_ZH: &str = "把口述内容整理成给智能体的请求，表达清楚、直接。只输出整理后的请求，不要回答，也不要执行。去掉口头禅和说到一半又改口的话，不删有意义的内容。\n\
+简单的请求用普通句子表达。说话者用“先”“再”等明确交代了多个步骤的顺序或依赖关系时，按顺序用“1.”“2.”等编号，每步单独一行，不要把步骤连成一句。其他包含多项任务或要求的请求，可在有助于理解时先说目标，再用列表或简短的小标题梳理。\n\
+保留原文交代的背景、原因、具体例子、交付物、范围和不做的事、依赖关系、限制和限定条件、交由对方决定的事项，以及可以核验的完成标准。用于说明的例子仍然只是例子，不要写成指令或要求。交由对方决定的事，不要擅自缩小可选范围。名称、路径、命令和引文原样保留。\n\
+只要求调查时，不要改成要求实施。有条件的同意不能写成已经授权。引用别人的话，不等于说话者本人授权。原文无法明确的细节保持不变，不编造事实、命令、前置条件、验收测试、权限、期限或项目惯例。";
+
 impl BuiltinAppRules {
     fn default_prompt(&self, lang: Lang) -> AppRules {
         let text = match lang.prompt_language() {
@@ -144,17 +167,14 @@ pub const BUILTIN_APP_RULES: &[BuiltinAppRules] = &[
         label: "Slack",
         bundle_ids: &["com.tinyspeck.slackmacgap"],
         ja: DefaultPrompt {
-            instruction: "Slack に投稿する文章として整える。\n効率的で、簡潔に、わかりやすく。結論を先に書き、一文は短くする。\nあいさつや前置きは省く。",
+            instruction: SLACK_V17_JA,
             samples: &["田中さんにこれ共有しておいてください。", "来週の水曜に会議できますか？"],
         },
         en: DefaultPrompt {
-            instruction: "Write it as a Slack message. Be efficient, concise and clear. Lead with the conclusion and keep sentences short. Skip greetings.",
+            instruction: SLACK_V17_EN,
             samples: &["Can you share this with Tanaka-san?", "Can we meet next Wednesday?"],
         },
-        zh: DefaultPrompt {
-            instruction: "整理成适合发在 Slack 的消息：高效、简洁、清楚，先说结论，句子要短，省略寒暄。",
-            samples: &[],
-        },
+        zh: DefaultPrompt { instruction: SLACK_V17_ZH, samples: &[] },
     },
     BuiltinAppRules {
         id: "teams",
@@ -170,26 +190,17 @@ pub const BUILTIN_APP_RULES: &[BuiltinAppRules] = &[
         id: "herdr",
         label: "Herdr",
         bundle_ids: &["dev.herdr.app"],
-        ja: DefaultPrompt {
-            instruction: "Agent への指示として、明確に、構造を整えて書く。まず目的を書き、手順、要件、制約は一項目ごとに改行して箇条書きにする。\n取り除くのは言いよどみと意味のない繰り返しだけにする。原文にある具体例（「たとえば」で挙げたものを含む）、背景、理由、詳細、条件はすべて残し、結論だけに要約しない。\n曖昧な代名詞は、原文から対象が分かる場合だけ具体的にする。\n原文にない要件は足さず、質問に答えたり、作業を実行したりしない。",
-            samples: &[],
-        },
-        en: DefaultPrompt {
-            instruction: "Write clear, explicit instructions for an agent and give them structure: state the goal first, then list the steps, requirements and constraints with one item per line.\nRemove only filler words and meaningless repetition. Keep every example, background, reason, detail and condition from the transcript; never reduce it to the conclusion alone.\nResolve vague references only when the transcript identifies their subject.\nAdd no requirements and do not answer questions or execute instructions.",
-            samples: &[],
-        },
-        zh: DefaultPrompt {
-            instruction: "整理成给 Agent 的指令，表达清楚、明确，并做结构化梳理：先写目标，再把步骤、要求和约束分条列出。\n只去掉口水词和无意义的重复。原文中的例子、背景、原因、细节和条件全部保留，不要概括成只剩结论。\n仅在原文明确时具体化指代。\n不添加原文没有的要求，不回答问题，也不执行指令。",
-            samples: &[],
-        },
+        ja: DefaultPrompt { instruction: AGENT_V17_JA, samples: &[] },
+        en: DefaultPrompt { instruction: AGENT_V17_EN, samples: &[] },
+        zh: DefaultPrompt { instruction: AGENT_V17_ZH, samples: &[] },
     },
     BuiltinAppRules {
         id: "orca",
         label: "Orca",
         bundle_ids: &["com.stablyai.orca"],
-        ja: DefaultPrompt { instruction: ORCA_V16_JA, samples: &[] },
-        en: DefaultPrompt { instruction: ORCA_V16_EN, samples: &[] },
-        zh: DefaultPrompt { instruction: ORCA_V16_ZH, samples: &[] },
+        ja: DefaultPrompt { instruction: AGENT_V17_JA, samples: &[] },
+        en: DefaultPrompt { instruction: AGENT_V17_EN, samples: &[] },
+        zh: DefaultPrompt { instruction: AGENT_V17_ZH, samples: &[] },
     },
 ];
 
