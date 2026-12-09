@@ -202,6 +202,14 @@ pub const BUILTIN_APP_RULES: &[BuiltinAppRules] = &[
         en: DefaultPrompt { instruction: AGENT_V17_EN, samples: &[] },
         zh: DefaultPrompt { instruction: AGENT_V17_ZH, samples: &[] },
     },
+    BuiltinAppRules {
+        id: "rex",
+        label: "Rex",
+        bundle_ids: &["com.superlogical.rex"],
+        ja: DefaultPrompt { instruction: AGENT_V17_JA, samples: &[] },
+        en: DefaultPrompt { instruction: AGENT_V17_EN, samples: &[] },
+        zh: DefaultPrompt { instruction: AGENT_V17_ZH, samples: &[] },
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -839,10 +847,43 @@ mod tests {
     }
 
     #[test]
+    fn rex_uses_the_agent_prompt_and_can_be_edited_restored_and_disabled_independently() {
+        let mut prompts = Prompts::default();
+        let rex = prompts.for_application("com.superlogical.rex");
+        let orca = prompts.for_application("com.stablyai.orca");
+        let herdr = prompts.for_application("dev.herdr.app");
+        assert_eq!(rex, builtin("rex"));
+        for lang in Lang::PROMPT_LANGUAGES {
+            let build = |target| {
+                build_prompt(&PromptInput {
+                    prompts: &prompts,
+                    target,
+                    lang,
+                    text: "Inspect src/main.rs; do not edit it.",
+                    wordbook: &[],
+                })
+            };
+            assert_eq!(build(rex.clone()), build(herdr.clone()));
+            assert_eq!(build(rex.clone()), build(orca.clone()));
+        }
+
+        prompts.en.app_rules_mut(&rex).instruction = "My Rex rule".into();
+        assert_ne!(prompts.en.app_rules(&rex), prompts.en.app_rules(&orca));
+        *prompts.en.app_rules_mut(&rex) = prompts.default_app_rules(Lang::En, &rex);
+        assert_eq!(prompts.en.app_rules(&rex), prompts.en.app_rules(&orca));
+        assert!(prompts.remove_target(&rex));
+        assert_eq!(prompts.for_application("com.superlogical.rex"), AppTarget::General);
+        assert_eq!(prompts.for_application("com.stablyai.orca"), orca);
+        assert_eq!(prompts.for_application("dev.herdr.app"), herdr);
+        prompts.reset_all();
+        assert_eq!(prompts.for_application("com.superlogical.rex"), rex);
+    }
+
+    #[test]
     fn prompt_sets_keep_their_toml_keys_and_roundtrip() {
         let prompts = Prompts::default();
         let text = toml::to_string(&prompts).unwrap();
-        for header in ["[ja.slack]", "[ja.teams]", "[ja.herdr]", "[ja.orca]"] {
+        for header in ["[ja.slack]", "[ja.teams]", "[ja.herdr]", "[ja.orca]", "[ja.rex]"] {
             assert!(text.contains(header), "{header} is missing from:\n{text}");
         }
         let table: toml::Table = text.parse().unwrap();
@@ -850,7 +891,7 @@ mod tests {
             let mut keys: Vec<_> = table[lang].as_table().unwrap().keys().map(String::as_str).collect();
             keys.sort_unstable();
             let expected =
-                ["application_defaults", "applications", "base", "general", "herdr", "orca", "slack", "teams"];
+                ["application_defaults", "applications", "base", "general", "herdr", "orca", "rex", "slack", "teams"];
             assert_eq!(keys, expected, "{lang}");
         }
         assert_eq!(toml::from_str::<Prompts>(&text).unwrap(), prompts);

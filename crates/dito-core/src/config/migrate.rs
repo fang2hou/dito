@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 17;
+pub const SCHEMA_VERSION: u32 = 18;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -36,6 +36,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     secondary_shortcuts,
     orca_defaults,
     polish_preset_defaults,
+    rex_defaults,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -444,6 +445,18 @@ fn polish_preset_defaults(table: &mut Table) {
     }
 }
 
+/// 17 to 18: add Rex to saved prompt sets without replacing existing app rules.
+fn rex_defaults(table: &mut Table) {
+    let Some(prompts) = table.get_mut("prompts").and_then(Value::as_table_mut) else { return };
+    for (key, instruction) in [("ja", AGENT_V17_JA), ("en", AGENT_V17_EN), ("zh", AGENT_V17_ZH)] {
+        let Some(set) = prompts.get_mut(key).and_then(Value::as_table_mut) else { continue };
+        set.entry("rex").or_insert_with(|| {
+            Value::try_from(AppRules { instruction: instruction.into(), samples: Vec::new() })
+                .expect("app rules encode as a TOML table")
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -455,7 +468,7 @@ mod tests {
         let path = dir.path().join("config.toml");
         let store = ConfigStore::open(&path).unwrap();
         let config = store.get();
-        assert_eq!(config.schema_version, 17);
+        assert_eq!(config.schema_version, SCHEMA_VERSION);
         for ((_, upgrades), lang) in PRESET_V17_UPGRADES.into_iter().zip([Lang::Ja, Lang::En, Lang::Zh]) {
             for preset in upgrades {
                 let target = AppTarget::builtin(preset.id).unwrap();
@@ -488,6 +501,7 @@ mod tests {
         let prompts = legacy.get_mut("prompts").unwrap().as_table_mut().unwrap();
         for (lang, upgrades) in PRESET_V17_UPGRADES {
             let set = prompts.get_mut(lang).unwrap().as_table_mut().unwrap();
+            set.remove("rex");
             for preset in upgrades {
                 if !matches!((lang, preset.id), ("en", "slack") | ("ja", "herdr") | ("zh", "orca")) {
                     set.insert(preset.id.into(), preset.old_rules());
@@ -502,14 +516,45 @@ mod tests {
         assert_eq!(*ConfigStore::open(&path).unwrap().get(), expected);
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v16.bak")).unwrap(), original);
         let upgraded = std::fs::read_to_string(&path).unwrap();
-        assert!(upgraded.starts_with("schema_version = 17\n"));
+        assert!(upgraded.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")));
         for lang in ["ja", "en", "zh"] {
-            let sections =
-                ["slack", "teams", "herdr", "orca"].map(|id| upgraded.find(&format!("[prompts.{lang}.{id}]")).unwrap());
+            let sections = ["slack", "teams", "herdr", "orca", "rex"]
+                .map(|id| upgraded.find(&format!("[prompts.{lang}.{id}]")).unwrap());
             assert!(sections.windows(2).all(|pair| pair[0] < pair[1]));
         }
         assert_eq!(*ConfigStore::open(&path).unwrap().get(), expected);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), upgraded);
+    }
+
+    #[test]
+    fn version_seventeen_adds_only_the_missing_rex_rules() {
+        let mut expected = Config::default();
+        let rex = AppTarget::builtin("rex").unwrap();
+        let custom = AppTarget::Application("com.superlogical.rex".into());
+        expected.prompts.applications.insert("com.superlogical.rex".into(), "My Rex".into());
+        expected.prompts.en.app_rules_mut(&custom).instruction = "My custom app rule".into();
+        expected.prompts.en.app_rules_mut(&rex).instruction = "My preset rule".into();
+        expected.prompts.en.app_rules_mut(&rex).samples = vec!["First sample".into(), "Second sample".into()];
+        expected.prompts.disabled_builtin_styles =
+            vec![AppTarget::builtin("orca").unwrap(), AppTarget::builtin("slack").unwrap()];
+        expected.general.show_dock_icon = true;
+
+        let mut legacy = Table::try_from(&expected).unwrap();
+        legacy.insert(VERSION_KEY.into(), 17.into());
+        let prompts = legacy.get_mut("prompts").unwrap().as_table_mut().unwrap();
+        for lang in ["ja", "zh"] {
+            prompts.get_mut(lang).unwrap().as_table_mut().unwrap().remove("rex");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = toml::to_string_pretty(&legacy).unwrap();
+        std::fs::write(&path, &original).unwrap();
+
+        let upgraded = ConfigStore::open(&path).unwrap().get();
+        assert_eq!(*upgraded, expected);
+        assert_eq!(upgraded.prompts.for_application("com.superlogical.rex"), custom);
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v17.bak")).unwrap(), original);
+        assert_eq!(*ConfigStore::open(&path).unwrap().get(), expected);
     }
 
     #[test]

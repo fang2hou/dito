@@ -87,6 +87,7 @@ PROMPTS: dict[str, dict[str, str]] = {
         "teams": "Teams のチャットとして、丁寧で簡潔な文章にする。",
         "herdr": AGENT["ja"],
         "orca": AGENT["ja"],
+        "rex": AGENT["ja"],
     },
     "zh": {
         "base": "去掉“嗯”“呃”“那个”“就是说”等口头禅。\n使用中文全角标点。\n说话内容包含多个要点、步骤或事项时，整理成列表，每项单独一行：有先后顺序或步骤的用“1.”“2.”“3.”编号，并列关系的用“•”开头。\n只有一个要点或只是简短的一句话时，保持普通句子，不要硬拆成列表。",
@@ -99,6 +100,7 @@ PROMPTS: dict[str, dict[str, str]] = {
         "teams": "整理成适合 Teams 聊天的消息：礼貌而简洁。",
         "herdr": AGENT["zh"],
         "orca": AGENT["zh"],
+        "rex": AGENT["zh"],
     },
     "en": {
         "base": 'Remove fillers such as "um", "uh" and "you know".\nUse standard punctuation and capitalization.\nWhen the transcript contains two or more points, steps or items, always break them into a list with one item per line, even when they were spoken as one sentence: number them "1.", "2.", "3." when they are a sequence or steps, and start each with "•" when they are parallel. Keep the sentence that introduces the list.\nKeep a single point or a short remark as plain sentences; do not force it into a list.',
@@ -111,6 +113,7 @@ PROMPTS: dict[str, dict[str, str]] = {
         "teams": "Write it as a Teams chat message: polite and concise.",
         "herdr": AGENT["en"],
         "orca": AGENT["en"],
+        "rex": AGENT["en"],
     },
 }
 
@@ -120,7 +123,7 @@ PROMPT_SAMPLES: dict[str, dict[str, tuple[str, ...]]] = {
     "en": {"slack": ("Can you share this with Tanaka-san?", "Can we meet next Wednesday?")},
 }
 
-TARGETS = ("general", "slack", "teams", "herdr", "orca")
+TARGETS = ("general", "slack", "teams", "herdr", "orca", "rex")
 
 
 @dataclass(frozen=True, slots=True)
