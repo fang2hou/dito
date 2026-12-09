@@ -261,10 +261,11 @@ impl Engines for EndlessWarmUp {
     }
 }
 
-struct FakeFront;
+struct FakeFront(&'static str, &'static str);
 impl Frontmost for FakeFront {
     fn frontmost(&self) -> AppInfo {
-        AppInfo { name: "Slack".into(), bundle_id: "com.tinyspeck.slackmacgap".into() }
+        let Self(name, bundle_id) = self;
+        AppInfo { name: (*name).into(), bundle_id: (*bundle_id).into() }
     }
 }
 
@@ -317,6 +318,8 @@ struct RigOptions {
     selection_gate: Option<SelectionGate>,
     router: MockRouter,
     polish_off: bool,
+    frontmost: FakeFront,
+    config_text: Option<&'static str>,
 }
 
 impl Default for RigOptions {
@@ -337,6 +340,8 @@ impl Default for RigOptions {
             selection_gate: None,
             router: MockRouter::default(),
             polish_off: false,
+            frontmost: FakeFront("Slack", "com.tinyspeck.slackmacgap"),
+            config_text: None,
         }
     }
 }
@@ -375,7 +380,11 @@ impl Rig {
 
 fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptions) -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let config = Arc::new(ConfigStore::open(dir.path().join("c.toml")).unwrap());
+    let path = dir.path().join("c.toml");
+    if let Some(text) = options.config_text {
+        std::fs::write(&path, text).unwrap();
+    }
+    let config = Arc::new(ConfigStore::open(path).unwrap());
     config
         .update(|c| {
             c.general.record_mode = options.mode;
@@ -415,7 +424,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 starts: recordings.clone(),
             }),
             sink: sink.clone(),
-            frontmost: Arc::new(FakeFront),
+            frontmost: Arc::new(options.frontmost),
             focus_warmer: Arc::new(NoopFocusWarmer),
             music_mute: Arc::new(music_mute.clone()),
             selection: Arc::new(FakeSelectionSource {
@@ -546,6 +555,53 @@ async fn toggle_mode_runs_listen_transcribe_polish_insert_then_hides() {
     assert_eq!(h[0].raw, "えーと 会議です");
     assert!(h[0].audio_path.as_deref().is_some_and(|p| std::path::Path::new(p).exists()));
     assert_eq!(h[0].engines, default_labels(), "the row names the engines of the settings it ran with");
+}
+
+#[tokio::test]
+async fn rex_dictation_uses_the_builtin_from_a_fresh_profile_and_keeps_an_upgraded_custom_binding() {
+    const REX: &str = "com.superlogical.rex";
+    const CUSTOM_RULE: &str = "My Rex editor rule";
+    const CUSTOM_PROFILE: &str = r#"schema_version = 17
+[prompts.applications]
+"com.superlogical.rex" = "My Rex"
+[prompts.en.applications."com.superlogical.rex"]
+instruction = "My Rex editor rule"
+"#;
+    async fn dictate(
+        bundle_id: &'static str,
+        config_text: Option<&'static str>,
+        target: AppTarget,
+    ) -> (String, String) {
+        let spy = Arc::new(SpyTextModel::default());
+        let rig = rig(
+            MockTranscriber::new("Inspect src/main.rs; do not edit it."),
+            spy.clone(),
+            RigOptions { frontmost: FakeFront("Rex", bundle_id), config_text, ..Default::default() },
+        );
+        rig.h.send(Command::KeyDown);
+        rig.h.send(Command::Finish);
+        wait_for(&rig.h, |state| *state == HudState::Inserted).await;
+        let history = history_of(&rig.store, 1).await;
+        assert_eq!(history[0].style, target);
+        let seen = spy.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        seen[0].clone()
+    }
+
+    let fresh = dictate(REX, None, AppTarget::builtin("rex").unwrap()).await;
+    let herdr = dictate("dev.herdr.app", None, AppTarget::builtin("herdr").unwrap()).await;
+    assert_eq!(fresh, herdr);
+    let similar = dictate("com.superlogical.rex.helper", None, AppTarget::General).await;
+    let terminal = dictate("com.apple.Terminal", None, AppTarget::General).await;
+    assert_eq!(similar, terminal);
+    assert_ne!(fresh, terminal);
+    let legacy = Some("schema_version = 17\n[prompts.en]\n");
+    let upgraded = dictate(REX, legacy, AppTarget::builtin("rex").unwrap()).await;
+    let upgraded_terminal = dictate("com.apple.Terminal", legacy, AppTarget::General).await;
+    assert_ne!(upgraded, upgraded_terminal);
+    let custom = dictate(REX, Some(CUSTOM_PROFILE), AppTarget::Application(REX.into())).await;
+    assert!(custom.0.contains(CUSTOM_RULE));
+    assert_eq!(custom.1, fresh.1);
 }
 
 #[tokio::test]

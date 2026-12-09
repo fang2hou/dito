@@ -21,7 +21,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 - Insertion uses key input (default) or paste, with automatic fallback, and restores the clipboard afterwards.
 - Other audio is muted while the microphone is live (on by default).
 - Silent or very short clips are discarded quietly.
-- The polishing style follows the app in front. Dito offers built-in rules for Slack, Teams, Herdr, and Orca when those apps are installed, along with custom app rules and an Other fallback.
+- The polishing style follows the app in front. Dito offers built-in rules for Slack, Teams, Herdr, Orca, and Rex when those apps are installed, along with custom app rules and an Other fallback.
 
 ## Command
 

@@ -30,7 +30,8 @@ def test_transcript_cannot_close_its_fence() -> None:
 
 @pytest.mark.parametrize("lang", sorted(PROMPTS))
 def test_agent_targets_use_the_same_prompt(lang: str) -> None:
-    assert build(lang, "Inspect the log.", "herdr") == build(lang, "Inspect the log.", "orca")
+    text = "Inspect src/main.rs; do not edit it."
+    assert build(lang, text, "rex") == build(lang, text, "herdr") == build(lang, text, "orca")
 
 
 def test_slack_samples_are_mirrored() -> None:
