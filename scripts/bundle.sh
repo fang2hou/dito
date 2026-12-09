@@ -55,7 +55,7 @@ fi
 # Stable local signing identity keeps TCC permissions (mic / accessibility / input
 # monitoring) across rebuilds; set up once via scripts/certs.sh. CODESIGN_IDENTITY
 # (e.g. a real Apple Developer ID) still takes precedence.
-if [ -z "${CODESIGN_IDENTITY:-}" ] && security find-identity -v -p codesigning | grep -q '"dito-dev"'; then
+if [ -z "${CODESIGN_IDENTITY:-}" ] && security find-identity -v -p codesigning | grep '"dito-dev"' >/dev/null; then
   CODESIGN_IDENTITY=dito-dev
 fi
 codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$app"

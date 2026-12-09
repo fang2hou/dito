@@ -20,8 +20,8 @@ set -euo pipefail
 identity="${DITO_CODESIGN_IDENTITY:-dito-dev}"
 keychain="${HOME}/Library/Keychains/login.keychain-db"
 
-has_valid() { security find-identity -v -p codesigning "$keychain" | grep -q "\"$identity\""; }
-has_pair() { security find-identity "$keychain" | grep -q "\"$identity\""; }
+has_valid() { security find-identity -v -p codesigning "$keychain" | grep "\"$identity\"" >/dev/null; }
+has_pair() { security find-identity "$keychain" | grep "\"$identity\"" >/dev/null; }
 
 if has_valid; then
   case "${DITO_INSTALL_LANGUAGE:-en}" in

@@ -20,7 +20,7 @@ identity="${DITO_CODESIGN_IDENTITY:-dito-dev}"
 # Debug builds have their own id (dito_core::identity), so permissions, config and keys never mix with the
 # installed app.
 bundle_id=com.fang2hou.dito-dev
-have_identity() { security find-identity -v -p codesigning | grep -q "\"$identity\""; }
+have_identity() { security find-identity -v -p codesigning | grep "\"$identity\"" >/dev/null; }
 
 if [[ "$(basename "$bin")" == dito ]]; then
   # A wrapper per run, named by this runner's pid: a second instance must not rewrite the bundle a running one
