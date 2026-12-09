@@ -12,7 +12,7 @@ dest="$HOME/Applications/Dito.app"
 language="${DITO_INSTALL_LANGUAGE:-en}"
 
 scripts/certs.sh
-if ! security find-identity -v -p codesigning | grep -q "\"$identity\""; then
+if ! security find-identity -v -p codesigning | grep "\"$identity\"" >/dev/null; then
   echo "error: signing identity \"$identity\" is still unavailable; approve the macOS prompt or see scripts/certs.sh" >&2
   exit 1
 fi
