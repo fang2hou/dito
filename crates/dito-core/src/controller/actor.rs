@@ -18,6 +18,7 @@ use crate::error::{ErrorKind, ProviderError};
 use crate::pipeline::{self, Output, PipelineError, PipelineJob, PipelinePhase};
 use crate::prompts::AppTarget;
 use crate::store::{HistoryKind, NewHistory, StepMillis, Store, WordbookEntry};
+use crate::surrounding::Surrounding;
 use crate::trace::{self, RunId};
 use crate::trace_log;
 
@@ -35,6 +36,9 @@ pub const CHORD_HOLD: Duration = Duration::from_millis(150);
 /// A lone modifier that turns out to be typing ends its recording within the shortcut machine's chord window, 400 ms.
 /// The engine warm-up starts once that abort would have arrived, so typing does not reach a provider.
 const WARM_UP_DELAY: Duration = Duration::from_millis(450);
+/// How long a finished dictation waits for its cursor context, alongside loading the wordbook. The read starts with the
+/// recording, so it is normally done; a slow one is dropped rather than delay the dictation.
+const CURSOR_CONTEXT_WAIT: Duration = Duration::from_millis(100);
 
 struct Meta {
     app: AppInfo,
@@ -56,6 +60,9 @@ enum State {
         held_capsule: Option<RecordMode>,
         /// Dropped with the recording, which stops the engine warm-up.
         _warm_up: DropGuard,
+        /// The text around the cursor, read while the user speaks. Only a dictation with polish on has one: a handover
+        /// to a command drops it, and one back to a dictation reads it again.
+        cursor_context: Option<CursorContextRead>,
     },
     Processing {
         meta: Meta,
@@ -93,6 +100,41 @@ impl State {
             Self::Delivering { .. } => "delivering",
             Self::Command(state) => state.trace_name(),
             Self::Showing { .. } => "showing",
+        }
+    }
+}
+
+/// What a stopped recording leaves for the run to go on with.
+struct Recording {
+    meta: Meta,
+    clip: Arc<AudioClip>,
+    command: Option<CommandRun>,
+    cursor_context: Option<CursorContextRead>,
+}
+
+/// A cursor context read in flight on the blocking pool. Dropping it discards the result; the read itself runs to its
+/// end there, and it touches nothing but Accessibility.
+struct CursorContextRead(tokio::task::JoinHandle<Option<Surrounding>>);
+
+impl CursorContextRead {
+    /// The context if it is read within [`CURSOR_CONTEXT_WAIT`], otherwise `None`.
+    async fn collect(self) -> Option<Surrounding> {
+        match tokio::time::timeout(CURSOR_CONTEXT_WAIT, self.0).await {
+            Ok(Ok(context)) => {
+                trace_log!(chars = context.as_ref().map(Surrounding::chars), "cursor context read");
+                context
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(operation = "read cursor context", %error, "continuing without cursor context");
+                None
+            }
+            Err(_) => {
+                trace_log!(
+                    wait_ms = CURSOR_CONTEXT_WAIT.as_millis() as u64,
+                    "cursor context not read in time, dropped"
+                );
+                None
+            }
         }
     }
 }
@@ -351,6 +393,10 @@ impl Actor {
             commands::trace_selection(selection.as_deref(), None);
         }
         self.deps.env.focus_warmer.warm();
+        let cursor_context = match start {
+            Start::Dictation => self.read_cursor_context(),
+            Start::Command => None,
+        };
         let warm_up = self.warm_up_engines();
         let mute = (self.deps.config.get().general.music_mute == MusicMuteMode::Auto)
             .then(|| self.deps.env.music_mute.mute_if_active());
@@ -365,7 +411,8 @@ impl Actor {
         let command = command_selection.map(|selection| CommandRun::new(selection, &meta));
         let started = Instant::now();
         let held_capsule = hold_capsule.then_some(mode);
-        self.state = State::Listening { meta, mute, command, pressed: started, held_capsule, _warm_up: warm_up };
+        self.state =
+            State::Listening { meta, mute, command, pressed: started, held_capsule, _warm_up: warm_up, cursor_context };
         self.recording_started.send_replace(Some(started));
         if hold_capsule {
             // Whatever the HUD showed (an outcome, an error) gives way now, as it would to the capsule.
@@ -375,6 +422,16 @@ impl Actor {
             self.set_hud(HudState::Listening { mode });
         }
         self.schedule_recording_limit();
+    }
+
+    /// Starts reading the text around the cursor on the blocking pool, for polish to take as reference. Nothing is read
+    /// when polish is off.
+    fn read_cursor_context(&self) -> Option<CursorContextRead> {
+        if !self.deps.config.get().polish.enabled {
+            return None;
+        }
+        let (source, span) = (self.deps.env.selection.clone(), self.span.clone());
+        Some(CursorContextRead(tokio::task::spawn_blocking(move || span.in_scope(|| source.cursor_context()))))
     }
 
     /// Uses the time the user speaks to get the cloud engines of the run ready. The task sends the actor nothing, so
@@ -426,8 +483,10 @@ impl Actor {
         });
     }
 
-    fn take_listening(&mut self) -> Option<(Meta, Arc<AudioClip>, Option<CommandRun>)> {
-        let State::Listening { meta, mute, command, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+    fn take_listening(&mut self) -> Option<Recording> {
+        let State::Listening { meta, mute, command, cursor_context, .. } =
+            std::mem::replace(&mut self.state, State::Idle)
+        else {
             return None;
         };
         self.recording_started.send_replace(None);
@@ -440,11 +499,11 @@ impl Actor {
             silent = clip.is_effectively_silent(),
             "recording stopped"
         );
-        Some((meta, clip, command))
+        Some(Recording { meta, clip, command, cursor_context })
     }
 
     fn cancel_listening(&mut self) {
-        let Some((meta, clip, command)) = self.take_listening() else { return };
+        let Some(Recording { meta, clip, command, .. }) = self.take_listening() else { return };
         trace_log!("recording cancelled");
         // A command cancelled while recording leaves nothing behind: nothing was decided yet and its audio is not kept.
         if command.is_none() && !clip.is_effectively_silent() {
@@ -455,10 +514,10 @@ impl Actor {
     }
 
     fn finish_listening(&mut self) {
-        let Some((meta, clip, command)) = self.take_listening() else { return };
+        let Some(Recording { meta, clip, command, cursor_context }) = self.take_listening() else { return };
         match command {
             Some(run) => self.transcribe_instruction(clip, run),
-            None => self.process(meta, clip),
+            None => self.process(meta, clip, cursor_context),
         }
     }
 
@@ -467,13 +526,14 @@ impl Actor {
         match clip {
             Some((clip, meta)) => {
                 trace_log!("retrying the dictation with the same recording");
-                self.process(meta, clip)
+                self.process(meta, clip, None)
             }
             None => self.go_idle(),
         }
     }
 
-    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>) {
+    /// `cursor_context` is the read started with the recording; a retry has none, since the cursor has moved on.
+    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>, cursor_context: Option<CursorContextRead>) {
         self.epoch += 1;
         let cancel = CancellationToken::new();
         let epoch = self.epoch;
@@ -498,7 +558,7 @@ impl Actor {
         let span = self.span.clone();
         tokio::spawn(
             async move {
-                let words = load_wordbook(store).await;
+                let (words, context) = tokio::join!(load_wordbook(store), async { cursor_context?.collect().await });
                 let phase_tx = tx.clone();
                 let on_phase = move |p: PipelinePhase| {
                     if matches!(p, PipelinePhase::Polishing { .. }) {
@@ -508,7 +568,7 @@ impl Actor {
                 let r = pipeline::run(
                     engines.as_ref(),
                     &cfg,
-                    &PipelineJob { clip: &job_clip, target: style, wordbook: &words },
+                    &PipelineJob { clip: &job_clip, target: style, wordbook: &words, context },
                     &on_phase,
                     &token,
                 )

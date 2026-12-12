@@ -2,6 +2,7 @@
 
 mod ax;
 mod copy;
+mod cursor_context;
 mod deliver;
 mod focus;
 mod focus_warmer;

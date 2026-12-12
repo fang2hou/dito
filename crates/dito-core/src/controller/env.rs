@@ -35,6 +35,14 @@ pub trait SelectionSource: Send + Sync {
     /// Accessibility, or copied from an app without Accessibility text. `None`: nothing is selected and the field has
     /// no text, or it cannot be read; the second reading of a run then keeps the first.
     fn capture(&self) -> Option<Arc<dyn CapturedSelection>>;
+
+    /// The text around the cursor of the focused field of the app in front when a dictation starts, read through
+    /// Accessibility alone and only as reference for polish. A selection is left out of it, because the dictated text
+    /// replaces it. `None` when it cannot be read that way, without falling back to the clipboard, and for a field that
+    /// may hold secrets (a password field, secure keyboard entry, a terminal). Blocking.
+    fn cursor_context(&self) -> Option<Surrounding> {
+        None
+    }
 }
 
 /// What was read from the focused element.

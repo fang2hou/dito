@@ -251,18 +251,24 @@ impl Actor {
     /// as a command, and the selection is read now, a moment after the press.
     pub(super) fn convert_to_command(&mut self) {
         let selection = self.deps.env.selection.capture();
-        let State::Listening { meta, command, .. } = &mut self.state else { return };
+        let State::Listening { meta, command, cursor_context, .. } = &mut self.state else { return };
         trace_log!("the dictation became a command");
         trace_selection(selection.as_deref(), None);
         *command = Some(CommandRun::new(selection, meta));
+        *cursor_context = None;
         self.run_kind.send_replace(RunKind::Command);
     }
 
-    /// The reverse of [`Self::convert_to_command`]; the selection is dropped unread.
+    /// The reverse of [`Self::convert_to_command`]; the selection is dropped unread and the cursor context is read.
     pub(super) fn convert_to_dictation(&mut self) {
-        let State::Listening { command, .. } = &mut self.state else { return };
+        if !matches!(self.state, State::Listening { .. }) {
+            return;
+        }
+        let read = self.read_cursor_context();
+        let State::Listening { command, cursor_context, .. } = &mut self.state else { return };
         trace_log!("the command became a dictation");
         *command = None;
+        *cursor_context = read;
         self.run_kind.send_replace(RunKind::Dictation);
     }
 
@@ -290,7 +296,7 @@ impl Actor {
     /// Stops the recording of a command run and drops the audio: unlike a dictation, it is not kept. The selection is
     /// read again, because the run goes on with the buttons' own paths.
     fn abandon_recording(&mut self) -> Option<CommandRun> {
-        let mut run = self.take_listening().and_then(|(_, _, run)| run)?;
+        let mut run = self.take_listening().and_then(|recording| recording.command)?;
         self.reread_selection(&mut run);
         Some(run)
     }

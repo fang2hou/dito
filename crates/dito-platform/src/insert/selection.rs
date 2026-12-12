@@ -103,7 +103,7 @@ fn exposes_text(element: &AxElement, answers_selected_text: bool) -> bool {
 
 /// Whether the element takes text: an input, an element whose selection or value can be set, or a descendant of an
 /// editable node (WebKit and Chromium focus those inside a contenteditable).
-fn is_editable(element: &AxElement) -> bool {
+pub(super) fn is_editable(element: &AxElement) -> bool {
     element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()))
         || element.is_settable(SELECTED_TEXT)
         || element.is_settable(VALUE)
@@ -119,9 +119,14 @@ fn capture_by_copy(element: Option<AxElement>) -> Option<Selection> {
     Some(Selection { text, field: None, editable, pid, origin: Origin::Copy { window, title } })
 }
 
+/// A password field, whose text is never read.
+pub(super) fn is_secure(element: &AxElement) -> bool {
+    [ROLE, SUBROLE].into_iter().any(|attribute| element.string(attribute).as_deref() == Some(SECURE_TEXT_FIELD))
+}
+
 /// The text of a text input, for context only. A password field is never read.
 fn read_field(element: &AxElement) -> Option<FieldText> {
-    if element.string(SUBROLE).as_deref() == Some(SECURE_TEXT_FIELD) {
+    if is_secure(element) {
         return None;
     }
     let selection = element.selection();

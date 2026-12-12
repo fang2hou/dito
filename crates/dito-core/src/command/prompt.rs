@@ -3,7 +3,7 @@
 //! `prompts.rs` (ADR-0012, `bench/POLISH_PROMPT.md`): English `#Section#` blocks, the main text between `===` lines,
 //! short reference items in escaped tags, and three demonstration turns as real chat turns.
 
-use crate::prompts::{PolishPrompt, escape_reference, fence};
+use crate::prompts::{PolishPrompt, escape_reference, fence, surrounding_block};
 use crate::provider::Example;
 use crate::surrounding::Surrounding;
 
@@ -115,19 +115,6 @@ pub(super) fn user_turn(surrounding: Option<&Surrounding>, text: Option<&str>, i
 
 fn tagged(tag: &str, text: &str) -> String {
     format!("<{tag}>{}</{tag}>", escape_reference(text))
-}
-
-/// An empty side is left out.
-fn surrounding_block(surrounding: &Surrounding) -> String {
-    let inner = match surrounding {
-        Surrounding::Around { before, after } => [("before", before), ("after", after)]
-            .into_iter()
-            .filter(|(_, text)| !text.is_empty())
-            .map(|(tag, text)| tagged(tag, text))
-            .collect::<String>(),
-        Surrounding::Whole(text) => escape_reference(text),
-    };
-    format!("<surrounding_text>{inner}</surrounding_text>")
 }
 
 /// The text a tool request works on, for the mock engines that rewrite it by rule: the `===` block, or the

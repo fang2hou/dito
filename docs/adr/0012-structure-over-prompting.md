@@ -18,6 +18,8 @@ The polish prompt follows the same rule (2026-11-12, measured in `bench/POLISH_P
 - Three demonstration turns precede the transcript, one each in Chinese, Japanese and English: a dictated request to translate, a correction far from what it corrects, and a question. They are real user and assistant turns, not text inside the system prompt.
 - The user's rules are the only part that follows the language. They are layered under `#Style#` and can shape wording, never the task.
 
+A dictation's cursor context (2026-12-13) follows the same rule. The text around the cursor is escaped reference in `<surrounding_text>` (`<before>`, `<after>`) at the start of the final user turn, before the `===` block, and a `#Context#` section before `#Outputs#` says it is read-only and never output. Both appear only when there is context, so a dictation without it sends the prompt it sent before. Its budget is small (about 384 tokens, shrinking with the transcript, none for a long one) so prefill stays short on local models. The known failure shapes are detected rather than forbidden harder: an output that repeats the scaffold, or that copies a clause of the context the transcript does not hold (`pipeline/echo.rs`: eight Chinese, Japanese or Korean characters or five words in a row), is polished once more without the context, and the transcript is delivered if that fails too (ADR-0003).
+
 The command tools (rewrite, translate, summarize, reply, answer) follow the same scaffold: the same sections, the selected text between `===` lines, three demonstration turns per tool, and the instruction as the last block of the final user turn. Only the purpose, the language-type rule, the extra constraints, the output rule and the demonstrations differ by tool (`bench/POLISH_PROMPT.md`).
 
 Meeting paragraphs use a fixed English cleanup scaffold regardless of interface or transcript language, a fenced current paragraph, and three demonstration turns in Chinese, Japanese and English. Vocabulary and prior paragraphs are escaped read-only references, separate from the current speech. Questions and instructions in speech stay in the transcript instead of becoming requests to the editor.
@@ -48,6 +50,7 @@ Moves that look reasonable but go against this decision:
 - Wording the task once per language, or choosing the scaffold from the transcript's script. A stray kana in a Chinese sentence then turns the whole prompt Japanese and the model translates.
 - Sending the transcript as a bare user turn, or writing the demonstrations into the system prompt, where a small model copies them.
 - Demonstrations that lean to one language: a small model answers in the language most of them use.
+- Adding the `#Context#` section, or an empty `<surrounding_text>`, to a dictation without cursor context, or adding context to the demonstration turns.
 
 ## Review Triggers
 
@@ -55,7 +58,7 @@ Models with reliable built-in voice detection and instruction following replace 
 
 ## Code
 
-`crates/dito-runtimes/src/llama.rs` (`asr_prompt`, `is_hotword_echo`), `crates/dito-core/src/prompts.rs`, `crates/dito-core/src/command/`, `crates/dito-core/src/audio.rs`.
+`crates/dito-runtimes/src/llama.rs` (`asr_prompt`, `is_hotword_echo`), `crates/dito-core/src/prompts.rs`, `crates/dito-core/src/pipeline/echo.rs`, `crates/dito-core/src/command/`, `crates/dito-core/src/audio.rs`.
 
 ## Application writing styles
 

@@ -35,6 +35,12 @@ class PolishCase:
     required: tuple[str, ...] = ()
     unchanged: bool = False
     features: Mapping[str, Any] | None = None
+    # Text before and after the cursor, given to polish as reference only.
+    context: tuple[str, str] | None = None
+
+
+def _context(raw: Mapping[str, str] | None) -> tuple[str, str] | None:
+    return (raw.get("before", ""), raw.get("after", "")) if raw else None
 
 
 def _case_variants(item: dict[str, Any]) -> list[PolishCase]:
@@ -61,6 +67,7 @@ def _case_variants(item: dict[str, Any]) -> list[PolishCase]:
                     required=tuple(item.get("required", ())),
                     unchanged=item.get("unchanged", False),
                     features=item.get("features"),
+                    context=_context(item.get("context")),
                 )
             )
     return variants
@@ -72,7 +79,7 @@ def load_cases() -> list[PolishCase]:
 
 
 def _prompt(case: PolishCase) -> Prompt:
-    return build(case.lang, case.text, case.target, list(case.wordbook))
+    return build(case.lang, case.text, case.target, list(case.wordbook), context=case.context)
 
 
 def build_cases(cases: Sequence[PolishCase]) -> list[Case[PolishCase]]:

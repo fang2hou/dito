@@ -103,6 +103,7 @@ async fn main() {
         lang: Lang::Ja,
         text: transcript,
         wordbook: &["Acme".into()],
+        context: None,
     });
     let started = Instant::now();
     let llm = engines.text_model(&polish_id, &LocalTextParams::default()).await.expect("load text model");
