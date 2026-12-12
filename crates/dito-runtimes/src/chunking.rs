@@ -1,4 +1,4 @@
-//! Long clips are cut at pauses before transcription, and the pieces' text is joined back.
+//! Long clips are cut at pauses before transcription; `dito_core::transcript::join_chunks` joins the pieces' text back.
 
 /// SenseVoice and the Haas NeMo TDT conversion need bounded utterances. Long clips can lose punctuation and
 /// syllables. Cut at the quietest 25 ms frame inside the last 6 s of a 28 s stretch so the seam lands in a pause when
@@ -38,26 +38,6 @@ pub(crate) fn split_at_pauses(samples: &[f32]) -> Vec<&[f32]> {
     }
     spans.push(&samples[start..]);
     spans
-}
-
-/// CJK chunk seams carry their own punctuation and take no separator; Latin seams get a space so
-/// words from neighboring chunks cannot merge.
-pub(crate) fn join_chunks(texts: Vec<String>) -> String {
-    let mut out = String::new();
-    for text in texts {
-        let text = text.trim();
-        if text.is_empty() {
-            continue;
-        }
-        if !out.is_empty()
-            && out.ends_with(|c: char| c.is_ascii_alphanumeric())
-            && text.starts_with(|c: char| c.is_ascii_alphanumeric())
-        {
-            out.push(' ');
-        }
-        out.push_str(text);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -102,13 +82,5 @@ mod tests {
         let spans = split_at_pauses(&v);
         assert_eq!(spans.len(), 2);
         assert_eq!(spans.iter().map(|s| s.len()).sum::<usize>(), v.len());
-    }
-
-    #[test]
-    fn chunk_seams_join_without_merging_words() {
-        assert_eq!(join_chunks(vec!["第一段。".into(), "第二段。".into()]), "第一段。第二段。");
-        assert_eq!(join_chunks(vec!["first part".into(), "second part".into()]), "first part second part");
-        assert_eq!(join_chunks(vec!["value is 300".into(), "毫秒左右".into()]), "value is 300毫秒左右");
-        assert_eq!(join_chunks(vec!["".into(), "  ".into()]), "");
     }
 }

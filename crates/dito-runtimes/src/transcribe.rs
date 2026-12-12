@@ -2,10 +2,11 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use dito_core::transcript::join_chunks;
 use dito_local::{AsrOutput, AsrRuntime, RuntimeError};
 use transcribe_cpp::{Error, Feature, Model, RunOptions, Session, TimestampKind};
 
-use crate::chunking::{join_chunks, split_at_pauses};
+use crate::chunking::split_at_pauses;
 
 /// Any speech family transcribe.cpp runs. The file describes its own architecture, languages and
 /// features, so one adapter serves every such catalog entry.
