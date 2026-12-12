@@ -68,12 +68,16 @@ impl ClipboardSwap {
     }
 
     pub fn restore(&self) {
-        let Some(prev) = &self.prev else { return };
+        let Some(prev) = &self.prev else {
+            dito_core::trace_log!("insert: the clipboard could not be read before the paste; nothing to restore");
+            return;
+        };
         if NSPasteboard::generalPasteboard().changeCount() != self.count_after_write {
             tracing::info!("insert: clipboard changed since the paste; keeping the newer content");
             return;
         }
-        restore_pasteboard(prev);
+        let restored = restore_pasteboard(prev);
+        dito_core::trace_log!(items = prev.len(), restored, "insert: clipboard restore finished");
     }
 }
 
@@ -91,9 +95,11 @@ impl PasteGuard {
 
     pub(super) fn restore_after(self, floor: Duration) {
         let wait = self.remaining(floor);
+        // The restore thread logs inside the run's span, like the rest of its delivery.
+        let span = tracing::Span::current();
         std::thread::spawn(move || {
             std::thread::sleep(wait);
-            self.swap.restore();
+            span.in_scope(|| self.swap.restore());
         });
     }
 
