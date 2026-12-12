@@ -35,10 +35,11 @@ impl ContentMark {
 
 /// Polls until the field differs from `mark`, giving up once the mark is old enough that a fresh
 /// read must have shown the insert.
-fn content_changed_since(element: &AxElement, mark: &ContentMark) -> bool {
+fn content_changed_since(element: &AxElement, mark: &ContentMark, polls: &mut usize) -> bool {
     let deadline = mark.read_at + CONTENT_SETTLE;
     loop {
         let settled = Instant::now() >= deadline;
+        *polls += 1;
         if ContentMark::read(element).is_some_and(|now| now.differs_from(mark)) {
             return true;
         }
@@ -65,6 +66,28 @@ pub(super) fn verify(
     content: Option<&ContentMark>,
     text: &str,
 ) -> (Outcome, Option<usize>) {
+    let started = Instant::now();
+    let mut polls = 0;
+    let result = verify_counting(target, expected, before, content, text, &mut polls);
+    dito_core::trace_log!(
+        expected,
+        polls,
+        verify_ms = started.elapsed().as_millis() as u64,
+        outcome = ?result.0,
+        "insert: verification finished"
+    );
+    result
+}
+
+/// [`verify`], counting every read of the cursor or the content in `polls`.
+fn verify_counting(
+    target: &FocusTarget,
+    expected: usize,
+    before: Option<usize>,
+    content: Option<&ContentMark>,
+    text: &str,
+    polls: &mut usize,
+) -> (Outcome, Option<usize>) {
     // Without a baseline the delta can never be observed, so the verdict is Unknown whatever
     // happens (key-window targets, secure fields); the poll loop would only add latency.
     let Some(base) = before else { return (Outcome::Unknown, None) };
@@ -75,6 +98,7 @@ pub(super) fn verify(
     let mut last = None;
     for _ in 0..VERIFY_TRIES {
         std::thread::sleep(VERIFY_POLL);
+        *polls += 1;
         let cur = match read_focus() {
             Some(focused) if target.same_identity(&focused) => focused.cursor,
             Some(_) => return (Outcome::Unknown, last),
@@ -106,7 +130,7 @@ pub(super) fn verify(
     }
     if last == Some(base)
         && let Some(mark) = content
-        && content_changed_since(&target.element, mark)
+        && content_changed_since(&target.element, mark, polls)
     {
         tracing::info!("insert: the field changed but its cursor never moves; the cursor cannot verify this target");
         return (Outcome::Unknown, last);

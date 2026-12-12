@@ -307,8 +307,10 @@ impl Chat {
         prefix_len: usize,
         n_ctx: u32,
         stop: &AtomicBool,
+        laps: &mut PolishLaps,
     ) -> Result<PolishResident, RuntimeError> {
         let mut ctx = self.shared_context(n_ctx)?;
+        laps.setup_done();
         let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
         for from in (0..prefix_len).step_by(PROMPT_BATCH) {
             if stop.load(Ordering::Relaxed) {
@@ -329,7 +331,9 @@ impl Chat {
         budget: u32,
         sampling: &Sampling,
         stop: &AtomicBool,
+        laps: &mut PolishLaps,
     ) -> Result<Generated, RuntimeError> {
+        laps.setup_done();
         let ctx = &mut resident.ctx;
         // Decoding onto cells a failed clear left behind would read the last call's transcript; the error drops the
         // context instead.
@@ -340,6 +344,7 @@ impl Chat {
             .map_err(RuntimeError::engine)?;
         let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
         decode_prompt(ctx, &mut batch, tokens, resident.prefix.len()..tokens.len(), POLISH_REQUEST_SEQUENCE)?;
+        laps.prefill_done();
         let mut sampler = polish_sampler(sampling);
         generate_text(
             &self.model,
@@ -361,6 +366,7 @@ impl Chat {
         budget: u32,
         sampling: &Sampling,
         stop: &AtomicBool,
+        laps: &mut PolishLaps,
     ) -> Result<Generated, RuntimeError> {
         let n_ctx = (tokens.len() as u32 + budget).max(1024);
         let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
@@ -369,8 +375,11 @@ impl Chat {
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
         let mut ctx = self.model.new_context(backend()?, params).map_err(RuntimeError::engine)?;
+        laps.n_ctx = n_ctx;
+        laps.setup_done();
         let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
         decode_prompt(&mut ctx, &mut batch, tokens, 0..tokens.len(), ONLY_SEQUENCE)?;
+        laps.prefill_done();
         let mut sampler = polish_sampler(sampling);
         generate_text(
             &self.model,
@@ -386,6 +395,7 @@ impl Chat {
     }
 
     /// Generates a polish reply, in the resident context when the prompt's static prefix and size allow it.
+    /// `started` is when the prompt began to render, so the traced setup time covers the template and tokenizer.
     fn generate_polish(
         &self,
         system: &str,
@@ -393,7 +403,9 @@ impl Chat {
         tokens: &[LlamaToken],
         sampling: &Sampling,
         stop: &AtomicBool,
+        started: Instant,
     ) -> Result<Generated, RuntimeError> {
+        let mut laps = PolishLaps::new(started);
         let budget = output_budget(tokens.len(), sampling.max_tokens);
         // A template that cannot render an empty user turn only costs the reuse.
         let prefix_len = self
@@ -409,16 +421,22 @@ impl Chat {
             let kept = if decision == Plan::OneOff { None } else { slot.value.take() };
             (decision, kept)
         };
-        let mut resident = match (decision, kept) {
-            (Plan::OneOff, _) => return self.generate_one_off(tokens, budget, sampling, stop),
-            (Plan::Reuse, Some(resident)) => resident,
+        let (plan, mut resident) = match (decision, kept) {
+            (Plan::OneOff, _) => {
+                let generated = self.generate_one_off(tokens, budget, sampling, stop, &mut laps);
+                trace_polish(&generated, "oneoff", prefix_len, tokens.len(), budget, &laps);
+                return generated;
+            }
+            (Plan::Reuse, Some(resident)) => ("reuse", resident),
             (_, stale) => {
                 // Freed first, so two resident contexts never hold memory at once.
                 drop(stale);
-                self.new_polish_resident(tokens, prefix_len, capacity, stop)?
+                ("rebuild", self.new_polish_resident(tokens, prefix_len, capacity, stop, &mut laps)?)
             }
         };
-        let generated = self.generate_in_resident(&mut resident, tokens, budget, sampling, stop);
+        laps.n_ctx = resident.ctx.n_ctx();
+        let generated = self.generate_in_resident(&mut resident, tokens, budget, sampling, stop, &mut laps);
+        trace_polish(&generated, plan, prefix_len, tokens.len(), budget, &laps);
         // The prefix sequence is untouched by a reply, also a stopped one; a failed decode may have left the context
         // in any state, so it is dropped.
         if matches!(generated, Ok(_) | Err(RuntimeError::Cancelled)) {
@@ -510,12 +528,13 @@ impl LlmRuntime for Chat {
             return Err(RuntimeError::Cancelled);
         }
         backend()?;
+        let started = Instant::now();
         let prompt = self.render_prompt(system, examples, user)?;
         let tokens = self.tokenize_prompt(&prompt);
         if tokens.is_empty() {
             return Err(RuntimeError::engine("empty prompt"));
         }
-        let generated = self.generate_polish(system, examples, &tokens, sampling, stop)?;
+        let generated = self.generate_polish(system, examples, &tokens, sampling, stop, started)?;
         // Cut-off text must not pass for a finished rewrite.
         if generated.truncated {
             return Err(RuntimeError::Truncated);
@@ -662,7 +681,63 @@ fn decode_prompt(
 
 struct Generated {
     text: String,
+    /// Tokens sampled, the end-of-generation token excluded.
+    tokens: usize,
     truncated: bool,
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    since.elapsed().as_millis() as u64
+}
+
+/// Where the time of one local polish call went. Setup runs from the prompt render to the first prompt decode;
+/// prefill is every prompt token this call decodes (the prefix too on a rebuild, only the tail on a reuse).
+struct PolishLaps {
+    started: Instant,
+    setup_ms: Option<u64>,
+    prefill_ms: u64,
+    n_ctx: u32,
+}
+
+impl PolishLaps {
+    fn new(started: Instant) -> Self {
+        Self { started, setup_ms: None, prefill_ms: 0, n_ctx: 0 }
+    }
+
+    /// Only the first call counts, so a rebuild's prefix decode lands in prefill.
+    fn setup_done(&mut self) {
+        self.setup_ms.get_or_insert_with(|| elapsed_ms(self.started));
+    }
+
+    fn prefill_done(&mut self) {
+        self.prefill_ms = elapsed_ms(self.started).saturating_sub(self.setup_ms.unwrap_or(0));
+    }
+}
+
+/// Durations and sizes only, never text. `plan` is `reuse`, `rebuild` or `oneoff`.
+fn trace_polish(
+    generated: &Result<Generated, RuntimeError>,
+    plan: &str,
+    prefix_tokens: usize,
+    prompt_tokens: usize,
+    budget: u32,
+    laps: &PolishLaps,
+) {
+    let Ok(generated) = generated else { return };
+    let setup_ms = laps.setup_ms.unwrap_or(0);
+    dito_core::trace_log!(
+        plan,
+        prefix_tokens,
+        prompt_tokens,
+        output_tokens = generated.tokens,
+        budget,
+        n_ctx = laps.n_ctx,
+        setup_ms,
+        prefill_ms = laps.prefill_ms,
+        generate_ms = elapsed_ms(laps.started).saturating_sub(setup_ms + laps.prefill_ms),
+        truncated = generated.truncated,
+        "local polish timing"
+    );
 }
 
 /// `stop` is checked before every token, so a cancel takes effect within one token's decode time. `batch` holds the
@@ -682,14 +757,16 @@ fn generate_text(
 ) -> Result<Generated, RuntimeError> {
     let mut decoder = encoding_rs::UTF_8.new_decoder();
     let mut out = String::new();
+    let mut tokens = 0;
     for position in (first_position..).take(max_tokens) {
         if stop.load(Ordering::Relaxed) {
             return Err(RuntimeError::Cancelled);
         }
         let token = sampler.sample(ctx, batch.n_tokens() - 1);
         if model.vocab().is_eog(token) {
-            return Ok(Generated { text: out, truncated: false });
+            return Ok(Generated { text: out, tokens, truncated: false });
         }
+        tokens += 1;
         let bytes = model.vocab().token_to_piece(token, true, None);
         // encoding_rs never grows the destination: reserve the worst case for this piece.
         let mut piece =
@@ -701,7 +778,7 @@ fn generate_text(
         batch.add(token, position, &[sequence], true).map_err(RuntimeError::engine)?;
         ctx.decode(batch).map_err(RuntimeError::engine)?;
     }
-    Ok(Generated { text: out, truncated: true })
+    Ok(Generated { text: out, tokens, truncated: true })
 }
 
 /// Each clip gets a fresh context because audio tokens fill the KV cache. The mutex doubles as the one-at-a-time gate
@@ -1001,6 +1078,7 @@ mod tests {
                 super::output_budget(first_tokens.len(), greedy.max_tokens),
                 &greedy,
                 &no_stop,
+                &mut super::PolishLaps::new(std::time::Instant::now()),
             )
             .unwrap();
         let expected = super::strip_think(&one_off.text);
@@ -1015,8 +1093,14 @@ mod tests {
 
         // A stop after the transcript was decoded leaves it in the request sequence.
         let second = build("あの、来週の金曜日まで、資料を、えー、送ってください。");
-        let stopped =
-            chat.generate_polish(&second.system, second.examples, &tokens(&second), &greedy, &AtomicBool::new(true));
+        let stopped = chat.generate_polish(
+            &second.system,
+            second.examples,
+            &tokens(&second),
+            &greedy,
+            &AtomicBool::new(true),
+            std::time::Instant::now(),
+        );
         assert!(matches!(stopped, Err(RuntimeError::Cancelled)), "{:?}", stopped.map(|g| g.text));
         assert!(resident(), "a stop keeps the resident context");
         assert_eq!(polish(&first, &greedy).unwrap(), expected, "a call after a stop starts from a clean copy");
