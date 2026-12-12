@@ -17,6 +17,7 @@ Once speech is transcribed, it reaches the user one way or another.
 - The 5-minute limit finishes and processes the recording; it never discards it.
 - Every result is kept in History with its audio; cancelled recordings that contain speech are kept as Cancelled; errors keep the clip so Retry can run it again.
 - Only silent or very short clips are dropped.
+- A dictation recognized span by span while the user speaks is cut only at pauses, or at the quietest moment of a long stretch without one, and every span is the raw recording between two cuts: never the voice detector's copy of the speech, which leaves out whispered and quiet words. The spans and the tail after them hold every sample once, and the tail goes to the engine however quiet it is. A span or tail the engine fails on sends the whole clip through recognition after all, and History and Retry always keep the whole clip.
 
 ## Alternatives Considered
 
@@ -37,6 +38,7 @@ Moves that look reasonable but go against this decision:
 - Turning polish errors into pipeline failures.
 - Discarding a recording at the time limit or on a delivery problem.
 - Deleting audio automatically without a user-visible setting.
+- Recognizing the samples a voice detector returns instead of the raw recording, or delivering spans recognized early when one of them failed.
 
 ## Review Triggers
 
@@ -44,4 +46,4 @@ Storage use becomes a problem for users; a retention setting is designed.
 
 ## Code
 
-`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`), `crates/dito-core/src/store/`.
+`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`, the recognition while recording in `stream.rs`), `crates/dito-core/src/store/`.
