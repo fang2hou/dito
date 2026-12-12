@@ -308,6 +308,7 @@ impl LlmRuntime for Chat {
             return Err(RuntimeError::Cancelled);
         }
         let backend = backend()?;
+        let started = Instant::now();
         let prompt = self.render_prompt(system, examples, user)?;
         let tokens = self.tokenize_prompt(&prompt);
         let budget = output_budget(tokens.len(), sampling.max_tokens);
@@ -318,9 +319,12 @@ impl LlmRuntime for Chat {
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
         let mut ctx = self.model.new_context(backend, params).map_err(RuntimeError::engine)?;
+        let setup_ms = elapsed_ms(started);
 
         let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
         decode_prompt(&mut ctx, &mut batch, &tokens, 0..tokens.len(), 0)?;
+        let prefill_ms = elapsed_ms(started).saturating_sub(setup_ms);
+        let generating = Instant::now();
 
         let mut sampler = polish_sampler(sampling);
         let prompt_len = tokens.len() as i32;
@@ -334,6 +338,17 @@ impl LlmRuntime for Chat {
             stop,
             &mut |_| {},
         )?;
+        dito_core::trace_log!(
+            prompt_tokens = tokens.len(),
+            output_tokens = generated.tokens,
+            budget,
+            n_ctx,
+            setup_ms,
+            prefill_ms,
+            generate_ms = elapsed_ms(generating),
+            truncated = generated.truncated,
+            "local polish timing"
+        );
         // Cut-off text must not pass for a finished rewrite.
         if generated.truncated {
             return Err(RuntimeError::Truncated);
@@ -479,7 +494,13 @@ fn decode_prompt(
 
 struct Generated {
     text: String,
+    /// Tokens sampled, the end-of-generation token excluded.
+    tokens: usize,
     truncated: bool,
+}
+
+fn elapsed_ms(since: Instant) -> u64 {
+    since.elapsed().as_millis() as u64
 }
 
 /// `stop` is checked before every token, so a cancel takes effect within one token's decode time. `batch` holds the
@@ -498,14 +519,16 @@ fn generate_text(
 ) -> Result<Generated, RuntimeError> {
     let mut decoder = encoding_rs::UTF_8.new_decoder();
     let mut out = String::new();
+    let mut tokens = 0;
     for position in (first_position..).take(max_tokens) {
         if stop.load(Ordering::Relaxed) {
             return Err(RuntimeError::Cancelled);
         }
         let token = sampler.sample(ctx, batch.n_tokens() - 1);
         if model.vocab().is_eog(token) {
-            return Ok(Generated { text: out, truncated: false });
+            return Ok(Generated { text: out, tokens, truncated: false });
         }
+        tokens += 1;
         let bytes = model.vocab().token_to_piece(token, true, None);
         // encoding_rs never grows the destination: reserve the worst case for this piece.
         let mut piece =
@@ -517,7 +540,7 @@ fn generate_text(
         batch.add(token, position, &[0], true).map_err(RuntimeError::engine)?;
         ctx.decode(batch).map_err(RuntimeError::engine)?;
     }
-    Ok(Generated { text: out, truncated: true })
+    Ok(Generated { text: out, tokens, truncated: true })
 }
 
 /// Each clip gets a fresh context because audio tokens fill the KV cache. The mutex doubles as the one-at-a-time gate
