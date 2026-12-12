@@ -5,14 +5,14 @@ use std::time::Instant;
 
 pub use tokio_util::sync::CancellationToken;
 
-use crate::audio::AudioClip;
+use crate::audio::{AudioClip, MIN_CLIP_MS};
 use crate::config::Config;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
 use crate::health::EngineStatus;
 use crate::i18n::Lang;
 use crate::prompts::{AppTarget, FENCE, PromptInput, Prompts, SCAFFOLD_MARKERS, build_prompt, detect_lang};
-use crate::provider::{AsrRequest, TextModel, TextRequest};
+use crate::provider::{AsrRequest, TextModel, TextRequest, Transcript};
 use crate::spoken_forms;
 use crate::store::{WordbookEntry, wordbook_terms};
 use crate::trace_log;
@@ -31,6 +31,9 @@ pub struct Output {
     pub polish_error: Option<ProviderError>,
     pub lang: Lang,
     pub asr_ms: u64,
+    /// How much audio the recognition timed by `asr_ms` covered: the whole clip, or only its tail when the rest was
+    /// recognized while it was recorded.
+    pub asr_audio_ms: u64,
     pub polish_ms: u64,
 }
 
@@ -54,6 +57,33 @@ pub struct PipelineJob<'a> {
     /// The wordbook as stored: its terms go to ASR as hotwords and, when enabled, to polish, and every transcript
     /// has each spoken form written as its term.
     pub wordbook: &'a [WordbookEntry],
+    /// Spans at the start of `clip` already recognized while it was recorded. `None` (a retry, a history entry, a
+    /// dictation without them) recognizes the whole clip.
+    pub pre: Option<&'a PreTranscript>,
+}
+
+/// The text of contiguous spans at the start of a clip, recognized while the clip was still being recorded. The
+/// spans run from the first sample without a gap: segment `i` covers the samples from the end of segment `i - 1` up
+/// to its own `end`, so the clip from [`Self::cut`] on is all that is left to recognize.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PreTranscript {
+    pub segments: Vec<PreSegment>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PreSegment {
+    /// The sample the span ends before.
+    pub end: usize,
+    pub text: String,
+    /// The language the engine reported for the span.
+    pub language: Option<String>,
+}
+
+impl PreTranscript {
+    /// Where the recognized spans end.
+    pub fn cut(&self) -> usize {
+        self.segments.last().map_or(0, |segment| segment.end)
+    }
 }
 
 pub(crate) async fn or_cancel<T>(cancel: &CancellationToken, fut: impl Future<Output = T>) -> Result<T, PipelineError> {
@@ -74,7 +104,11 @@ pub async fn run(
 ) -> Result<Output, PipelineError> {
     reject_silent(job.clip)?;
     on_phase(PipelinePhase::Transcribing);
-    let (mut out, spoken_lang) = transcribe(engines, cfg, job.clip, job.wordbook, cancel).await?;
+    let pre = job.pre.filter(|pre| !pre.segments.is_empty() && pre.cut() <= job.clip.samples.len());
+    let (mut out, spoken_lang) = match pre {
+        Some(pre) => transcribe_rest(engines, cfg, job.clip, job.wordbook, pre, cancel).await?,
+        None => transcribe(engines, cfg, job.clip, job.wordbook, cancel).await?,
+    };
     polish(engines, cfg, job, spoken_lang, on_phase, cancel, &mut out).await?;
     Ok(out)
 }
@@ -104,6 +138,35 @@ fn reject_silent(clip: &AudioClip) -> Result<(), PipelineError> {
     Err(PipelineError::Failed(ProviderError::new(ErrorKind::NoSpeech, "silent or too short")))
 }
 
+/// One request to the configured speech engine. The outer error is a cancellation, the inner one the engine's.
+async fn recognize(
+    engines: &dyn Engines,
+    cfg: &Config,
+    clip: &AudioClip,
+    wordbook: &[WordbookEntry],
+    cancel: &CancellationToken,
+) -> Result<ProviderResult<Transcript>, PipelineError> {
+    let started = Instant::now();
+    let asr = match or_cancel(cancel, engines.transcriber(cfg)).await? {
+        Ok(asr) => asr,
+        Err(error) => return Ok(Err(error)),
+    };
+    let language = cfg.general.preferred_language.code();
+    let terms = wordbook_terms(wordbook);
+    trace_log!(
+        engine = %cfg.asr.label(),
+        audio_ms = clip.duration_ms(),
+        language = ?language,
+        hotwords = terms.len(),
+        "asr request"
+    );
+    let result = or_cancel(cancel, asr.transcribe(&AsrRequest { clip, language, hotwords: &terms })).await?;
+    if let Err(error) = &result {
+        trace_log!(elapsed_ms = started.elapsed().as_millis() as u64, %error, "asr failed");
+    }
+    Ok(result)
+}
+
 /// The ASR stage, returning its output with the language its spoken forms are matched in for the rest of the run
 /// ([`spoken_forms_lang`]).
 async fn transcribe(
@@ -114,37 +177,159 @@ async fn transcribe(
     cancel: &CancellationToken,
 ) -> Result<(Output, Option<Lang>), PipelineError> {
     let started = Instant::now();
-    let asr = engines.transcriber(cfg).await.map_err(PipelineError::Failed)?;
-    let language = cfg.general.preferred_language.code();
-    let terms = wordbook_terms(wordbook);
-    trace_log!(
-        engine = %cfg.asr.label(),
-        audio_ms = clip.duration_ms(),
-        language = ?language,
-        hotwords = terms.len(),
-        "asr request"
-    );
-    let mut transcript =
-        match or_cancel(cancel, asr.transcribe(&AsrRequest { clip, language, hotwords: &terms })).await? {
-            Ok(transcript) => transcript,
-            Err(error) => {
-                trace_log!(elapsed_ms = started.elapsed().as_millis() as u64, %error, "asr failed");
-                return Err(PipelineError::Failed(error));
-            }
-        };
+    let transcript = recognize(engines, cfg, clip, wordbook, cancel).await?.map_err(PipelineError::Failed)?;
     let asr_ms = started.elapsed().as_millis() as u64;
     trace_log!(asr_ms, detected = ?transcript.language, transcript = ?transcript.text, "asr transcript");
-    let raw_before = std::mem::take(&mut transcript.text);
-    // The polish rules follow the language ASR heard: a transcript of number words alone is English, and `24/7` is
-    // not. A form scoped to a language needs the engine to have reported that language.
-    let lang = transcript_lang(transcript.language.as_deref(), &raw_before);
-    let spoken_lang = spoken_forms_lang(transcript.language.as_deref(), &raw_before);
-    transcript.text = restore_written_forms(raw_before, wordbook, spoken_lang, "asr");
-    if transcript.text.trim().is_empty() {
+    finish_transcript(transcript.text, transcript.language.as_deref(), wordbook, asr_ms, clip.duration_ms())
+}
+
+/// The ASR stage for a clip whose first spans were recognized while it was recorded: only the tail after them is
+/// recognized now, and the whole transcript is read as one. A tail the engine cannot recognize falls back to the
+/// whole clip, so the spans recognized early never cost the user words (ADR-0003).
+async fn transcribe_rest(
+    engines: &dyn Engines,
+    cfg: &Config,
+    clip: &AudioClip,
+    wordbook: &[WordbookEntry],
+    pre: &PreTranscript,
+    cancel: &CancellationToken,
+) -> Result<(Output, Option<Lang>), PipelineError> {
+    let started = Instant::now();
+    let cut = pre.cut();
+    let tail = AudioClip::new(clip.samples[cut..].to_vec());
+    // Only a tail too short to hold a word is skipped. A quiet one is still sent: the whole clip would have reached
+    // the engine with it, the louder spans before it keeping the clip above the silence gate (ADR-0003).
+    let heard = if tail.duration_ms() < MIN_CLIP_MS {
+        Ok(None)
+    } else {
+        match recognize(engines, cfg, &tail, wordbook, cancel).await? {
+            Ok(transcript) => Ok(Some(transcript)),
+            Err(error) if error.kind == ErrorKind::NoSpeech => Ok(None),
+            Err(error) => Err(error),
+        }
+    };
+    let tail_heard = match heard {
+        Ok(heard) => heard,
+        Err(error) => {
+            trace_log!(
+                segments = pre.segments.len(),
+                pre_samples = cut,
+                tail_samples = tail.samples.len(),
+                kind = ?error.kind,
+                fallback = true,
+                "tail asr failed, the whole clip is recognized"
+            );
+            return transcribe(engines, cfg, clip, wordbook, cancel).await;
+        }
+    };
+    let asr_ms = started.elapsed().as_millis() as u64;
+    trace_log!(
+        asr_ms,
+        segments = pre.segments.len(),
+        pre_samples = cut,
+        tail_samples = tail.samples.len(),
+        tail_recognized = tail_heard.is_some(),
+        fallback = false,
+        "asr joined the spans recognized while recording with the tail"
+    );
+    let mut parts: Vec<(&str, usize, Option<&str>)> = Vec::with_capacity(pre.segments.len() + 1);
+    let mut start = 0;
+    for segment in &pre.segments {
+        parts.push((&segment.text, segment.end - start, segment.language.as_deref()));
+        start = segment.end;
+    }
+    if let Some(transcript) = &tail_heard {
+        parts.push((&transcript.text, tail.samples.len(), transcript.language.as_deref()));
+    }
+    let joined = join_transcripts(parts.iter().map(|(text, ..)| *text));
+    let reported = main_language(parts.iter().map(|&(_, samples, language)| (language, samples)));
+    trace_log!(detected = ?reported, transcript = ?joined, "asr transcript");
+    finish_transcript(joined, reported, wordbook, asr_ms, tail.duration_ms())
+}
+
+/// The polish rules follow the language ASR heard: a transcript of number words alone is English, and `24/7` is not.
+/// A form scoped to a language needs the engine to have reported that language.
+fn finish_transcript(
+    raw: String,
+    reported: Option<&str>,
+    wordbook: &[WordbookEntry],
+    asr_ms: u64,
+    asr_audio_ms: u64,
+) -> Result<(Output, Option<Lang>), PipelineError> {
+    let lang = transcript_lang(reported, &raw);
+    let spoken_lang = spoken_forms_lang(reported, &raw);
+    let text = restore_written_forms(raw, wordbook, spoken_lang, "asr");
+    if text.trim().is_empty() {
         return Err(PipelineError::Failed(ProviderError::new(ErrorKind::NoSpeech, "nothing was transcribed")));
     }
-    let out = Output { raw: transcript.text, polished: None, polish_error: None, lang, asr_ms, polish_ms: 0 };
+    let out = Output { raw: text, polished: None, polish_error: None, lang, asr_ms, asr_audio_ms, polish_ms: 0 };
     Ok((out, spoken_lang))
+}
+
+/// The language reported for the most audio, so a short span heard as another language does not decide for the
+/// whole transcript. Spans without a reported language do not vote.
+fn main_language<'a>(spans: impl Iterator<Item = (Option<&'a str>, usize)>) -> Option<&'a str> {
+    let mut votes: Vec<(String, &str, usize)> = Vec::new();
+    for (language, samples) in spans {
+        let Some(language) = language.map(str::trim).filter(|code| !code.is_empty()) else { continue };
+        let key = language.to_ascii_lowercase();
+        match votes.iter_mut().find(|(seen, ..)| *seen == key) {
+            Some((_, _, total)) => *total += samples,
+            None => votes.push((key, language, samples)),
+        }
+    }
+    // The earliest language wins a tie.
+    votes.iter().rev().max_by_key(|(.., total)| *total).map(|(_, language, _)| *language)
+}
+
+/// Joins the transcripts of consecutive spans. Text in a script written with spaces gets one at the seam, also after
+/// sentence punctuation (`Hello.` and `World` read `Hello. World`), while Japanese and Chinese join directly.
+pub(crate) fn join_transcripts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let mut joined = String::new();
+    for part in parts.into_iter().map(str::trim).filter(|part| !part.is_empty()) {
+        let spaced = joined.chars().next_back().is_some_and(|last| {
+            (is_spaced_word_char(last) || SPACED_AFTER.contains(&last)) && starts_spaced_word(part)
+        });
+        if spaced {
+            joined.push(' ');
+        }
+        joined.push_str(part);
+    }
+    joined
+}
+
+/// Whether `part` starts with a word of a spaced script, or with an opening bracket or quote before one.
+fn starts_spaced_word(part: &str) -> bool {
+    part.strip_prefix(OPENING).unwrap_or(part).chars().next().is_some_and(is_spaced_word_char)
+}
+
+/// Opening brackets and quotes that a word in a spaced script may start with.
+const OPENING: &[char] = &['(', '[', '{', '"', '\'', '\u{201c}', '\u{2018}'];
+
+/// Punctuation that a following word in a spaced script is separated from.
+const SPACED_AFTER: &[char] = &['.', ',', '!', '?', ';', ':', '%', ')', ']', '}', '"', '\'', '\u{201d}', '\u{2019}'];
+
+/// A letter or digit of a script that separates its words with spaces.
+fn is_spaced_word_char(c: char) -> bool {
+    c.is_alphanumeric() && !is_unspaced_script(c)
+}
+
+/// Japanese, Chinese and the other scripts written without spaces between words.
+fn is_unspaced_script(c: char) -> bool {
+    matches!(
+        c,
+        '\u{0e00}'..='\u{0eff}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{1780}'..='\u{17ff}'
+            | '\u{2e80}'..='\u{2fdf}'
+            | '\u{3000}'..='\u{30ff}'
+            | '\u{3100}'..='\u{31ff}'
+            | '\u{3400}'..='\u{4dbf}'
+            | '\u{4e00}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{ff00}'..='\u{ffef}'
+            | '\u{20000}'..='\u{3134f}'
+    )
 }
 
 /// Leaves `out` untouched when polishing is off. `spoken_lang` is the language the engine reported for the
@@ -513,7 +698,7 @@ mod tests {
         run(
             e,
             cfg,
-            &PipelineJob { clip, target: AppTarget::General, wordbook: &[] },
+            &PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: None },
             &|_| {},
             &CancellationToken::new(),
         )
@@ -527,7 +712,7 @@ mod tests {
         let out = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[] },
+            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None },
             &|p| phases.lock().unwrap().push(p),
             &CancellationToken::new(),
         )
@@ -810,7 +995,7 @@ mod tests {
         let r = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[] },
+            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None },
             &on_phase,
             &cancel,
         )
@@ -842,7 +1027,7 @@ mod tests {
         let result = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[] },
+            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None },
             &|_| {},
             &cancel,
         )
@@ -867,7 +1052,7 @@ mod tests {
             run(
                 e,
                 cfg,
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook },
+                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -909,7 +1094,7 @@ mod tests {
         let out = run(
             &e,
             &cfg,
-            &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict },
+            &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None },
             &|_| {},
             &CancellationToken::new(),
         )
@@ -945,7 +1130,7 @@ mod tests {
             run(
                 &e,
                 &Config::default(),
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook },
+                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -986,7 +1171,7 @@ mod tests {
             run(
                 &e,
                 &Config::default(),
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook },
+                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1021,7 +1206,7 @@ mod tests {
         let e = FixedEngines::new(Arc::new(MockTranscriber::new("Acme")), spy.clone());
         let dict = [WordbookEntry::plain("Acme")];
         let clip = tone();
-        let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict };
+        let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None };
         let mut cfg = Config::default();
         run(&e, &cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap();
         assert!(!spy.0.lock().unwrap().contains("<reference_vocabulary>"));
@@ -1054,6 +1239,71 @@ mod tests {
         polish_text(&capture, job(Lang::Ja)).await.unwrap();
         let japanese = capture.0.lock().unwrap().0.clone();
         assert!(japanese.contains(prompts.ja.base.trim()), "the language is the caller's, never read from the text");
+    }
+
+    #[test]
+    fn transcripts_of_consecutive_spans_are_spaced_only_where_the_script_spaces_words() {
+        let join = |parts: &[&str]| join_transcripts(parts.iter().copied());
+        assert_eq!(join(&["Hello.", "World"]), "Hello. World");
+        assert_eq!(join(&["Hello", "world"]), "Hello world");
+        for mark in ["!", "?", ",", ";", ":"] {
+            assert_eq!(join(&[&format!("Yes{mark}"), "2 more"]), format!("Yes{mark} 2 more"));
+        }
+        assert_eq!(join(&["こんにちは。", "世界"]), "こんにちは。世界");
+        assert_eq!(join(&["会議は", "Slackで"]), "会議はSlackで");
+        assert_eq!(join(&["use Slack", "で連絡"]), "use Slackで連絡");
+        assert_eq!(join(&["OK,", "次へ"]), "OK,次へ");
+        assert_eq!(join(&["\u{4f60}\u{597d}\u{ff0c}", "\u{4e16}\u{754c}"]), "\u{4f60}\u{597d}\u{ff0c}\u{4e16}\u{754c}");
+        assert_eq!(join(&[" Привет", "мир "]), "Привет мир");
+        assert_eq!(join(&["", " ", "one", "", "two"]), "one two");
+        assert_eq!(join(&["Hello", "(world)"]), "Hello (world)");
+        assert_eq!(join(&["Done.", "\"Next,\" he said"]), "Done. \"Next,\" he said");
+        assert_eq!(join(&["See", "[1]"]), "See [1]");
+        assert_eq!(join(&["会議", "(資料)"]), "会議(資料)");
+        assert_eq!(join(&["Hi", "(会議)"]), "Hi(会議)", "a bracket before Japanese is joined as Japanese is");
+    }
+
+    #[test]
+    fn the_language_reported_for_the_most_audio_decides() {
+        assert_eq!(main_language([(Some("ja"), 80_000), (Some("en"), 16_000)].into_iter()), Some("ja"));
+        let spans = [(Some("en"), 10), (None, 1_000), (Some("EN "), 10), (Some("ja"), 15)];
+        assert_eq!(main_language(spans.into_iter()), Some("en"), "spans without a language do not vote");
+        assert_eq!(main_language([(Some("ja"), 10), (Some("en"), 10)].into_iter()), Some("ja"), "a tie: the earliest");
+        assert_eq!(main_language([(None, 10)].into_iter()), None);
+    }
+
+    #[tokio::test]
+    async fn only_the_tail_after_the_recognized_spans_is_sent_however_quiet_it_is() {
+        let pre = PreTranscript { segments: vec![PreSegment { end: 16_000, text: "Hello.".into(), language: None }] };
+        let clip = |level: f32, samples: usize| AudioClip::new([vec![0.3; 16_000], vec![level; samples]].concat());
+        let mut cfg = Config::default();
+        cfg.polish.enabled = false;
+        async fn dictate(asr: &Arc<MockTranscriber>, cfg: &Config, clip: &AudioClip, pre: &PreTranscript) -> Output {
+            let e = FixedEngines::new(asr.clone(), Arc::new(MockTextModel::default()));
+            let job = PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: Some(pre) };
+            run(&e, cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap()
+        }
+
+        let asr = Arc::new(MockTranscriber::new("World"));
+        let out = dictate(&asr, &cfg, &clip(0.3, 8_000), &pre).await;
+        assert_eq!((out.raw.as_str(), out.asr_audio_ms, asr.calls()), ("Hello. World", 500, 1));
+
+        // Below the silence gate on its own, but the whole clip would have reached the engine with it.
+        let whispered = clip(0.002, 8_000);
+        assert!(AudioClip::new(whispered.samples[16_000..].to_vec()).is_effectively_silent());
+        let asr = Arc::new(MockTranscriber::new("whispered words"));
+        let out = dictate(&asr, &cfg, &whispered, &pre).await;
+        assert_eq!((out.raw.as_str(), asr.calls()), ("Hello. whispered words", 1), "a quiet tail is still sent");
+
+        let asr = Arc::new(MockTranscriber::new("x"));
+        let out = dictate(&asr, &cfg, &clip(0.3, 1_000), &pre).await;
+        assert_eq!((out.raw.as_str(), asr.calls()), ("Hello.", 0), "a tail too short to hold a word is not sent");
+
+        let asr = Arc::new(MockTranscriber::new("x").script([Err(ErrorKind::NoSpeech)]));
+        assert_eq!(dictate(&asr, &cfg, &clip(0.0, 8_000), &pre).await.raw, "Hello.", "nothing heard in the tail");
+        let asr = Arc::new(MockTranscriber::new("Hello. World, all of it").script([Err(ErrorKind::Network)]));
+        let out = dictate(&asr, &cfg, &clip(0.3, 8_000), &pre).await;
+        assert_eq!((out.raw.as_str(), out.asr_audio_ms, asr.calls()), ("Hello. World, all of it", 1_500, 2));
     }
 
     #[test]

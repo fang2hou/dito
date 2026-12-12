@@ -1,5 +1,8 @@
+use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use tokio::sync::watch;
 
 use super::recorder_error::RecorderError;
 use crate::audio::AudioClip;
@@ -7,12 +10,39 @@ use crate::config::{ConfigStore, InsertMethod};
 use crate::factory::Engines;
 use crate::store::Store;
 use crate::surrounding::Surrounding;
+use crate::transcription::{TranscriptionStatus, VoiceDetectors};
 
 pub trait Recorder: Send + Sync {
     fn start(&self) -> Result<(), RecorderError>;
     fn stop(&self) -> AudioClip;
     /// Smoothed input level 0..1 for the waveform.
     fn level(&self) -> f32;
+    /// The samples of the recording in progress as they arrive, for recognizing finished spans while the user still
+    /// speaks. `None` when the recorder has no live buffer.
+    fn tap(&self) -> Option<SampleTap> {
+        None
+    }
+}
+
+/// A read-only view of one recording's 16 kHz buffer, which only grows until the recording stops. Every read copies
+/// under a short lock, so recognition and voice detection never hold the audio thread's lock.
+#[derive(Clone)]
+pub struct SampleTap(Arc<Mutex<Vec<f32>>>);
+
+impl SampleTap {
+    pub fn new(samples: Arc<Mutex<Vec<f32>>>) -> Self {
+        Self(samples)
+    }
+
+    /// The samples from `from` on; empty when nothing new has arrived or the recording has stopped.
+    pub fn read_from(&self, from: usize) -> Vec<f32> {
+        self.0.lock().map(|samples| samples.get(from..).map(<[f32]>::to_vec).unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// The samples of `range`, or `None` once the buffer no longer holds all of it.
+    pub fn read(&self, range: Range<usize>) -> Option<Vec<f32>> {
+        self.0.lock().ok()?.get(range).map(<[f32]>::to_vec)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -92,4 +122,10 @@ pub struct Deps {
     pub engines: Arc<dyn Engines>,
     /// Where recordings are kept for replay and re-transcription. `None` disables saving.
     pub audio_dir: Option<PathBuf>,
+    /// Voice detectors that find where a dictation can be cut, so its finished spans are recognized while the user
+    /// still speaks. `None` recognizes every dictation after its recording ends.
+    pub detectors: Option<Arc<dyn VoiceDetectors>>,
+    /// The meeting transcription's status: while a session runs, it keeps the speech engine busy and dictation does
+    /// not recognize spans early.
+    pub meeting: Option<watch::Receiver<TranscriptionStatus>>,
 }

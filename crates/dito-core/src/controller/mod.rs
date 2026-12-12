@@ -10,12 +10,13 @@ mod history;
 mod hud;
 mod progress;
 mod recorder_error;
+mod stream;
 
 pub use actor::{CHORD_HOLD, MAX_RECORDING_DURATION, spawn};
 pub use command::Command;
 pub use env::{
     AppInfo, CapturedSelection, Delivery, Deps, Env, FocusWarmer, Frontmost, MusicMute, MuteSession, Recorder,
-    SelectionSource, Sink,
+    SampleTap, SelectionSource, Sink,
 };
 pub use handle::DictationHandle;
 pub use history::{HistoryRerunError, polish_again, transcribe_again};

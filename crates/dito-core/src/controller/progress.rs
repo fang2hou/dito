@@ -144,6 +144,7 @@ mod tests {
             polish_error: None,
             lang: Lang::En,
             asr_ms: 8600,
+            asr_audio_ms: 10_000,
             polish_ms: 4600,
         };
         history.record(models, 10., &out);
@@ -173,6 +174,7 @@ mod tests {
             polish_error: None,
             lang: Lang::En,
             asr_ms: 400,
+            asr_audio_ms: 1_000,
             polish_ms: 700,
         };
         let mut times = StepTimes::default();
