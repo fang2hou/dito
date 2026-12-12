@@ -210,6 +210,49 @@ impl Modifier {
     }
 }
 
+/// A mouse button that can be a shortcut. The primary (left) and secondary (right) buttons are not among them: a
+/// shortcut on either would take over ordinary clicking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseButton {
+    /// Button number 2, the middle button or wheel click.
+    Mouse3,
+    /// Button number 3, usually the back side button.
+    Mouse4,
+    /// Button number 4, usually the forward side button.
+    Mouse5,
+}
+
+impl MouseButton {
+    const ALL: [Self; 3] = [Self::Mouse3, Self::Mouse4, Self::Mouse5];
+
+    /// The button for a `kCGMouseEventButtonNumber` value; `None` for the left and right buttons and for any button
+    /// past Mouse5.
+    pub fn from_number(number: i64) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| i64::from(b.number()) == number)
+    }
+
+    /// The `CGMouseButton` number.
+    pub fn number(self) -> u32 {
+        match self {
+            Self::Mouse3 => 2,
+            Self::Mouse4 => 3,
+            Self::Mouse5 => 4,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Mouse3 => "Mouse3",
+            Self::Mouse4 => "Mouse4",
+            Self::Mouse5 => "Mouse5",
+        }
+    }
+
+    pub(super) fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.id() == id)
+    }
+}
+
 /// Side-agnostic: either Shift counts as Shift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Mods {

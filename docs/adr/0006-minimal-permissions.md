@@ -17,7 +17,7 @@ Dito asks for three permissions and nothing else: Microphone, Accessibility and 
 
 Only meeting transcription needs System Audio Recording, so it never gates dictation: the Status verdict, the menu bar health and the dictation flow ignore it, even while its row shows 未許可.
 
-The global shortcut uses an active event tap, which needs only Accessibility and can also swallow Esc and shortcut keys; it recognizes lone modifiers such as right ⌘ and treats a quick following key as typing. Screen Recording is not used: ScreenCaptureKit would capture audio too, but it asks for far more trust than the feature needs. A transcription session records only the sources the user picked for it (desktop audio, the microphone or both).
+The global shortcut uses an active event tap, which needs only Accessibility and can also swallow Esc and shortcut keys; it recognizes lone modifiers such as right ⌘ and treats a quick following key as typing. It also sees the middle and side mouse buttons, never the left or right one, and swallows such a click only when it is a shortcut. Screen Recording is not used: ScreenCaptureKit would capture audio too, but it asks for far more trust than the feature needs. A transcription session records only the sources the user picked for it (desktop audio, the microphone or both).
 
 ### Reading and requesting System Audio Recording
 

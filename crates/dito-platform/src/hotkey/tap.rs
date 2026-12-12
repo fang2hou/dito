@@ -1,5 +1,7 @@
 //! `CGEventTap` source feeding the shortcut [`Machine`]. An active (event-suppressing) session
 //! tap needs Accessibility; Input Monitoring is only for listen-only taps, which we never use.
+//! Besides key events the tap sees the other mouse buttons (middle and side), never the left
+//! or right one, and passes on every click the machine does not take.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -12,7 +14,7 @@ use core_graphics::event::{
     CallbackResult, EventField,
 };
 
-use super::{Action, Machine, RawEvent, SYNTHETIC_EVENT_MARK, Shortcut};
+use super::{Action, Machine, MouseButton, RawEvent, SYNTHETIC_EVENT_MARK, Shortcut};
 
 #[derive(Debug, thiserror::Error)]
 pub enum HotkeyError {
@@ -98,7 +100,13 @@ fn run_tap(
         CGEventTapLocation::Session,
         CGEventTapPlacement::HeadInsertEventTap,
         CGEventTapOptions::Default,
-        vec![CGEventType::KeyDown, CGEventType::KeyUp, CGEventType::FlagsChanged],
+        vec![
+            CGEventType::KeyDown,
+            CGEventType::KeyUp,
+            CGEventType::FlagsChanged,
+            CGEventType::OtherMouseDown,
+            CGEventType::OtherMouseUp,
+        ],
         callback,
     ) {
         Ok(t) => t,
@@ -130,6 +138,7 @@ fn tap_callback(
             return CallbackResult::Keep;
         }
         let code = || event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+        let button = || event.get_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER);
         let flags = event.get_flags().bits();
         let raw = match etype {
             CGEventType::FlagsChanged => RawEvent::FlagsChanged { keycode: code(), flags },
@@ -139,6 +148,12 @@ fn tap_callback(
                 repeat: event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0,
             },
             CGEventType::KeyUp => RawEvent::KeyUp { keycode: code(), flags },
+            // Only Mouse3 to Mouse5 can be shortcuts: any other button goes on without the machine's lock.
+            CGEventType::OtherMouseDown | CGEventType::OtherMouseUp if MouseButton::from_number(button()).is_none() => {
+                return CallbackResult::Keep;
+            }
+            CGEventType::OtherMouseDown => RawEvent::MouseDown { button: button(), flags },
+            CGEventType::OtherMouseUp => RawEvent::MouseUp { button: button(), flags },
             CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput => {
                 reenable.store(true, Ordering::SeqCst);
                 return CallbackResult::Keep;
@@ -171,17 +186,22 @@ fn pump_run_loop(
             tap.enable();
             tracing::info!("hotkey: the event tap was disabled by the system; enabled it again");
             let flags = hid_flags();
-            for action in machine.lock().expect("hotkey machine lock").resync(flags, hid_key_down) {
+            let actions = machine.lock().expect("hotkey machine lock").resync(flags, hid_key_down, session_button_down);
+            for action in actions {
                 let _ = tx.send(action);
             }
         }
     }
 }
 
+const COMBINED_SESSION_STATE: i32 = 0;
 const HID_SYSTEM_STATE: i32 = 1;
 
+// C `bool` is `_Bool`, which Rust's `bool` matches in size and ABI. `CGEventSourceStateID` is `int32_t` and
+// `CGMouseButton` is `uint32_t` (CGEventTypes.h).
 unsafe extern "C" {
     fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGEventSourceFlagsState(state: i32) -> u64;
 }
 
@@ -189,6 +209,12 @@ unsafe extern "C" {
 fn hid_key_down(key: u16) -> bool {
     // SAFETY: reads the global key state for a valid state ID; any key code is accepted.
     unsafe { CGEventSourceKeyState(HID_SYSTEM_STATE, key) }
+}
+
+/// Whether the mouse button is down right now, for buttons whose up the disabled tap missed.
+fn session_button_down(button: MouseButton) -> bool {
+    // SAFETY: reads the global button state for a valid state ID; any button number is accepted.
+    unsafe { CGEventSourceButtonState(COMBINED_SESSION_STATE, button.number()) }
 }
 
 /// The modifier flags of the hardware right now.

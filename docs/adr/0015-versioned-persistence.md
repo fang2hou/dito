@@ -37,6 +37,7 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 16 | Saved prompt sets gain the default Orca rules wherever the Orca entry is missing. Existing rules and custom application targets keep their values |
 | 17 | The Slack, Herdr and Orca presets get revised instructions only where both the saved instruction and style samples match the previous built-in preset exactly. Custom rules, bindings and disabled presets keep their settings |
 | 18 | Saved prompt sets gain the shared agent rules for Rex wherever the Rex entry is missing. Existing rules and custom application targets keep their values |
+| 19 | Shortcut ids in `general` may name an extra mouse button: `Mouse3` (middle), `Mouse4` or `Mouse5` (side buttons), alone or with modifiers such as `Shift+Mouse4`. Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of reading a saved mouse shortcut as an unknown id and falling back to the default |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
 
