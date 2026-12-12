@@ -6,7 +6,7 @@ use dito_core::config::{CloudTextParams, CloudTextTemplate, ReasoningEffort};
 use dito_core::error::ErrorKind;
 use dito_core::provider::bedrock::{BedrockEngine, BedrockParams};
 use dito_core::provider::{TextModel, TextRequest};
-use dito_testkit::MockServer;
+use dito_testkit::{Loopback, MockServer};
 use serde_json::{Value, json};
 
 const CLAUDE: &str = "apac.anthropic.claude-sonnet-4-20250514-v1:0";
@@ -78,6 +78,30 @@ async fn polish_uses_converse_with_the_system_prompt() {
         "model id reaches the URL: {:?}",
         reqs[0].model
     );
+}
+
+#[tokio::test]
+async fn the_preconnect_sends_an_unsigned_head_whose_connection_the_request_reuses() {
+    let converse = json!({
+        "output": { "message": { "role": "assistant", "content": [{ "text": "会議です。" }] } },
+        "stopReason": "end_turn",
+        "usage": { "inputTokens": 1, "outputTokens": 1, "totalTokens": 2 },
+        "metrics": { "latencyMs": 1 }
+    });
+    let srv = Loopback::start(converse.to_string()).await.unwrap();
+    let e = engine(&srv.url, CLAUDE).await;
+
+    e.preconnect().await;
+    let probes = srv.requests();
+    assert_eq!(probes.len(), 1, "the 404 is not retried");
+    assert_eq!((probes[0].method.as_str(), probes[0].path.as_str()), ("HEAD", "/"));
+    assert!(probes[0].header_names.iter().all(|name| name == "host"), "no signature: {:?}", probes[0].header_names);
+
+    let out = e.polish(&TextRequest { system: "s", examples: &[], text: "会議です" }).await.unwrap();
+    assert_eq!(out, "会議です。");
+    let request = &srv.requests()[1];
+    assert!(request.path.contains("/converse") && request.has_header("authorization"));
+    assert_eq!(srv.connections(), 1, "the request went out on the connection the preconnect opened");
 }
 
 #[tokio::test]
