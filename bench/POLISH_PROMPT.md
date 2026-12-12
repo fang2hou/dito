@@ -54,6 +54,7 @@ The system prompt uses named sections and keeps the same English scaffold regard
                 4. remove fillers, add punctuation, add and drop nothing
 #Style#         the user's shared rules and the rules of the app style, in the transcript's language
 #Vocabulary#    the wordbook in <reference_vocabulary>, one <term> each
+#Context#       only with cursor context: <surrounding_text> is read-only reference, never output
 #Outputs#       only the cleaned text
 ```
 
@@ -64,6 +65,10 @@ These choices follow the model vendor's documentation. The [Model Studio prompt 
 Three distinct delimiter styles separate the three types of content: `#Section#` headers for the prompt scaffold, `===` lines for the transcript, and escaped XML tags for reference vocabulary. Any `===` inside a transcript is stripped before rendering so dictated text cannot close its own block.
 
 Style rules remain localized per language because punctuation and phrasing conventions differ by language. The builder selects rules using the language reported by the speech engine, falling back to script detection only when the engine reports none. A misdetected language now affects only style phrasing rather than the task definition, because the English scaffold and demonstration turns stay fixed.
+
+### Cursor context
+
+A dictation reads the text around the cursor of the field it is typed into (Accessibility only) and gives polish a small part of it: about 384 tokens for a short transcript, less as the transcript grows, none for a long one. With it, the system prompt gains a `#Context#` section before `#Outputs#`, and the final user turn starts with `<surrounding_text><before>…</before><after>…</after></surrounding_text>` on the line before the `===` block. The demonstration turns carry no context. Without context the prompt is byte for byte the one above, so its cached prefix is unchanged. An output that repeats the scaffold or copies a clause of the context (`pipeline/echo.rs`) is polished once more without the context. The `context` group of `data/polish_cases.json` (name spelling, a sentence continued from the cursor, and text in the context that must not be echoed, in Japanese, English and Chinese) has not been run on the real models yet; its results belong here once measured.
 
 ## The command tools follow the same scaffold
 

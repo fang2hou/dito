@@ -1,6 +1,7 @@
-//! The text of the input field around a command's selection: reference for the tools, never the text they work on.
+//! The text of the input field around a command's selection, or around the cursor of a dictation: reference for the
+//! model, never the text it works on.
 //!
-//! It is read in full when the command starts and cut to a budget only when a tool is about to run, so a field of any
+//! It is read in full when the run starts and cut to a budget only when a model is about to run, so a field of any
 //! size costs one copy and a bounded prompt.
 
 /// What the prompt of one command tool may take in tokens, all parts together.
@@ -17,6 +18,14 @@ const FIXED_TOKENS: usize = 1_300;
 /// The most surrounding text a short selection gets: about one page of prose. More would slow every command for
 /// text that rarely changes the answer.
 const CONTEXT_TOKENS: usize = 1_500;
+/// The most cursor context a short dictation gets. Polish runs on every dictation, mostly on a small local model, so
+/// the context is far smaller than a command's: enough for the sentence being continued and the names near the cursor,
+/// little enough that prefill stays short and the model stays on the transcript.
+const DICTATION_CONTEXT_TOKENS: usize = 384;
+/// A transcript this long gets no cursor context: it carries its own context, and the prompt is long already.
+const DICTATION_TRANSCRIPT_TOKENS: usize = 768;
+/// Less cursor context than this is not worth a `#Context#` section.
+const DICTATION_CONTEXT_FLOOR: usize = 32;
 /// A leading or trailing mark where the text was cut.
 const CUT: &str = "…";
 /// Cost of one character in quarter tokens: ASCII is cheap, every other character counts as a whole token. This
@@ -42,6 +51,16 @@ pub fn estimate_tokens(text: &str) -> usize {
 /// has priority: a long one leaves nothing.
 pub fn context_tokens(selected: &str) -> usize {
     CONTEXT_TOKENS.min(PROMPT_TOKENS.saturating_sub(FIXED_TOKENS + estimate_tokens(selected)))
+}
+
+/// How many tokens of cursor context a dictation polish may carry next to `transcript`: [`DICTATION_CONTEXT_TOKENS`]
+/// for a short transcript, falling in step with its length to nothing at [`DICTATION_TRANSCRIPT_TOKENS`], and nothing
+/// below [`DICTATION_CONTEXT_FLOOR`].
+pub fn dictation_context_tokens(transcript: &str) -> usize {
+    let spoken = estimate_tokens(transcript);
+    let budget =
+        DICTATION_CONTEXT_TOKENS * DICTATION_TRANSCRIPT_TOKENS.saturating_sub(spoken) / DICTATION_TRANSCRIPT_TOKENS;
+    if budget < DICTATION_CONTEXT_FLOOR { 0 } else { budget }
 }
 
 /// The text of the focused input field apart from the selection.
@@ -77,6 +96,18 @@ impl Surrounding {
             .then(|| Self::Around { before: before.to_owned(), after: after.to_owned() })
     }
 
+    /// Splits the field's `value` at the cursor of a dictation. `range` is the selection's UTF-16 location and length
+    /// as Accessibility reports them; a selected span is left out on both sides, because the dictated text replaces it.
+    /// `None` when the range does not fall on character boundaries of `value`, or when nothing but whitespace is left.
+    pub fn around_cursor(value: &str, range: (usize, usize)) -> Option<Self> {
+        let (location, length) = range;
+        let start = byte_offset(value, location)?;
+        let end = byte_offset(value, location.checked_add(length)?)?;
+        let (before, after) = (&value[..start], &value[end..]);
+        (!(before.trim().is_empty() && after.trim().is_empty()))
+            .then(|| Self::Around { before: before.to_owned(), after: after.to_owned() })
+    }
+
     /// The characters held, both parts together.
     pub fn chars(&self) -> usize {
         match self {
@@ -90,6 +121,11 @@ impl Surrounding {
     /// when nothing useful is left.
     pub fn fit(&self, selected: &str) -> Option<Self> {
         self.fit_within(context_tokens(selected) * WEIGHT_PER_TOKEN)
+    }
+
+    /// What goes to the polish of `transcript`: as [`Self::fit`], within [`dictation_context_tokens`].
+    pub fn fit_dictation(&self, transcript: &str) -> Option<Self> {
+        self.fit_within(dictation_context_tokens(transcript) * WEIGHT_PER_TOKEN)
     }
 
     fn fit_within(&self, budget: usize) -> Option<Self> {
@@ -300,6 +336,40 @@ mod tests {
         assert_eq!(Surrounding::locate(value, "", None), Some(Surrounding::Whole(value.into())));
         // The offset inside a surrogate pair is no boundary.
         assert_eq!(Surrounding::locate("😀 a", "", Some((1, 0))), Some(Surrounding::Whole("😀 a".into())));
+    }
+
+    #[test]
+    fn a_dictation_gets_a_small_context_that_shrinks_with_the_transcript() {
+        assert_eq!(dictation_context_tokens(""), DICTATION_CONTEXT_TOKENS);
+        let short = dictation_context_tokens("明日の会議は三時からです");
+        let medium = dictation_context_tokens(&"あ".repeat(300));
+        assert!(DICTATION_CONTEXT_TOKENS > short && short > medium && medium > 0, "{short} {medium}");
+        assert_eq!(dictation_context_tokens(&"あ".repeat(DICTATION_TRANSCRIPT_TOKENS)), 0);
+        assert_eq!(dictation_context_tokens(&"あ".repeat(740)), 0, "below the floor");
+        assert!(dictation_context_tokens("hello there") <= CONTEXT_TOKENS);
+
+        let field = around(&"前の文です。".repeat(1_000), &"後の文です。".repeat(1_000));
+        let Some(Surrounding::Around { before, after }) = field.fit_dictation("短い") else {
+            panic!("a short transcript leaves room for context");
+        };
+        let weight = weight_of(&before) + weight_of(&after);
+        assert!(weight <= DICTATION_CONTEXT_TOKENS * WEIGHT_PER_TOKEN + 2 * WIDE_WEIGHT, "{weight}");
+        assert!(before.starts_with(CUT) && before.ends_with("前の文です。"), "{before}");
+        assert!(after.starts_with("後の文です。") && after.ends_with(CUT), "{after}");
+        assert_eq!(field.fit_dictation(&"x".repeat(4 * DICTATION_TRANSCRIPT_TOKENS)), None);
+    }
+
+    #[test]
+    fn the_cursor_splits_the_field_and_a_selection_is_left_out() {
+        let value = "😀 Dear Tanaka, thanks";
+        assert_eq!(Surrounding::around_cursor(value, (3, 0)), Some(around("😀 ", "Dear Tanaka, thanks")));
+        // The dictated text replaces a selection, so neither side holds it.
+        assert_eq!(Surrounding::around_cursor(value, (3, 4)), Some(around("😀 ", " Tanaka, thanks")));
+        assert_eq!(Surrounding::around_cursor(value, (22, 0)), Some(around(value, "")));
+        assert_eq!(Surrounding::around_cursor(value, (1, 0)), None, "inside a surrogate pair");
+        assert_eq!(Surrounding::around_cursor(value, (99, 0)), None);
+        assert_eq!(Surrounding::around_cursor("abc", (0, 3)), None, "everything is selected");
+        assert_eq!(Surrounding::around_cursor("  \n", (1, 0)), None);
     }
 
     #[test]

@@ -4,15 +4,20 @@ use dito_core::config::InsertMethod;
 use dito_core::controller::{CapturedSelection, Delivery, SelectionSource};
 use dito_core::surrounding::Surrounding;
 
+use super::cursor_context::read_cursor_context;
 use super::selection::{Selection, capture_selection};
 
 /// Reads the selection and the text of the focused field of the app in front through Accessibility when a command
-/// starts.
+/// starts, and the text around the cursor when a dictation starts.
 pub struct MacSelection;
 
 impl SelectionSource for MacSelection {
     fn capture(&self) -> Option<Arc<dyn CapturedSelection>> {
         capture_selection().map(|selection| Arc::new(Captured::new(selection)) as Arc<dyn CapturedSelection>)
+    }
+
+    fn cursor_context(&self) -> Option<Surrounding> {
+        read_cursor_context()
     }
 }
 

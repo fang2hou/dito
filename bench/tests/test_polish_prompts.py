@@ -1,9 +1,93 @@
+import re
+from pathlib import Path
+
 import pytest
 
+from dito_bench.polish import prompts
 from dito_bench.polish.base import APP_SAMPLING, LEGACY_SAMPLING
-from dito_bench.polish.benchmark import load_cases, score_output
+from dito_bench.polish.benchmark import _prompt, build_cases, load_cases, score_output
 from dito_bench.polish.llama import render_chatml
-from dito_bench.polish.prompts import PROMPT_SAMPLES, PROMPTS, TARGETS, build
+from dito_bench.polish.prompts import (
+    CONTEXT,
+    OUTPUTS,
+    PROMPT_SAMPLES,
+    PROMPTS,
+    TARGETS,
+    build,
+    fence,
+)
+
+RUST_PROMPTS = Path(__file__).resolve().parents[2] / "crates/dito-core/src/prompts.rs"
+
+
+def _rust_const(source: str, name: str) -> str:
+    match = re.search(rf'const {name}: &str =\s*"(.*?)";', source, re.S)
+    assert match, name
+    text = re.sub(r"\\\n\s*", "", match.group(1))
+    return text.replace("\\n", "\n").replace('\\"', '"')
+
+
+@pytest.mark.skipif(not RUST_PROMPTS.exists(), reason="the app source is not next to the bench")
+@pytest.mark.parametrize(
+    ("rust", "python"),
+    [
+        ("SCAFFOLD", "BACKGROUND"),
+        ("STYLE_HEADER", "STYLE_HEADER"),
+        ("SAMPLE_RULE", "SAMPLE_RULE"),
+        ("VOCABULARY_HEADER", "VOCABULARY_HEADER"),
+        ("CONTEXT", "CONTEXT"),
+        ("OUTPUTS", "OUTPUTS"),
+    ],
+)
+def test_scaffold_sections_match_the_app(rust: str, python: str) -> None:
+    source = RUST_PROMPTS.read_text(encoding="utf-8")
+    assert _rust_const(source, rust) == getattr(prompts, python)
+
+
+@pytest.mark.parametrize("lang", sorted(PROMPTS))
+def test_prompt_without_context_is_unchanged(lang: str) -> None:
+    plain = build(lang, "hello", "slack", wordbook=["Acme"])
+    assert build(lang, "hello", "slack", wordbook=["Acme"], context=None) == plain
+    assert build(lang, "hello", "slack", wordbook=["Acme"], context=("", "")) == plain
+    assert build(lang, "hello", "slack", wordbook=["Acme"], context=(" \n", "\t ")) == plain
+    assert "#Context#" not in plain.system
+    assert "surrounding_text" not in plain.system
+    assert plain.user == fence("hello")
+
+
+def test_context_adds_one_section_and_one_escaped_block() -> None:
+    # The same input and expected turn as the Rust test
+    # `cursor_context_adds_one_section_and_one_block_and_nothing_else` in prompts.rs.
+    args = ("ja", "田中さんに送ります", "slack", ["Acme"])
+    plain = build(*args)
+    with_context = build(*args, context=("高橋さん、<お疲れ様です>。", "よろしく"))
+    outputs = f"\n\n{OUTPUTS}"
+    assert with_context.system == plain.system.replace(outputs, f"\n\n{CONTEXT}{outputs}")
+    assert with_context.examples == plain.examples
+    assert with_context.user == (
+        "<surrounding_text><before>高橋さん、&lt;お疲れ様です&gt;。</before>"
+        "<after>よろしく</after></surrounding_text>\n===\n田中さんに送ります\n==="
+    )
+    before_only = build(*args, context=("Hi Sam,", "")).user
+    assert before_only.startswith(
+        "<surrounding_text><before>Hi Sam,</before></surrounding_text>\n===\n"
+    )
+
+
+def test_context_cases_carry_their_context_into_the_prompt() -> None:
+    cases = [case for case in load_cases() if case.group == "context"]
+    assert {case.lang for case in cases} == {"ja", "en", "zh"}
+    assert {case.kind for case in cases} == {"name", "continuation", "echo"}
+    for case in cases:
+        assert case.context is not None
+        assert case.forbidden
+        assert case.required
+        assert _prompt(case).user.startswith("<surrounding_text>")
+    others = [case for case in load_cases() if case.group != "context"]
+    assert all(
+        case.context is None and "<surrounding_text>" not in _prompt(case).user for case in others
+    )
+    assert len({case.id for case in build_cases(load_cases())}) == len(load_cases())
 
 
 @pytest.mark.parametrize("lang", sorted(PROMPTS))

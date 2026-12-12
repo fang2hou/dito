@@ -771,6 +771,7 @@ mod tests {
                 lang,
                 text,
                 wordbook: &terms,
+                context: None,
             });
             let out = model.generate(&prompt.system, prompt.examples, &prompt.user, &sampling, &stop).unwrap();
             eprintln!("POLISH_REGRESSION {text}: {out}");

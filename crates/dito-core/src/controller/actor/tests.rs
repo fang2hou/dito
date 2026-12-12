@@ -149,8 +149,16 @@ struct FakeSelectionSource {
     captures: Arc<AtomicUsize>,
     readings: Option<Vec<Option<&'static str>>>,
     gate: Option<SelectionGate>,
+    /// What each cursor context read returns in turn; `None` once they run out.
+    cursor_contexts: Vec<Option<Surrounding>>,
+    cursor_reads: Arc<AtomicUsize>,
 }
 impl SelectionSource for FakeSelectionSource {
+    fn cursor_context(&self) -> Option<Surrounding> {
+        let read = self.cursor_reads.fetch_add(1, Ordering::SeqCst);
+        self.cursor_contexts.get(read).cloned().flatten()
+    }
+
     fn capture(&self) -> Option<Arc<dyn CapturedSelection>> {
         let capture = self.captures.fetch_add(1, Ordering::SeqCst) + 1;
         if let Some(gate) = &self.gate {
@@ -320,6 +328,7 @@ struct RigOptions {
     polish_off: bool,
     frontmost: FakeFront,
     config_text: Option<&'static str>,
+    cursor_contexts: Vec<Option<Surrounding>>,
 }
 
 impl Default for RigOptions {
@@ -342,6 +351,7 @@ impl Default for RigOptions {
             polish_off: false,
             frontmost: FakeFront("Slack", "com.tinyspeck.slackmacgap"),
             config_text: None,
+            cursor_contexts: Vec::new(),
         }
     }
 }
@@ -359,6 +369,7 @@ struct Rig {
     /// How often the microphone was opened and the selection was read.
     recordings: Arc<AtomicUsize>,
     captures: Arc<AtomicUsize>,
+    cursor_reads: Arc<AtomicUsize>,
     gate: Option<GateControl>,
     _dir: tempfile::TempDir,
 }
@@ -412,6 +423,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     }
     let replaced = Replaced::default();
     let (recordings, captures) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let cursor_reads = Arc::new(AtomicUsize::new(0));
     let mut engines = FixedEngines::new(asr.clone(), Arc::new(polish));
     let router = Arc::new(options.router);
     engines.router = router.clone();
@@ -437,6 +449,8 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 captures: captures.clone(),
                 readings: options.selection_reads,
                 gate: options.selection_gate,
+                cursor_contexts: options.cursor_contexts,
+                cursor_reads: cursor_reads.clone(),
             }),
         },
         config: config.clone(),
@@ -456,6 +470,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         mute: music_mute,
         recordings,
         captures,
+        cursor_reads,
         gate: gate_control,
         _dir: dir,
     }
@@ -1912,6 +1927,90 @@ async fn handover_and_chord_messages_without_a_recording_do_nothing() {
     settle().await;
     assert_eq!(*r.h.hud().borrow(), HudState::Hidden);
     assert_eq!(counts(&r), (0, 0));
+}
+
+fn cursor_at(before: &str) -> Option<Surrounding> {
+    Some(Surrounding::Around { before: before.into(), after: " Thanks.".into() })
+}
+
+fn context_rig(asr: MockTranscriber, contexts: Vec<Option<Surrounding>>) -> (Rig, Arc<SpyTextModel>) {
+    let spy = Arc::new(SpyTextModel::default());
+    let options = RigOptions { cursor_contexts: contexts, ..Default::default() };
+    (rig(asr, spy.clone(), options), spy)
+}
+
+fn polish_turns(spy: &SpyTextModel) -> Vec<String> {
+    spy.seen.lock().unwrap().iter().map(|(_, user)| user.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_dictation_gives_polish_the_cursor_context_and_never_stores_it() {
+    let (r, spy) = context_rig(MockTranscriber::new("see you at noon"), vec![cursor_at("Hi Sam, ")]);
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let turns = polish_turns(&spy);
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].starts_with("<surrounding_text><before>Hi Sam, </before><after> Thanks.</after>"), "{}", turns[0]);
+    assert!(spy.seen.lock().unwrap()[0].0.contains("#Context#"));
+    let rows = history_of(&r.store, 1).await;
+    assert_eq!(rows[0].source, None, "the cursor context is not stored");
+    assert_eq!((rows[0].raw.as_str(), rows[0].polished.as_deref()), ("see you at noon", Some("result")));
+    assert_eq!(r.cursor_reads.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_or_handed_over_recording_drops_its_cursor_context() {
+    let contexts = vec![cursor_at("Cancelled "), cursor_at("Kept "), cursor_at("Command "), cursor_at("Back ")];
+    let (r, spy) = context_rig(MockTranscriber::new("see you at noon"), contexts);
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::Cancel);
+    wait_for(&r.h, |s| *s == HudState::Hidden).await;
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let turns = polish_turns(&spy);
+    assert!(turns[0].contains("Kept ") && !turns[0].contains("Cancelled "), "{}", turns[0]);
+    wait_for(&r.h, |s| *s == HudState::Hidden).await;
+
+    // Into a command and back: the read of the first dictation is dropped and the second one reads again.
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::KeyToCommand);
+    wait_for_run_kind(&r, RunKind::Command).await;
+    r.h.send(Command::CommandToKey);
+    wait_for_run_kind(&r, RunKind::Dictation).await;
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let turns = polish_turns(&spy);
+    assert_eq!(turns.len(), 2);
+    assert!(turns[1].contains("Back ") && !turns[1].contains("Command "), "{}", turns[1]);
+    assert_eq!(r.cursor_reads.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn a_retry_and_a_dictation_without_polish_read_no_cursor_context() {
+    let (r, spy) = context_rig(MockTranscriber::new("again").script([Err(ErrorKind::Network)]), vec![cursor_at("Hi ")]);
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| matches!(s, HudState::Error { .. })).await;
+    r.h.send(Command::Retry);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let turns = polish_turns(&spy);
+    assert_eq!(turns.len(), 1);
+    assert!(!turns[0].contains("<surrounding_text>"), "a retry polishes without the context: {}", turns[0]);
+    assert_eq!(r.cursor_reads.load(Ordering::SeqCst), 1);
+
+    let options = RigOptions { polish_off: true, cursor_contexts: vec![cursor_at("Hi ")], ..Default::default() };
+    let r = rig(MockTranscriber::new("hello"), MockTextModel::default(), options);
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    assert_eq!(r.cursor_reads.load(Ordering::SeqCst), 0);
 }
 
 mod chord_hold;
