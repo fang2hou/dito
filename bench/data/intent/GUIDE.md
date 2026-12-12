@@ -195,3 +195,50 @@ Shapes the first-round files (`*-a`, `*-b`) were written to oversample, per file
 - The card adds nothing: every constraint and every named part is in `text`, character for character.
 - Do not mention real companies, real people or internal material. Generic names (Tom, 田中さん) are fine.
 - Verify with a script before finishing. Test set: parses, 100 items per block, sequential ids, exact intent counts, the minimums above, no duplicate texts, every `asr_error` has a note, actions valid for the intent, every constraint and object part is a substring of `text`. Training files: parses, the file's item count, sequential ids, intent counts, the minimums that file was written to, no duplicate texts, every `asr_error` has a note, slots valid for the intent.
+
+## Candidate intent: `draft` (probe only)
+
+`draft_probe.json` tests a possible ninth intent, `draft` ("help me write"): the user asks Dito to write a new text (an email, a chat message, an announcement, a follow-up, a note declining or moving a plan, a short concept note, a post) from what they say. It changes nothing above: the router still has eight intents, `test.json` and `train/` stay as they are, and no head is fitted on these cases. They measure how the shipped router reads such requests today, before anyone decides to add the intent and refit the heads.
+
+### Rules for `draft`
+
+The source of the content decides. A draft is made from the spoken instruction; the selection is at most where the text will go.
+
+| Looks alike | Decide by | `draft` | The neighbour |
+| --- | --- | --- | --- |
+| `draft`, `reply` | Is the new text a response to something received that the user points at, or a message the user starts | "write to Tom and tell him Thursday works" | "write back to this and tell Tom Thursday works" is `reply` |
+| `draft`, `ask` | Does the user want a text written to send or post, or an answer or advice for themselves | "write a message to my manager asking for Friday off" | "is it okay to ask my manager for Friday off over chat" is `ask` |
+| `draft`, `rewrite` | Is the content spoken in the instruction, or is the selected text turned into another shape | "write an email to the landlord saying the rent will be two days late" | "turn this into an email to the landlord" is `rewrite` (format) |
+| `draft`, `none` | Does the user ask for text to be written, or for an action Dito cannot do, or dictate the text itself, or chat | "write an email to Tanaka about the invoice" | "send this email to Tanaka now", "hi team lunch is on me today", "you write better birthday messages than I do", "don't draft anything, just forward the reminder" are `none` |
+
+- A request politely phrased as a question is still the request (rule 6): "can you write an apology email to the customer" is `draft`; "should I apologize to the customer" is `ask`.
+- The precedence rules apply unchanged. A self-correction into a new text ("reply to this, no wait, write a brand new email to the dentist") is `draft`; a negated draft with an action left ("don't draft anything, just forward it") is `none`.
+- Writing a reply to a received message stays `reply`, even when the user names the form ("draft a thank you in response to this").
+
+### Fields of a probe case
+
+```json
+{
+  "id": "en-dp013",
+  "lang": "en",
+  "text": "write to tom and tell him thursday works for the warehouse tour",
+  "category": "reply",
+  "pair": "en-reply-1",
+  "expected_with_draft": "draft",
+  "expected_current": "none",
+  "complexity": "compound",
+  "tags": [],
+  "note": ""
+}
+```
+
+- `id`: `<lang>-dp<NNN>`, sequential per language.
+- `category`: the boundary the case probes, one of `draft` (a clear request with no close neighbour), `reply`, `ask`, `rewrite` and `none`.
+- `pair`: a contrast case and its `draft` counterpart share one pair id (`<lang>-<category>-<n>`), worded as close to each other as the labels allow. Empty for `category` `draft`.
+- `expected_with_draft`: the label with nine intents. `draft`, or the case's `category` for the contrast side.
+- `expected_current`: the label under the shipped eight intents. A draft request has no tool, so it is an action Dito cannot do and the label is `none`; a contrast case keeps its own label. The probe reports where the router actually puts the `draft` requests, which is usually not `none`.
+- `lang`, `text`, `complexity`, `tags` and `note` as in "Fields" above. There is no card and no slots.
+
+### Composition
+
+114 cases, 38 per language: 12 clear `draft` requests, then contrast pairs: 3 with `reply`, 3 with `ask`, 3 with `rewrite` and 4 with `none` (an action Dito cannot do, dictated content, chit-chat and a negated draft). That is 25 `draft` cases and 13 contrast cases per language. `tests/test_intent_draft_probe.py` checks the fields and labels, the balance across languages and boundaries, that every pair has one side of each, that no text repeats or is a test or training case in other words (the same normalized-words and bigram filter as `data.load_train`), and that no text carries separator characters, links, mail or host names.

@@ -404,6 +404,25 @@ Every training case is scored by a head that never saw it (out-of-fold, shipped 
 
 The six-intent round routed `polish`, `rewrite`, `translate`, `summarize`, `cancel` and `none` on 300 test cases (100 per language) with 868 training cases. It is not comparable with the numbers above: the test set was easier (a question was `none`, and a reply did not exist), and it is gone from the pipeline. Its result, for the record: the shipped heads scored 94.7%, 94.7% and 97.7% on the 2B, 4B and 9B with 89% to 96% of instructions run directly at 98.2% to 99.0%; the shipped prompt had been chosen on training data among 18 variants. Its data and result files are removed; they stay in the git history of `data/` and `results/intent/`.
 
+## Candidate intent: `draft` (probe only)
+
+Users also ask a dictation tool to write something new: "write an email to Ken saying the demo moved to Thursday", "田中さんに水曜の打ち合わせの件でメール書いて", "帮我写一条Slack消息告诉大家明天的发布推迟到下午五点". None of the eight intents covers it, and the router has no way to say so. Before a ninth intent `draft` is added and the heads refitted, a probe set shows where the shipped router puts these requests today.
+
+`data/intent/draft_probe.json` has 114 cases, 38 per language: 12 clear `draft` requests and 13 contrast pairs that set `draft` against `reply` (3), `ask` (3), `rewrite` (3) and `none` (4). Each case carries `expected_current`, its label under the eight intents (`none` for a draft request, which no tool serves), and `expected_with_draft`, its label with nine. The rules are the candidate section of [data/intent/GUIDE.md](data/intent/GUIDE.md#candidate-intent-draft-probe-only). The set is outside `test.json` and `train/`, so nothing above changes; no case is a test or training case in other words.
+
+`intent draft` decides every case through the app path and prints two tables per model: the `draft` requests by the intent they were read as, with those decided at a confidence of 0.9 or more split into `auto tool` (a tool runs on the wrong request without asking) and `auto none or cancel` (nothing runs), and per boundary how many contrast cases keep their shipped label and how many `draft` cases were read as that neighbour. On a Mac with the Qwen3.5 GGUFs in Dito's model folder:
+
+```bash
+mise run bench intent draft                    # all three models
+mise run bench intent draft -m qwen3.5-4b      # one model
+```
+
+No numbers are recorded yet: the cases were written and checked without running a model. Take them on a Mac with the models before deciding on a refit, and read the output for three things:
+
+- **Where `draft` is absorbed.** If the requests spread over `reply`, `rewrite` and `none` at low confidence, the gate already sends them to candidate buttons and a refit is a product choice. If `auto tool` is high, a tool runs on the wrong text without asking, and the intent needs a head; a confident `none` or `cancel` runs nothing and only drops the request.
+- **Whether the contrast side holds.** The contrast cases are ordinary eight-intent cases written close to a draft; a model that misreads them here misreads them in use.
+- **Separability before refitting.** The probe decides through the shipped heads only. Whether `draft` is separable in the hidden states is a fit question: it needs the cases as a training and test split of their own, and `intent run` and `intent fit` extended to a ninth label.
+
 ## Running
 
 ```bash
@@ -421,6 +440,7 @@ The models are read from Dito's own model folder (`~/Library/Application Support
 | `intent parity [-m <models>]` | Runs the 600 test cases through the app path, compares it with numpy, writes `production.json` | Yes |
 | `intent decide -m <model> "<instruction>" ...` | Decides instructions through the app path | Yes |
 | `intent sweep`, `intent order`, `intent efficiency`, `intent errors` | Prompt variants, option order, reading versus generating, misclassified test cases | No |
+| `intent draft [-m <models>]` | Decides the cases of `data/intent/draft_probe.json` through the app path and prints where the `draft` requests went | Yes |
 | `intent confusion`, `intent oof`, `intent rounds` | Boundary pairs and confusion matrix on the test set; out-of-fold errors on the training set; round 1 against the current round | No |
 | `intent summary`, `intent charts` | The tables and charts quoted here | No |
 | `intent all [-m <models>]` | All of the above in order, writing every file under `results/intent/<chip>/` | Yes |
@@ -438,6 +458,6 @@ What is stored where:
 | `results/intent/<chip>/round1/` | The selected head's test probabilities and out-of-fold predictions of round 1, the baseline of `intent rounds` | Yes |
 | `../crates/dito-core/src/intent/heads/<catalog id>.heads` | The heads the app bundles. Committed build inputs: a build of the app never refits | Yes |
 
-The code is split by role under `src/dito_bench/intent/`: `probe/` (the runner and the run cache), `train/` (heads, fit, export, the `.heads` format, parity: everything that produces the bundled heads), `experiments/` (prompt sweep, option order, efficiency, rounds, learning curve, errors) and `report/` (tables, summary, confusion, out-of-fold errors, charts); `pipeline.py` is `intent all`. The data is `data/intent/`: `test.json`, `train/` and `GUIDE.md`. A probe run is valid while its stored requests equal the current ones, which are built from the case texts and the prompt only, so the cache does not depend on where the data files are.
+The code is split by role under `src/dito_bench/intent/`: `probe/` (the runner and the run cache), `train/` (heads, fit, export, the `.heads` format, parity: everything that produces the bundled heads), `experiments/` (prompt sweep, option order, efficiency, rounds, learning curve, errors, the `draft` probe) and `report/` (tables, summary, confusion, out-of-fold errors, charts); `pipeline.py` is `intent all`. The data is `data/intent/`: `test.json`, `train/`, `draft_probe.json` (the candidate `draft` intent, probe only) and `GUIDE.md`. A probe run is valid while its stored requests equal the current ones, which are built from the case texts and the prompt only, so the cache does not depend on where the data files are.
 
 Two Rust programs do the model work. `crates/dito-runtimes/examples/intent_probe` is the experiment instrument: it records option logits and hidden states for any prompt variant. `crates/dito-runtimes/examples/intent_decide` runs the app's own code (`dito_local::intent::decide`), so `parity` measures what ships.
