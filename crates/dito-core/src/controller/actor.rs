@@ -12,6 +12,7 @@ use super::handle::{DictationHandle, Msg};
 use super::history::History;
 use super::hud::{ErrorAction, HudState, RunKind};
 use super::progress::{Models, ProcessingEstimate, StepTimes, TimingHistory};
+use super::stream::{PreTranscriber, StreamDeps, Streamed};
 use crate::audio::AudioClip;
 use crate::config::{EngineLabels, MusicMuteMode, RecordMode};
 use crate::error::{ErrorKind, ProviderError};
@@ -42,6 +43,15 @@ struct Meta {
     ts: i64,
 }
 
+/// What an ended recording leaves to its run.
+struct Recorded {
+    meta: Meta,
+    clip: Arc<AudioClip>,
+    command: Option<CommandRun>,
+    /// The spans of a dictation recognized while recording.
+    streamed: Option<Streamed>,
+}
+
 enum State {
     Idle,
     Listening {
@@ -56,6 +66,9 @@ enum State {
         held_capsule: Option<RecordMode>,
         /// Dropped with the recording, which stops the engine warm-up.
         _warm_up: DropGuard,
+        /// Recognizes the finished spans of a dictation while the user speaks. Dropped with the recording, or when
+        /// the run becomes a command, which stops it.
+        pre: Option<PreTranscriber>,
     },
     Processing {
         meta: Meta,
@@ -352,6 +365,7 @@ impl Actor {
         }
         self.deps.env.focus_warmer.warm();
         let warm_up = self.warm_up_engines();
+        let pre = matches!(start, Start::Dictation).then(|| self.pre_transcribe()).flatten();
         let mute = (self.deps.config.get().general.music_mute == MusicMuteMode::Auto)
             .then(|| self.deps.env.music_mute.mute_if_active());
         let app = self.deps.env.frontmost.frontmost();
@@ -365,7 +379,7 @@ impl Actor {
         let command = command_selection.map(|selection| CommandRun::new(selection, &meta));
         let started = Instant::now();
         let held_capsule = hold_capsule.then_some(mode);
-        self.state = State::Listening { meta, mute, command, pressed: started, held_capsule, _warm_up: warm_up };
+        self.state = State::Listening { meta, mute, command, pressed: started, held_capsule, _warm_up: warm_up, pre };
         self.recording_started.send_replace(Some(started));
         if hold_capsule {
             // Whatever the HUD showed (an outcome, an error) gives way now, as it would to the capsule.
@@ -388,6 +402,19 @@ impl Actor {
         };
         tokio::spawn(async move { stopped.run_until_cancelled(warm_up).await }.instrument(self.span.clone()));
         stop.drop_guard()
+    }
+
+    /// Starts once a typing chord or a handover to the command shortcut would have ended the recording, like the
+    /// warm-up. Like it, the task sends the actor nothing: the recording collects its result when it ends.
+    fn pre_transcribe(&self) -> Option<PreTranscriber> {
+        let deps = StreamDeps {
+            engines: self.deps.engines.clone(),
+            cfg: self.deps.config.get(),
+            store: self.deps.store.clone(),
+            detectors: self.deps.detectors.clone(),
+            meeting: self.deps.meeting.clone(),
+        };
+        PreTranscriber::start(deps, self.deps.env.recorder.tap(), WARM_UP_DELAY, self.span.clone())
     }
 
     fn schedule_capsule_reveal(&self) {
@@ -426,10 +453,12 @@ impl Actor {
         });
     }
 
-    fn take_listening(&mut self) -> Option<(Meta, Arc<AudioClip>, Option<CommandRun>)> {
-        let State::Listening { meta, mute, command, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+    /// Ends the recording. A dictation's spans recognized so far come with it, without waiting for one in progress.
+    fn take_listening(&mut self) -> Option<Recorded> {
+        let State::Listening { meta, mute, command, pre, .. } = std::mem::replace(&mut self.state, State::Idle) else {
             return None;
         };
+        let streamed = pre.and_then(PreTranscriber::finish);
         self.recording_started.send_replace(None);
         let clip = Arc::new(self.deps.env.recorder.stop());
         drop(mute); // music returns only after the microphone has actually stopped
@@ -440,11 +469,11 @@ impl Actor {
             silent = clip.is_effectively_silent(),
             "recording stopped"
         );
-        Some((meta, clip, command))
+        Some(Recorded { meta, clip, command, streamed })
     }
 
     fn cancel_listening(&mut self) {
-        let Some((meta, clip, command)) = self.take_listening() else { return };
+        let Some(Recorded { meta, clip, command, .. }) = self.take_listening() else { return };
         trace_log!("recording cancelled");
         // A command cancelled while recording leaves nothing behind: nothing was decided yet and its audio is not kept.
         if command.is_none() && !clip.is_effectively_silent() {
@@ -455,10 +484,10 @@ impl Actor {
     }
 
     fn finish_listening(&mut self) {
-        let Some((meta, clip, command)) = self.take_listening() else { return };
+        let Some(Recorded { meta, clip, command, streamed }) = self.take_listening() else { return };
         match command {
             Some(run) => self.transcribe_instruction(clip, run),
-            None => self.process(meta, clip),
+            None => self.process(meta, clip, streamed),
         }
     }
 
@@ -467,21 +496,32 @@ impl Actor {
         match clip {
             Some((clip, meta)) => {
                 trace_log!("retrying the dictation with the same recording");
-                self.process(meta, clip)
+                self.process(meta, clip, None)
             }
             None => self.go_idle(),
         }
     }
 
-    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>) {
+    /// `streamed`: the spans recognized while recording; only the rest of the clip is recognized now. History and a
+    /// retry always get the whole clip.
+    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>, streamed: Option<Streamed>) {
         self.epoch += 1;
         let cancel = CancellationToken::new();
         let epoch = self.epoch;
         let cfg = self.deps.config.get();
         let models = Models::new(&cfg.asr, &cfg.text_model);
         let labels = cfg.engine_labels();
+        let streamed = streamed.filter(|streamed| {
+            let current = streamed.recognized_as(&cfg);
+            if !current {
+                trace_log!("the speech engine changed while recording, the dictation is recognized whole");
+            }
+            current
+        });
+        let pending_samples = clip.samples.len() - streamed.as_ref().map_or(0, |s| s.pre.cut().min(clip.samples.len()));
+        let pending_secs = pending_samples as f32 / crate::audio::SAMPLE_RATE as f32;
         self.processing.send_replace(ProcessingEstimate {
-            transcription_secs: self.timings.transcription(models.asr, clip.duration_ms() as f32 / 1000.),
+            transcription_secs: self.timings.transcription(models.asr, pending_secs),
             polishing: None,
         });
         self.set_hud(HudState::Transcribing);
@@ -498,7 +538,10 @@ impl Actor {
         let span = self.span.clone();
         tokio::spawn(
             async move {
-                let words = load_wordbook(store).await;
+                let (pre, words) = match streamed {
+                    Some(Streamed { pre, wordbook, .. }) => (Some(pre), wordbook),
+                    None => (None, load_wordbook(store).await),
+                };
                 let phase_tx = tx.clone();
                 let on_phase = move |p: PipelinePhase| {
                     if matches!(p, PipelinePhase::Polishing { .. }) {
@@ -508,7 +551,7 @@ impl Actor {
                 let r = pipeline::run(
                     engines.as_ref(),
                     &cfg,
-                    &PipelineJob { clip: &job_clip, target: style, wordbook: &words },
+                    &PipelineJob { clip: &job_clip, target: style, wordbook: &words, pre: pre.as_ref() },
                     &on_phase,
                     &token,
                 )
@@ -536,7 +579,11 @@ impl Actor {
                     text = ?out.text(),
                     "dictation processed"
                 );
-                self.timings.record(models, clip.duration_ms() as f32 / 1000., &out);
+                // Only a recognition of the whole clip teaches the rate: a tail recognized after spans taken while
+                // recording may have been skipped or heard nothing, and would read as a near-instant engine.
+                if out.asr_audio_ms == clip.duration_ms() {
+                    self.timings.record(models, clip.duration_ms() as f32 / 1000., &out);
+                }
                 self.step_times.send_modify(|times| times.record(models, &out));
                 self.deliver(&meta, &clip, &labels, &out);
             }

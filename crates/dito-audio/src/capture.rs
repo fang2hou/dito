@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, Sample, SampleFormat};
 use dito_core::audio::{AudioClip, SAMPLE_RATE};
-use dito_core::controller::{Recorder, RecorderError};
+use dito_core::controller::{Recorder, RecorderError, SampleTap};
 
 use crate::resample::Resampler;
 use crate::transport;
@@ -514,6 +514,12 @@ impl Recorder for Capture {
     fn level(&self) -> f32 {
         f32::from_bits(self.0.level.load(Ordering::Relaxed))
     }
+
+    /// The buffer of the running stream, which a device switch keeps appending to.
+    fn tap(&self) -> Option<SampleTap> {
+        let running = self.0.running.lock().expect("audio state lock");
+        running.as_ref().map(|r| SampleTap::new(r.samples.clone()))
+    }
 }
 
 fn downmix_into<T: Sample>(data: &[T], channels: usize, mono: &mut Vec<f32>)
@@ -658,6 +664,26 @@ mod tests {
         assert!(take_recording(&mut slot(), &first).is_none());
         assert!(slot().is_some(), "the next recording keeps its stream");
         assert!(take_recording(&mut slot(), &second).is_some(), "a probe still switches its own recording");
+    }
+
+    #[test]
+    fn the_tap_reads_the_running_recording_and_nothing_once_it_stops() {
+        let capture = Capture::new("");
+        assert!(capture.tap().is_none(), "nothing is recording");
+        let samples = Arc::new(Mutex::new(vec![0.1; 4]));
+        *capture.0.running.lock().expect("audio state lock") = Some(Running {
+            stop: mpsc::channel().0,
+            thread: std::thread::spawn(|| {}),
+            samples: samples.clone(),
+            recording: Arc::default(),
+        });
+        let tap = capture.tap().expect("a recording is running");
+        samples.lock().expect("audio state lock").push(0.2);
+        assert_eq!(tap.read_from(3), [0.1, 0.2]);
+        assert_eq!(tap.read(1..3), Some(vec![0.1, 0.1]));
+        assert_eq!(capture.stop().samples.len(), 5);
+        assert!(tap.read_from(0).is_empty());
+        assert_eq!(tap.read(0..1), None);
     }
 
     #[test]

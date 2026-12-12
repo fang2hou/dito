@@ -251,8 +251,10 @@ impl Actor {
     /// as a command, and the selection is read now, a moment after the press.
     pub(super) fn convert_to_command(&mut self) {
         let selection = self.deps.env.selection.capture();
-        let State::Listening { meta, command, .. } = &mut self.state else { return };
+        let State::Listening { meta, command, pre, .. } = &mut self.state else { return };
         trace_log!("the dictation became a command");
+        // A command's instruction is recognized whole; a dictation turned back from a command is too.
+        *pre = None;
         trace_selection(selection.as_deref(), None);
         *command = Some(CommandRun::new(selection, meta));
         self.run_kind.send_replace(RunKind::Command);
@@ -290,7 +292,7 @@ impl Actor {
     /// Stops the recording of a command run and drops the audio: unlike a dictation, it is not kept. The selection is
     /// read again, because the run goes on with the buttons' own paths.
     fn abandon_recording(&mut self) -> Option<CommandRun> {
-        let mut run = self.take_listening().and_then(|(_, _, run)| run)?;
+        let mut run = self.take_listening()?.command?;
         self.reread_selection(&mut run);
         Some(run)
     }
