@@ -13,6 +13,8 @@ mod chunking;
 mod llama;
 #[cfg(feature = "nemo")]
 mod nemo;
+#[cfg_attr(not(feature = "llama"), allow(dead_code))]
+mod polish_prefix;
 #[cfg(feature = "prism")]
 mod prism;
 #[cfg(any(feature = "llama", feature = "prism", test))]
