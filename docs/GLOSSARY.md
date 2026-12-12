@@ -15,6 +15,7 @@ The **JA**, **EN**, and **ZH** columns give the canonical UI terms (`—` when a
 | Polish | Cleaning up and formatting a transcript with the text model | 文章整形（整形） | Polish | 文本润色（润色） | `PolishJob`, `pipeline::polish_text`, `polish.enabled` | rewrite, refine, clean up |
 | Text model | The language model that polishes dictation, runs the command tools, chats, and finds words for the wordbook; local or a cloud configuration | テキストモデル（テキスト） | Text model (Text) | 文本模型（文本） | `TextModel`, `TextRequest`, `Config::text_model`, `ModelKind::Text`, `Role::Text` | polish model, polisher, LLM, AI model (Keychain accounts keep their shipped `polish.` prefix) |
 | Pipeline | Transcribe, then polish, for one clip; excludes recording and insertion | — | — | — | `pipeline::run`, `PipelineJob`, `PipelinePhase` | |
+| Voice translation | Transcribe, then translate into a target language in place of polish, for one clip; the transcript is kept when the translation fails. Core only: nothing starts one yet | — | — | — | `voice_translate::run`, `TranslateJob`, `Translated` | interpretation, live translation |
 | Insertion | Putting the final text into the focused app by key input or paste | 入力 | Input | 输入 | `Sink`, `InsertMethod`, `Delivery` | typing-in, output |
 | Delivery | The outcome of an insertion: inserted, copied to the clipboard, or failed | — | — | — | `Delivery` | |
 | Common rules | The base polish instructions shared across every app for one language | 共通ルール | Common rules | 通用规则 | `PromptSet::base` | base prompt, global style |
@@ -55,6 +56,7 @@ How a command is decided is in [INTENT_ROUTING.md](INTENT_ROUTING.md); how it is
 | Surrounding text | The rest of the focused field's text around the selection, trimmed to a budget and passed to tools as reference only | — | — | — | `Surrounding` | selection, context |
 | Instruction | What the user asks for, spoken or typed, about the selection | 指示 | Instruction | 指令 | `intent::request` | query, prompt (the prompt is what the model reads) |
 | Tool | One prompt for one intent, executed on the selection after routing | — | — | — | `command` module | action, skill |
+| Draft | The tool that writes a new text (a message, an email, a note) from the instruction alone, for the cursor; no intent chooses it yet | — | — | — | `Tool::Draft`, `Tool::draft` | compose, generate, help me write (as a code name) |
 | Command window | The small window above the capsule when a command needs a choice, text, confirmation, or shows an answer | — | — | — | `HudState::{Choosing, NeedsText, Confirm, Answer}` | panel, dialog, popup |
 | Intent | What an instruction asks for: polish, rewrite, translate, summarize, reply, ask, cancel, or none | — | — | — | `Intent` | action, tool |
 | Rewrite | Changing length, tone, format, audience, or wording on purpose | 書き換え | Rewrite | 改写 | `Intent::Rewrite`, `RewriteOp` | as a word for the polish stage |

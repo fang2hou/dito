@@ -44,4 +44,4 @@ Storage use becomes a problem for users; a retention setting is designed.
 
 ## Code
 
-`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`), `crates/dito-core/src/store/`.
+`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/voice_translate.rs` (`run`, which returns the transcript when the translation fails), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`), `crates/dito-core/src/store/`.
