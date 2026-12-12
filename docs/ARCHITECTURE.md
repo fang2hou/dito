@@ -40,6 +40,12 @@ While the user speaks, the controller gets the cloud engines of the run ready (`
 
 What the warm-up leaves alone: a local engine, because asking for one loads its model and when a model loads is not for a recording to decide ([ADR 0002](adr/0002-local-first.md)); the connection of a Bedrock engine, which the AWS SDK opens only for a signed call (the engine itself is built); and every path without a recording in front of it, which are a retry, meeting transcription, chat and polishing a history entry again.
 
+### Learning Wordbook Terms From Corrections
+
+A core and a platform piece exist for suggesting wordbook terms from what the user fixes in an inserted dictation; nothing calls them yet. `wordbook_learn::extract_candidates` compares the inserted text with the same span after the user's edit, token by token (Latin words, katakana runs, and Han or hiragana one character at a time), and keeps only small replacements of one to three tokens in at most two places that change no more than 40% of the text (a dictation of one or two words may be fixed whole): `ディト` to `Dito`, `one on one` to `1on1`, `田中` to `田仲`. A replaced phrase that the raw transcript holds becomes the suggestion's spoken form. Punctuation, spacing and sentence case, deletions, grammar fixes in hiragana, numbers, links, addresses, paths and anything shaped like a key are dropped, and a term already in the wordbook comes back only with a spoken form its entry lacks. `CandidateQueue` holds the suggestions in memory, bounded, counted when seen again and forgotten when dismissed or at quit; it is never stored.
+
+`dito-platform` reads the span back through Accessibility alone (`capture_insert_anchor`, `read_edited_span`): the anchor keeps the span's position and a hash of the characters on each side, not the field's text, and reading back returns `None` once the focus, the element or the app changed, secure input is on, or the hashes no longer line up. It never copies or touches the clipboard, and never reads a password field, a terminal app (Herdr and Rex included) or an xterm.js input. Wiring it into the controller, and the screen where the user adds or dismisses a suggestion, wait for the design (ADR-0001, ADR-0008).
+
 ## Command Flow
 
 A second shortcut starts a command instead of a dictation. The same controller actor owns it and the same HUD shows it, in blue.
