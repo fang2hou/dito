@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::{CloudAsrConfigurations, CloudTextConfiguration, CloudTextConfigurations};
+use super::{CloudAsrConfigurations, CloudTextConfiguration, CloudTextConfigurations, PolishEscalation};
 use crate::i18n::Lang;
 
 pub const DEFAULT_ASR_LOCAL: &str = "qwen3-asr-1.7b";
@@ -160,11 +160,13 @@ pub struct EngineLabels {
 #[serde(default)]
 pub struct PolishConfig {
     pub enabled: bool,
+    /// Dictation only: commands, meeting notes, chat and polishing a history entry again use the text model.
+    pub escalation: PolishEscalation,
 }
 
 impl Default for PolishConfig {
     fn default() -> Self {
-        Self { enabled: true }
+        Self { enabled: true, escalation: PolishEscalation::default() }
     }
 }
 

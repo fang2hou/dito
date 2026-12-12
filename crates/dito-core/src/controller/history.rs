@@ -44,14 +44,14 @@ pub async fn transcribe_again(
     let out = pipeline::run(
         engines,
         cfg,
-        &PipelineJob { clip: &clip, target: entry.style, wordbook: &words, pre: None },
+        &PipelineJob { clip: &clip, target: entry.style, wordbook: &words, pre: None, bundle_id: "" },
         &|_| {},
         &CancellationToken::new(),
     )
     .await?;
     let timings = StepMillis { asr: Some(out.asr_ms), polish: out.polished.is_some().then_some(out.polish_ms) };
+    let labels = out.engine_labels(cfg.engine_labels());
     let (id, raw, polished, lang) = (entry.id, out.raw, out.polished, out.lang.code().to_string());
-    let labels = cfg.engine_labels();
     tokio::task::spawn_blocking(move || {
         store.complete_history(id, &raw, polished.as_deref(), &lang, &labels, &timings)
     })

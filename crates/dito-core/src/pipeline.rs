@@ -6,11 +6,12 @@ use std::time::Instant;
 pub use tokio_util::sync::CancellationToken;
 
 use crate::audio::{AudioClip, MIN_CLIP_MS};
-use crate::config::Config;
+use crate::config::{Config, EngineLabels, Source};
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
 use crate::health::EngineStatus;
 use crate::i18n::Lang;
+use crate::polish_tier::{PolishTier, select_tier};
 use crate::prompts::{AppTarget, FENCE, PromptInput, Prompts, SCAFFOLD_MARKERS, build_prompt, detect_lang};
 use crate::provider::{AsrRequest, TextModel, TextRequest, Transcript};
 use crate::spoken_forms;
@@ -34,12 +35,25 @@ pub struct Output {
     /// How much audio the recognition timed by `asr_ms` covered: the whole clip, or only its tail when the rest was
     /// recognized while it was recorded.
     pub asr_audio_ms: u64,
+    /// The time of the model whose result counts: with tiered polish, the target's when it polished, else the text
+    /// model's alone, so a target that failed first adds nothing to the text model's estimates.
     pub polish_ms: u64,
+    /// The engine label of the tiered polish target when it wrote `polished`; `None` when the text model did, or
+    /// nothing was polished.
+    pub secondary_label: Option<String>,
 }
 
 impl Output {
     pub fn text(&self) -> &str {
         self.polished.as_deref().unwrap_or(&self.raw)
+    }
+
+    /// `configured`, the labels of the settings the run used, naming the engine that actually polished.
+    pub fn engine_labels(&self, configured: EngineLabels) -> EngineLabels {
+        match &self.secondary_label {
+            Some(secondary) => EngineLabels { polish: Some(secondary.clone()), ..configured },
+            None => configured,
+        }
     }
 }
 
@@ -60,6 +74,8 @@ pub struct PipelineJob<'a> {
     /// Spans at the start of `clip` already recognized while it was recorded. `None` (a retry, a history entry, a
     /// dictation without them) recognizes the whole clip.
     pub pre: Option<&'a PreTranscript>,
+    /// The bundle id of the app the dictation is for, which tiered polish matches; empty when unknown.
+    pub bundle_id: &'a str,
 }
 
 /// The text of contiguous spans at the start of a clip, recognized while the clip was still being recorded. The
@@ -262,7 +278,16 @@ fn finish_transcript(
     if text.trim().is_empty() {
         return Err(PipelineError::Failed(ProviderError::new(ErrorKind::NoSpeech, "nothing was transcribed")));
     }
-    let out = Output { raw: text, polished: None, polish_error: None, lang, asr_ms, asr_audio_ms, polish_ms: 0 };
+    let out = Output {
+        raw: text,
+        polished: None,
+        polish_error: None,
+        lang,
+        asr_ms,
+        asr_audio_ms,
+        polish_ms: 0,
+        secondary_label: None,
+    };
     Ok((out, spoken_lang))
 }
 
@@ -349,8 +374,8 @@ async fn polish(
     }
 
     let started = Instant::now();
-    on_phase(PipelinePhase::Polishing { input_chars: out.raw.chars().count(), started });
-    let resolved = resolve_polish_model(engines, cfg, cancel).await?;
+    let input_chars = out.raw.chars().count();
+    on_phase(PipelinePhase::Polishing { input_chars, started });
     let prompt = build_prompt(&PromptInput {
         prompts: &cfg.prompts,
         target: job.target.clone(),
@@ -359,14 +384,79 @@ async fn polish(
         lang: out.lang,
     });
     let request = TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user };
+    let tier = select_tier(&cfg.polish.escalation, cfg.primary_text_model().as_ref(), input_chars, job.bundle_id);
+    if let Some((text, label)) = secondary_polish(engines, cfg, tier, cancel, &request).await? {
+        out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish"));
+        out.secondary_label = Some(label);
+        out.polish_ms = started.elapsed().as_millis() as u64;
+        return Ok(());
+    }
+    let primary_started = Instant::now();
+    let resolved = resolve_polish_model(engines, cfg, cancel).await?;
     let result = attempt_polish(engines, cfg, cancel, resolved, &request, "polish").await?;
     match result {
         Ok(Some(text)) => out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish")),
         Ok(None) => {}
         Err(error) => out.polish_error = Some(error),
     }
-    out.polish_ms = started.elapsed().as_millis() as u64;
+    out.polish_ms = primary_started.elapsed().as_millis() as u64;
     Ok(())
+}
+
+/// One attempt with the tiered polish target, returning its text and engine label. `None` hands the run to the text
+/// model: the run stays on the primary tier, the target is gone, a local target is not running (loading a second
+/// model mid-dictation is not for a run to decide, ADR-0002), or the target fails. Only cancellation ends the run
+/// here. The trace names the tier, the reason and the error kind, never the text (ADR-0008).
+async fn secondary_polish(
+    engines: &dyn Engines,
+    cfg: &Config,
+    tier: PolishTier,
+    cancel: &CancellationToken,
+    request: &TextRequest<'_>,
+) -> Result<Option<(String, String)>, PipelineError> {
+    let PolishTier::Secondary { reason } = tier else { return Ok(None) };
+    let Some(engine) = cfg.escalation_engine() else {
+        trace_log!(?reason, "secondary polish skipped, its target no longer exists");
+        return Ok(None);
+    };
+    if engine.source == Source::Local {
+        let status = engines.text_model_status_for(&engine);
+        if status != Some(EngineStatus::Running) {
+            trace_log!(?reason, engine_status = ?status, "secondary polish skipped, its local model is not running");
+            return Ok(None);
+        }
+    }
+    let label = engine.label();
+    trace_log!(?reason, engine = %label, "secondary polish started");
+    let started = Instant::now();
+    let elapsed_ms = || started.elapsed().as_millis() as u64;
+    let model = match or_cancel(cancel, engines.escalation_text_model(&engine)).await? {
+        Ok(model) => model,
+        Err(error) => {
+            trace_log!(
+                ?reason,
+                error = ?error.kind,
+                elapsed_ms = elapsed_ms(),
+                "secondary polish unavailable, the text model polishes"
+            );
+            return Ok(None);
+        }
+    };
+    match checked_attempt(cancel, model.as_ref(), request, "secondary polish").await? {
+        Ok(text) => {
+            trace_log!(?reason, elapsed_ms = elapsed_ms(), "secondary polish finished");
+            Ok(Some((text, label)))
+        }
+        Err(error) => {
+            trace_log!(
+                ?reason,
+                error = ?error.kind,
+                elapsed_ms = elapsed_ms(),
+                "secondary polish failed, the text model polishes"
+            );
+            Ok(None)
+        }
+    }
 }
 
 /// Writes each wordbook term as the term where the text spells it as it sounds or says one of its spoken forms. A
@@ -707,7 +797,7 @@ mod tests {
         run(
             e,
             cfg,
-            &PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: None },
+            &PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
             &|_| {},
             &CancellationToken::new(),
         )
@@ -721,7 +811,7 @@ mod tests {
         let out = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None },
+            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
             &|p| phases.lock().unwrap().push(p),
             &CancellationToken::new(),
         )
@@ -1004,7 +1094,7 @@ mod tests {
         let r = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None },
+            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
             &on_phase,
             &cancel,
         )
@@ -1036,7 +1126,7 @@ mod tests {
         let result = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None },
+            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
             &|_| {},
             &cancel,
         )
@@ -1061,7 +1151,7 @@ mod tests {
             run(
                 e,
                 cfg,
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None },
+                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None, bundle_id: "" },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1103,7 +1193,7 @@ mod tests {
         let out = run(
             &e,
             &cfg,
-            &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None },
+            &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None, bundle_id: "" },
             &|_| {},
             &CancellationToken::new(),
         )
@@ -1139,7 +1229,7 @@ mod tests {
             run(
                 &e,
                 &Config::default(),
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None },
+                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None, bundle_id: "" },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1180,7 +1270,7 @@ mod tests {
             run(
                 &e,
                 &Config::default(),
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None },
+                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None, bundle_id: "" },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1215,7 +1305,7 @@ mod tests {
         let e = FixedEngines::new(Arc::new(MockTranscriber::new("Acme")), spy.clone());
         let dict = [WordbookEntry::plain("Acme")];
         let clip = tone();
-        let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None };
+        let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None, bundle_id: "" };
         let mut cfg = Config::default();
         run(&e, &cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap();
         assert!(!spy.0.lock().unwrap().contains("<reference_vocabulary>"));
@@ -1289,7 +1379,7 @@ mod tests {
         cfg.polish.enabled = false;
         async fn dictate(asr: &Arc<MockTranscriber>, cfg: &Config, clip: &AudioClip, pre: &PreTranscript) -> Output {
             let e = FixedEngines::new(asr.clone(), Arc::new(MockTextModel::default()));
-            let job = PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: Some(pre) };
+            let job = PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: Some(pre), bundle_id: "" };
             run(&e, cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap()
         }
 

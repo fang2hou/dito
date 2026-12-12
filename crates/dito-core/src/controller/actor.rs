@@ -535,6 +535,7 @@ impl Actor {
         );
         let (tx, engines, store) = (self.tx.clone(), self.deps.engines.clone(), self.deps.store.clone());
         let (job_clip, style, token) = (clip.clone(), meta.target.clone(), cancel.clone());
+        let bundle_id = meta.app.bundle_id.clone();
         let span = self.span.clone();
         tokio::spawn(
             async move {
@@ -551,7 +552,13 @@ impl Actor {
                 let r = pipeline::run(
                     engines.as_ref(),
                     &cfg,
-                    &PipelineJob { clip: &job_clip, target: style, wordbook: &words, pre: pre.as_ref() },
+                    &PipelineJob {
+                        clip: &job_clip,
+                        target: style,
+                        wordbook: &words,
+                        pre: pre.as_ref(),
+                        bundle_id: &bundle_id,
+                    },
                     &on_phase,
                     &token,
                 )
@@ -577,14 +584,12 @@ impl Actor {
                     polished = out.polished.is_some(),
                     polish_error = ?out.polish_error.as_ref().map(ToString::to_string),
                     text = ?out.text(),
+                    secondary = ?out.secondary_label,
                     "dictation processed"
                 );
-                // Only a recognition of the whole clip teaches the rate: a tail recognized after spans taken while
-                // recording may have been skipped or heard nothing, and would read as a near-instant engine.
-                if out.asr_audio_ms == clip.duration_ms() {
-                    self.timings.record(models, clip.duration_ms() as f32 / 1000., &out);
-                }
+                self.timings.record(models, clip.duration_ms(), &out);
                 self.step_times.send_modify(|times| times.record(models, &out));
+                let labels = out.engine_labels(labels);
                 self.deliver(&meta, &clip, &labels, &out);
             }
             Err(PipelineError::Cancelled) => {

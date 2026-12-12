@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     ChatLoading, ChatSettings, CloudAsrConfigurations, DEFAULT_TEXT_LOCAL, EngineConfig, General, LocalApiSettings,
-    PolishConfig, ReasoningEffort, SCHEMA_VERSION, Source, TranscriptionSettings,
+    PolishConfig, ReasoningEffort, SCHEMA_VERSION, Source, TextModelRef, TranscriptionSettings,
 };
 use crate::prompts::Prompts;
 
@@ -109,6 +109,38 @@ impl Config {
             .then_some(chat.local_model.as_str())
     }
 
+    /// The text model dictation polishes with, named as an escalation target names one. `None` when the selected
+    /// cloud configuration no longer exists.
+    pub fn primary_text_model(&self) -> Option<TextModelRef> {
+        match self.text_model.source {
+            Source::Local => Some(TextModelRef::Local(self.text_model.local_model.clone())),
+            Source::Provider => self.text_model.active_text().map(|active| TextModelRef::Cloud(active.id.clone())),
+        }
+    }
+
+    /// The engine of the tiered polish target: the text model's settings with the target selected, so a local target
+    /// keeps the parameters saved for it and a cloud one its configuration and Keychain account. `None` when no target
+    /// is set or its cloud configuration no longer exists; unlike the chat, a missing one is never replaced.
+    pub fn escalation_engine(&self) -> Option<EngineConfig> {
+        let target = self.polish.escalation.target.as_ref().filter(|target| target.is_set())?;
+        let mut engine = self.text_model.clone();
+        match target {
+            TextModelRef::Local(id) => {
+                engine.source = Source::Local;
+                engine.local_model.clone_from(id);
+            }
+            TextModelRef::Cloud(id) => {
+                let mut configurations = engine.text_configurations(self.general.lang()).into_owned();
+                if !configurations.select(id) {
+                    return None;
+                }
+                engine.source = Source::Provider;
+                engine.cloud_text = Some(configurations);
+            }
+        }
+        Some(engine)
+    }
+
     pub fn engine_labels(&self) -> super::EngineLabels {
         let polish = self.polish.enabled.then(|| self.text_model.label());
         super::EngineLabels { asr: Some(self.asr.label()), polish }
@@ -161,5 +193,32 @@ mod tests {
 
         c.chat.cloud_text = "gone".into();
         assert_eq!(c.chat_engine().active_text().unwrap().id, "azure");
+    }
+
+    #[test]
+    fn the_escalation_engine_selects_its_target_and_never_stands_in_for_a_missing_one() {
+        let mut c = Config::default();
+        assert_eq!(c.primary_text_model(), Some(TextModelRef::Local(DEFAULT_TEXT_LOCAL.into())));
+        assert_eq!(c.escalation_engine(), None, "nothing is set by default");
+
+        c.polish.escalation.target = Some(TextModelRef::Cloud("compat".into()));
+        let cloud = c.escalation_engine().unwrap();
+        assert_eq!((cloud.source, cloud.active_text().unwrap().id.as_str()), (Source::Provider, "compat"));
+        assert_eq!(c.text_model.source, Source::Local, "the text model itself is untouched");
+
+        c.polish.escalation.target = Some(TextModelRef::Cloud("gone".into()));
+        assert_eq!(c.escalation_engine(), None);
+
+        let params = crate::config::LocalTextParams { top_k: Some(20), ..Default::default() };
+        c.text_model.set_local_params("qwen3.5-27b", params);
+        c.text_model.source = Source::Provider;
+        c.polish.escalation.target = Some(TextModelRef::Local("qwen3.5-27b".into()));
+        let local = c.escalation_engine().unwrap();
+        assert_eq!((local.source, local.local_model.as_str()), (Source::Local, "qwen3.5-27b"));
+        assert_eq!(local.local_params_for("qwen3.5-27b"), params);
+        assert_eq!(c.primary_text_model(), Some(TextModelRef::Cloud("azure".into())), "the stand-in selection");
+
+        c.polish.escalation.target = Some(TextModelRef::Local(String::new()));
+        assert_eq!(c.escalation_engine(), None);
     }
 }

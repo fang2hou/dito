@@ -46,13 +46,24 @@ pub trait Engines: Send + Sync {
     /// Command mode routes with a local chat model whatever the polish source is: the instruction never leaves the Mac.
     async fn router(&self, cfg: &Config) -> ProviderResult<Arc<dyn Router>>;
     /// The configured text model's local status. `None` means the implementation has no local status to inspect.
-    fn text_model_status(&self, _cfg: &Config) -> Option<EngineStatus> {
+    fn text_model_status(&self, cfg: &Config) -> Option<EngineStatus> {
+        self.text_model_status_for(&cfg.text_model)
+    }
+    /// The local status of the text model `engine` selects. `None` means the implementation has no local status to
+    /// inspect.
+    fn text_model_status_for(&self, _engine: &EngineConfig) -> Option<EngineStatus> {
         None
     }
     /// The configured speech engine's local status, read without loading anything. `None` means the implementation
     /// has no local status to inspect.
     fn transcriber_status(&self, _cfg: &Config) -> Option<EngineStatus> {
         None
+    }
+    /// The secondary text model of tiered polish, which `engine` selects ([`Config::escalation_engine`]). For a local
+    /// target the pipeline calls this only after `text_model_status_for` reported it `Running`; the check and the call
+    /// are not atomic, so a model unloaded in between is loaded again by the backend as for any request.
+    async fn escalation_text_model(&self, _engine: &EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
+        Err(ProviderError::new(ErrorKind::Unavailable, "no secondary text model is available"))
     }
     /// Gets the cloud engines `cfg` selects ready for a run that will ask for them shortly: each one is built and its
     /// connection opened. Local engines are left alone, because asking for one loads its model. Nothing is reported:
@@ -349,9 +360,9 @@ impl Engines for EngineFactory {
         self.require_local()?.router(&cfg.text_model.local_model).await
     }
 
-    fn text_model_status(&self, cfg: &Config) -> Option<EngineStatus> {
-        match cfg.text_model.source {
-            Source::Local => self.local.as_deref().map(|local| local.status(&cfg.text_model.local_model)),
+    fn text_model_status_for(&self, engine: &EngineConfig) -> Option<EngineStatus> {
+        match engine.source {
+            Source::Local => self.local.as_deref().map(|local| local.status(&engine.local_model)),
             Source::Provider => Some(EngineStatus::Remote),
         }
     }
@@ -361,6 +372,10 @@ impl Engines for EngineFactory {
             Source::Local => self.local.as_deref().map(|local| local.status(&cfg.asr.local_model)),
             Source::Provider => Some(EngineStatus::Remote),
         }
+    }
+
+    async fn escalation_text_model(&self, engine: &EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
+        self.text_model_for(engine).await
     }
 
     async fn warm_up(&self, cfg: &Config) {
