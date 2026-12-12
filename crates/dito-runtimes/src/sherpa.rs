@@ -3,13 +3,14 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use dito_core::transcript::join_chunks;
 use dito_local::{AsrOutput, AsrRuntime, RuntimeError};
 use std::ffi::{CStr, CString};
 use std::ptr::NonNull;
 
 use sherpa_onnx_sys::offline_asr as ffi;
 
-use crate::chunking::{join_chunks, split_at_pauses};
+use crate::chunking::split_at_pauses;
 
 /// SenseVoice also knows ko, but on noise it tends to invent a short Korean word; text in an unexpected language is
 /// dropped.
