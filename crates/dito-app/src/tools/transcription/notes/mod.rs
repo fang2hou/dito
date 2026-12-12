@@ -42,7 +42,8 @@ pub(super) struct NotesPane {
     pub view: NotesView,
     #[cfg(feature = "screenshots")]
     shot_view: Option<NotesView>,
-    /// The last notes of a meeting, so a panel opened again does not write the memo again and keeps its language.
+    /// The last notes of a meeting, topic hints included, so a panel opened again shows them as they were. Without
+    /// them the runner reads the memo saved with the meeting.
     seed: Option<(i64, Notes)>,
     watching: Option<Task<()>>,
     pub scroll: ScrollHandle,

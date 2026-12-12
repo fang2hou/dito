@@ -9,6 +9,7 @@ use rusqlite::Connection;
 mod activity;
 mod chats;
 mod history;
+mod meeting_notes;
 mod model;
 mod rows;
 mod schema;
@@ -19,6 +20,7 @@ mod wordbook;
 
 pub use activity::{Period, civil, heat_quartiles, heat_step, local_day, month_span, shown_days, week_start};
 pub use chats::{Attachment, Author, Chat, ChatMessageRow, ChatSummary, MessageState, NewChatMessage};
+pub use meeting_notes::{PersistedMeetingNotes, PersistedMemo, PersistedMemoLine};
 pub use model::*;
 use schema::{SCHEMA_VERSION, migrate, user_version};
 pub use transcripts::{
@@ -51,7 +53,9 @@ impl Store {
             // Checked before anything is written, the journal mode included, so a refused database stays as it was.
             return Err(StoreError::SchemaTooNew { found: applied, supported: SCHEMA_VERSION });
         }
-        conn.execute_batch("PRAGMA journal_mode = WAL;")?;
+        // Foreign keys are off unless each connection turns them on; the meeting notes rely on them to go with their
+        // transcript.
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
         migrate(&mut conn, applied)?;
         let store = Self { conn: Mutex::new(conn), tz_offset_secs, wordbook_revision: AtomicU64::new(0) };
         store.recover_chats()?;

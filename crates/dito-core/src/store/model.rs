@@ -14,6 +14,12 @@ pub enum StoreError {
     /// The database was written by a newer build. It is refused untouched: this build cannot know what changed.
     #[error("the database has schema version {found}, but this build supports up to version {supported}")]
     SchemaTooNew { found: u32, supported: u32 },
+    /// The saved memo of a meeting's notes is not in a shape this build reads. Only where it broke is kept: the JSON
+    /// error's message can quote the memo's text, which never goes to the log (ADR-0008).
+    #[error(
+        "the saved meeting notes of transcript {transcript_id} cannot be read: {category:?} error at line {line}, column {column}"
+    )]
+    MalformedMeetingNotes { transcript_id: i64, category: serde_json::error::Category, line: usize, column: usize },
 }
 
 pub(super) type Result<T> = std::result::Result<T, StoreError>;

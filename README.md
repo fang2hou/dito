@@ -66,7 +66,7 @@ When you prefer not to speak, hover over the HUD to type the instruction instead
 
 From the Tools window, record system audio, your microphone, or both and get a live transcript. When recording stops, Dito polishes each paragraph in context and generates a title. Paragraphs can be edited in place or copied as text.
 
-While a meeting records, the notes button opens live meeting notes beside the transcript: a pinned current topic refreshed about every 30 seconds, and a memo of the whole meeting (decisions, action items, open questions, and the flow of the discussion) rewritten about every five minutes. You can ask a question about the meeting in the notes panel and continue the conversation in Chat with the meeting attached. The notes use your chat model and stay in memory.
+While a meeting records, the notes button opens live meeting notes beside the transcript: a pinned current topic refreshed about every 30 seconds, and a memo of the whole meeting (decisions, action items, open questions, and the flow of the discussion) rewritten about every five minutes. You can ask a question about the meeting in the notes panel and continue the conversation in Chat with the meeting attached. The notes use your chat model. The memo is saved on this Mac with the meeting's transcript and deleted with it, so reopening the meeting shows it again; the current topic stays in memory.
 
 <p align="center"><img src="assets/readme/meeting-en.webp" alt="A meeting is transcribed live in the Tools window and polished after it stops" width="720"></p>
 
