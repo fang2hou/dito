@@ -24,6 +24,7 @@ pub mod store;
 pub mod surrounding;
 pub mod time;
 pub mod trace;
+pub mod transcript;
 pub mod transcription;
 
 pub use time::unix_seconds;
