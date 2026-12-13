@@ -12,6 +12,7 @@ mod history;
 mod model;
 mod rows;
 mod schema;
+mod search;
 mod stats;
 mod transcripts;
 mod wordbook;

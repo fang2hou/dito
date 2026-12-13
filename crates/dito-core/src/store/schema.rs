@@ -99,6 +99,26 @@ pub(super) const MIGRATIONS: &[&str] = &[
        PRIMARY KEY (term, spoken)
      );
      CREATE INDEX IF NOT EXISTS wordbook_spoken_term ON wordbook_spoken(term);",
+    // 9: a trigram index over the history columns the search reads, so a search of three characters or more stops
+    // scanning every row. External content: the words stay in `history` only, and the triggers keep the index in step
+    // with every insert, edit of those columns and delete. `rebuild` indexes the rows already there.
+    "CREATE VIRTUAL TABLE history_fts USING fts5(
+       raw, polished, source,
+       content = 'history', content_rowid = 'id', tokenize = 'trigram'
+     );
+     CREATE TRIGGER history_fts_insert AFTER INSERT ON history BEGIN
+       INSERT INTO history_fts (rowid, raw, polished, source) VALUES (new.id, new.raw, new.polished, new.source);
+     END;
+     CREATE TRIGGER history_fts_delete AFTER DELETE ON history BEGIN
+       INSERT INTO history_fts (history_fts, rowid, raw, polished, source)
+       VALUES ('delete', old.id, old.raw, old.polished, old.source);
+     END;
+     CREATE TRIGGER history_fts_update AFTER UPDATE OF id, raw, polished, source ON history BEGIN
+       INSERT INTO history_fts (history_fts, rowid, raw, polished, source)
+       VALUES ('delete', old.id, old.raw, old.polished, old.source);
+       INSERT INTO history_fts (rowid, raw, polished, source) VALUES (new.id, new.raw, new.polished, new.source);
+     END;
+     INSERT INTO history_fts (history_fts) VALUES ('rebuild');",
 ];
 
 pub(super) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -275,6 +295,45 @@ mod tests {
         let reopened = Store::open(&path, 0).unwrap();
         assert_eq!(reopened.wordbook_entries(None).unwrap(), added);
         assert_eq!(reopened.words(None).unwrap(), ["MTG", "1on1", "Acme"]);
+    }
+
+    #[test]
+    fn a_version_eight_database_indexes_its_history_for_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("h.db");
+        {
+            let old = Connection::open(&path).unwrap();
+            for migration in &MIGRATIONS[..8] {
+                old.execute_batch(migration).unwrap();
+            }
+            old.execute_batch(
+                "INSERT INTO history (ts, day, kind, style, app, lang, duration_ms, raw, polished, source)
+                 VALUES (10, '1970-01-01', 'dictation', 'general', 'Notes', 'ja', 6000, 'えーと 会議メモです', '会議メモです。', NULL),
+                        (20, '1970-01-01', 'dictation', 'general', 'Notes', 'zh', 6000, '项目进度 正常', NULL, NULL),
+                        (30, '1970-01-01', 'dictation', 'general', 'Notes', 'en', 6000, 'ask bedrock', 'Ask Bedrock.', NULL),
+                        (40, '1970-01-01', 'command', 'general', 'Mail', 'ja', 2000, 'もっと短く', '短い。', '長い会議メモの本文');
+                 INSERT INTO transcripts (started_ts, ended_ts, title, with_mic) VALUES (7, 9, '週次の会議', 0);",
+            )
+            .unwrap();
+            old.pragma_update(None, "user_version", 8).unwrap();
+        }
+
+        let s = Store::open(&path, 0).unwrap();
+        assert_eq!(user_version(&s.conn()).unwrap(), SCHEMA_VERSION);
+        let find = |q: &str| {
+            let rows = s.list_history(&HistoryFilter { query: Some(q.into()), ..Default::default() }).unwrap();
+            rows.into_iter().map(|e| e.ts).collect::<Vec<_>>()
+        };
+        assert_eq!(find("会議メモ"), [40, 10], "the backfill indexes raw, polished and a command's source");
+        assert_eq!(find("项目进度"), [20]);
+        assert_eq!(find("BEDROCK"), [30]);
+        assert_eq!(find("会議"), [40, 10], "a short query still scans");
+        assert_eq!(s.list_transcripts().unwrap()[0].title, "週次の会議");
+        s.conn().execute("INSERT INTO history_fts (history_fts, rank) VALUES ('integrity-check', 1)", ()).unwrap();
+
+        let added = s.add_history(&history::tests::entry(50, "Notes", "ja", "新しい会議メモ", None)).unwrap();
+        s.delete_history(added - 1).unwrap();
+        assert_eq!(find("会議メモ"), [50, 10]);
     }
 
     #[test]
