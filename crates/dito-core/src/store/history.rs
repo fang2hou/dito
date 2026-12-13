@@ -7,6 +7,7 @@ use crate::prompts::AppTarget;
 
 use super::rows::{SELECT_HISTORY, row_to_entry};
 use super::schema::encode;
+use super::search::fts5_trigram_query;
 use super::*;
 
 impl Store {
@@ -98,7 +99,7 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    fn list_query(f: &HistoryFilter) -> (String, Vec<rusqlite::types::Value>) {
+    pub(super) fn list_query(f: &HistoryFilter) -> (String, Vec<rusqlite::types::Value>) {
         let mut sql = format!("{SELECT_HISTORY} WHERE 1=1");
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(q) = f.query.as_deref().filter(|q| !q.trim().is_empty()) {
@@ -108,6 +109,12 @@ impl Store {
             );
             let esc = q.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             args.push(format!("%{esc}%").into());
+            // The index narrows the rows; the `LIKE` above still decides the match, so the result is what it was
+            // without the index.
+            if let Some(phrase) = fts5_trigram_query(q) {
+                sql.push_str(" AND id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?2)");
+                args.push(phrase.into());
+            }
         }
         if let Some(since) = f.since_ts {
             sql.push_str(&format!(" AND ts >= ?{}", args.len() + 1));
