@@ -6,10 +6,11 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import env, table
+from . import env, gate, table
 from .asr import benchmark as asr_benchmark
 from .asr.registry import ASR_MODELS, default_asr_keys
 from .clips import ensure_clips
+from .paths import RESULTS_DIR
 from .polish import benchmark as polish_benchmark
 from .polish.registry import POLISH_MODELS, default_polish_keys
 from .store import ResultStore
@@ -115,6 +116,18 @@ def _build_parser() -> argparse.ArgumentParser:
             compare.add_argument("audio", type=Path)
             compare.add_argument("-m", "--models", nargs="+", metavar="KEY")
             compare.add_argument("--hotwords", nargs="+", default=[])
+
+    quality = commands.add_parser(
+        "gate", help="release quality gate for the onboarding model pairs, from stored results"
+    )
+    quality.add_argument(
+        "--pair", default=gate.ALL_PAIRS, choices=[*gate.PAIRS, gate.ALL_PAIRS], help="default: all"
+    )
+    quality.add_argument("--json", action="store_true")
+    quality.add_argument(
+        "--store", type=Path, default=RESULTS_DIR, help="results folder (default: results/)"
+    )
+    quality.add_argument("--chip", help="chip name to use instead of this machine")
 
     _add_intent_commands(commands)
     return parser
@@ -352,6 +365,18 @@ def _parity_display(row: Mapping[str, Any]) -> dict[str, Any]:
     return shown
 
 
+def _gate(args: argparse.Namespace) -> int:
+    try:
+        report = gate.evaluate_gate(args.pair, chip_slug=env.chip_slug(args.chip), root=args.store)
+    except ValueError as error:
+        raise SystemExit(str(error)) from error
+    if args.json:
+        print(json.dumps(report.as_json(), ensure_ascii=False, indent=2))
+    else:
+        print(gate.render(report))
+    return report.exit_code
+
+
 def _record(args: argparse.Namespace) -> int:
     from . import recorder
 
@@ -368,6 +393,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "asr": _asr,
         "polish": _polish,
         "intent": _intent,
+        "gate": _gate,
         "record": _record,
     }
     if args.command == "clips":

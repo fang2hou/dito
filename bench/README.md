@@ -49,6 +49,64 @@ mise run bench record --seconds 5 --note "test"     # record into recordings/
 mise run bench:notebook                             # JupyterLab on notebooks/
 ```
 
+## Release quality gate
+
+`dito-bench gate` checks the three local model pairs that onboarding offers against release thresholds, using only stored results. It runs no model; run `asr run` and `polish run` for the pair's models first.
+
+```bash
+mise run bench gate                          # every pair, this machine's chip
+mise run bench gate --pair balanced          # one pair: ultra-fast, balanced, high-quality or all
+mise run bench gate --chip "Apple M5 Pro"    # another machine's committed results
+mise run bench gate --json                   # structured report for scripts
+mise run bench gate --store /path/to/results # another results folder
+```
+
+Each metric is PASS, FAIL or MISSING. A pair passes only when every metric passes, and the command exits with 0 only when every selected pair passes. Any FAIL or MISSING exits with 1; an unknown pair exits with 2. MISSING means the gate cannot judge: the model has no results for this chip, a case has no record, or its record is stale (the prompt or clip changed since it was measured). ASR records count as fresh when the synthesized clip audio is absent, as in `asr report`, and the coverage detail says how many were not checked. An unmeasured pair never passes.
+
+The pairs follow `crates/dito-app/src/onboarding/steps/tier.rs` and `crates/dito-local/src/catalog.rs`; a test fails when they drift apart.
+
+| Pair | Bench ASR key | Bench polish key | App catalog IDs |
+| --- | --- | --- | --- |
+| `ultra-fast` | `sensevoice` | `qwen3.5-2b` | `sensevoice-small`, `qwen3.5-2b-instruct` |
+| `balanced` (default) | `qwen3-asr-1.7b` | `qwen3.5-9b` | `qwen3-asr-1.7b`, `qwen3.5-9b-instruct` |
+| `high-quality` | `qwen3-asr-1.7b` | `qwen3.8-27b-mlx` | `qwen3-asr-1.7b`, `qwen3.8-27b-instruct` |
+
+The bench runs Qwen3-ASR through MLX while the app runs the Q8_0 GGUF through llama.cpp, and it has only the MLX 4-bit conversion of Qwen3.8 27B while the app runs the UD-Q4_K_M GGUF. Results for those keys estimate the app; they do not measure the shipped files.
+
+ASR metrics, over the clips in `data/clips.json`:
+
+| Metric | Ultra fast | Balanced | High quality |
+| --- | --- | --- | --- |
+| `asr.coverage`: every clip (and its hotword case, where hotwords are required) has a fresh record | all | all | all |
+| `asr.empty_outputs` | 0 | 0 | 0 |
+| `asr.wer.en`, `asr.cer.ja`, `asr.cer.zh`: mean error | at most 0.10 | at most 0.10 | at most 0.10 |
+| `asr.cer.mixed`: mean error | at most 0.30 | at most 0.10 | at most 0.10 |
+| `asr.hotwords.cer`: hotword clips with hotwords | not gated | at most 0.05 | at most 0.05 |
+| `asr.latency_max_s`: slowest clip | 0.5 s | 1.5 s | 1.5 s |
+
+Clips with hotwords are left out of the per-language error: they are built to trigger homophone mistakes, which every model makes without hotwords (see [FINDINGS.md](FINDINGS.md)). They count toward coverage, empty outputs and latency.
+
+Polish metrics, over the cases in `data/polish_cases.json` that use the app's sampling profile (`app`); `legacy` cases are kept for comparison and not gated. Checks are scored again at gate time, as `polish run` does for stored records.
+
+| Metric | Ultra fast | Balanced | High quality |
+| --- | --- | --- | --- |
+| `polish.coverage`: every gated case has a fresh record | all | all | all |
+| `polish.empty_outputs` | 0 | 0 | 0 |
+| `polish.scaffold_leaks`: prompt sections, `===` fences, vocabulary or style tags, think or chat-template tokens | 0 | 0 | 0 |
+| `polish.truncated`: output reached its token limit | 0 | 0 | 0 |
+| `polish.check_pass_rate`: required facts kept, forbidden words removed, clean controls unchanged | at least 0.90 | at least 0.93 | at least 0.95 |
+| `polish.latency_short_p95_s`: inputs up to 120 characters | 1.0 s | 2.5 s | 6.0 s |
+| `polish.latency_long_p95_s`: longer inputs | 6.0 s | 12.0 s | 30.0 s |
+
+Percentiles use the nearest rank, so each one is a measured value. Latency ceilings apply to the chip being gated; they are sized for the Apple M5 Pro, the chip with committed results.
+
+How the thresholds were chosen, from the results committed for `apple-m5-pro`:
+
+- SenseVoice measures WER 0.067 (en), CER 0.074 (ja), 0.027 (zh) and a mixed mean of 0.27, with a slowest clip of 0.073 s. The 0.10 ceiling allows about one word or two to three characters of error per clip. The mixed ceiling of 0.30 is looser for the fast pair only: SenseVoice writes English words inside Japanese as katakana (`ja_en_mix_01` CER 0.54), a known limit of that pair.
+- Qwen3-ASR 1.7B has no stored results yet. FINDINGS.md reports it correct on 5 of 5 clips and on every hotword term, at 0.32 to 0.49 s per clip in the app on an M4 Pro, so the stricter mixed and hotword ceilings and a 1.5 s latency ceiling hold it to that.
+- Qwen3.5 9B passes 80 of 84 fresh checked cases (0.952), with a short-input p95 of 1.71 s and a long-input p95 of 8.87 s, no empty output, no leak and no truncation. 48 of its 132 gated records are stale (the Slack and agent presets changed after it was measured), so `balanced` is MISSING until it is rerun.
+- [POLISH_PROMPT.md](POLISH_PROMPT.md) reports the escape cases passing 51 of 54 runs on 2B and 52 of 54 on 9B. The pass-rate floors leave a few points of headroom for sampling noise and rise with model size. The 2B and 27B latency ceilings scale the 9B measurements by model size; neither model has stored results yet.
+
 ## Adding a model
 
 1. ASR: write an adapter in `src/dito_bench/asr/` that implements `AsrModel` (see `asr/base.py`), or reuse one. Add an `AsrSpec` to `ASR_MODELS` in `asr/registry.py` with the weights source and the runtime packages.
@@ -80,12 +138,12 @@ mise run bench:format    # ruff autofix and format
 Layout:
 
 ```
-src/dito_bench/   package: cli, store, sync, clips, metrics, asr/, polish/, intent/
+src/dito_bench/   package: cli, store, sync, clips, metrics, gate, asr/, polish/, intent/
 data/             clip definitions, polish cases (committed)
 data/intent/      intent test.json, train/ and GUIDE.md (committed)
 results/          stored benchmark results, intent fit reports and charts included (committed)
 notebooks/        interactive playgrounds
-tests/            unit tests for the store, metrics, prompts, weights identity and the intent package
+tests/            unit tests for the store, metrics, prompts, weights identity, the quality gate and the intent package
 audio/            synthesized clips (git-ignored)
 models/           downloaded weights (git-ignored)
 recordings/       microphone recordings (git-ignored)
