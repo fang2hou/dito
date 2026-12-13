@@ -51,7 +51,7 @@ Checks run on your machine at commit time through [prek](https://prek.j178.dev) 
 | Workflow lint | `.github/workflows/` changes | `mise run lint:actions` |
 | Commit message is a Conventional Commit | every commit | `mise run hooks:commit-msg` |
 
-`mise run lint:rust` is the complete local clippy command: it lints the workspace, then again with the `mock` and `screenshots` features so the code behind them is covered. `mise run lint:rust:ci` uses the same mock and screenshot coverage over the crate set that does not require local runtimes. `mise run hooks` runs every hook against all files. Hooks only see what is staged, and `git commit --no-verify` skips them, so do not skip them even though GitHub Actions provides a server-side check.
+`mise run lint:rust` is the complete local clippy command: it lints the workspace, then again with the `mock` and `screenshots` features so the code behind them is covered. `mise run lint:rust:ci` uses the same mock and screenshot coverage over the crate set that does not require local runtimes, then lints `dito-runtimes` with no features and with only the pure-Rust `nemo` and `prism` features, so the managed workers and shared text code are covered without building llama.cpp, sherpa-onnx or transcribe.cpp. `mise run hooks` runs every hook against all files. Hooks only see what is staged, and `git commit --no-verify` skips them, so do not skip them even though GitHub Actions provides a server-side check.
 
 Workflows live in `.github/workflows` and call `mise run` tasks.
 

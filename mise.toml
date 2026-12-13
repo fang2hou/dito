@@ -74,8 +74,12 @@ run = [
 ]
 
 [tasks."lint:rust:ci"]
-description = "Clippy for the CI crate set with mock and screenshots, without local runtimes"
-run = "cargo clippy --locked -p dito-core -p dito-audio -p dito-platform -p dito-local -p dito-testkit -p dito-ui -p dito-app --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots --all-targets -- -D warnings"
+description = "Clippy for the CI crate set with mock and screenshots, then dito-runtimes with only its pure-Rust features"
+run = [
+  "cargo clippy --locked -p dito-core -p dito-audio -p dito-platform -p dito-local -p dito-testkit -p dito-ui -p dito-app --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots --all-targets -- -D warnings",
+  "cargo clippy --locked -p dito-runtimes --no-default-features --all-targets -- -D warnings",
+  "cargo clippy --locked -p dito-runtimes --no-default-features --features nemo,prism --all-targets -- -D warnings",
+]
 
 [tasks."lint:actions"]
 description = "Lint the GitHub Actions workflows"

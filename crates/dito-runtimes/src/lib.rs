@@ -95,7 +95,6 @@ impl RuntimeLoader for Runtimes {
         self.load_asr(spec, dir)
     }
 
-    #[cfg_attr(not(any(feature = "llama", feature = "prism")), allow(unused_variables))]
     fn load_llm(&self, spec: &ModelSpec, dir: &Path) -> Result<Arc<dyn LlmRuntime>, RuntimeError> {
         self.load_llm_cancellable(spec, dir, &std::sync::atomic::AtomicBool::new(false))
     }
@@ -105,7 +104,7 @@ impl RuntimeLoader for Runtimes {
         &self,
         spec: &ModelSpec,
         dir: &Path,
-        stop: &std::sync::atomic::AtomicBool,
+        #[cfg_attr(not(feature = "prism"), allow(unused_variables))] stop: &std::sync::atomic::AtomicBool,
     ) -> Result<Arc<dyn LlmRuntime>, RuntimeError> {
         match spec.format {
             #[cfg(feature = "llama")]
@@ -130,7 +129,7 @@ fn unavailable(runtime: Runtime, name: &str) -> RuntimeError {
 }
 
 /// Never an arbitrary matching file in the directory: the catalog names the exact file.
-#[cfg(any(feature = "llama", feature = "sherpa", feature = "nemo", feature = "prism", feature = "transcribe", test))]
+#[cfg(any(feature = "llama", feature = "sherpa", feature = "nemo", feature = "prism", feature = "transcribe"))]
 fn model_file(dir: &Path, name: &str) -> Result<std::path::PathBuf, RuntimeError> {
     let path = dir.join(name);
     if path.is_file() { Ok(path) } else { Err(RuntimeError::MissingFile(path)) }
