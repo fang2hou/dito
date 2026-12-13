@@ -17,10 +17,25 @@
 #   (plus delete the private key in Keychain Access)
 set -euo pipefail
 
+# shellcheck source=scripts/signing-identity.sh
+source "$(dirname "$0")/signing-identity.sh"
+
 identity="${DITO_CODESIGN_IDENTITY:-dito-dev}"
 keychain="${HOME}/Library/Keychains/login.keychain-db"
 
-has_valid() { security find-identity -v -p codesigning "$keychain" | grep "\"$identity\"" >/dev/null; }
+# 0: exactly one valid identity, 1: none by that name. Exits on a duplicate name or an unknown SHA-1, which no new
+# certificate could fix: a certificate is created by name, and one must never be named after a fingerprint.
+has_valid() {
+  local lookup=0
+  signing_resolve "$identity" "$keychain" >/dev/null || lookup=$?
+  if ((lookup == 2)); then
+    if signing_is_sha1 "$identity"; then
+      echo "scripts/certs.sh creates an identity by name only; it never makes one named after a SHA-1" >&2
+    fi
+    exit 1
+  fi
+  return "$lookup"
+}
 has_pair() { security find-identity "$keychain" | grep "\"$identity\"" >/dev/null; }
 
 if has_valid; then

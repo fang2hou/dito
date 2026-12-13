@@ -1,8 +1,35 @@
 #!/usr/bin/env bash
 # Build target/bundle/Dito.app and its application resources.
-# Ad-hoc signed unless CODESIGN_IDENTITY is set.
+# Signed with CODESIGN_IDENTITY when set (passed to codesign as is, "-" for ad-hoc), otherwise with the
+# local identity DITO_CODESIGN_IDENTITY names or pins by SHA-1 (default dito-dev), otherwise ad-hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Stable local signing identity keeps TCC permissions (mic / accessibility / input
+# monitoring) across rebuilds; set up once via scripts/certs.sh. Resolved before the build,
+# so a duplicate name or an unknown SHA-1 fails at once.
+if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
+  # shellcheck source=scripts/signing-identity.sh
+  source scripts/signing-identity.sh
+  local_identity="${DITO_CODESIGN_IDENTITY:-dito-dev}"
+  lookup=0
+  resolved=$(signing_resolve "$local_identity") || lookup=$?
+  case $lookup in
+    0) CODESIGN_IDENTITY=${resolved%% *} ;;
+    1)
+      # Only the default may fall back: a name someone set and mistyped must not ship an ad-hoc build unnoticed.
+      if [[ -n "${DITO_CODESIGN_IDENTITY:-}" ]]; then
+        echo "error: no valid code-signing identity \"$local_identity\" (DITO_CODESIGN_IDENTITY);" \
+          "list them with: security find-identity -v -p codesigning" >&2
+        exit 1
+      fi
+      echo "bundle: no valid code-signing identity \"$local_identity\"; signing ad-hoc (see scripts/certs.sh)" >&2
+      CODESIGN_IDENTITY=-
+      ;;
+    *) exit 1 ;;
+  esac
+fi
+
 profile="${DITO_BUILD_PROFILE:-release}"
 cargo build --locked --profile "$profile" --target-dir target -p dito-app
 app=target/bundle/Dito.app
@@ -52,11 +79,5 @@ if [[ ! -s "$app/Contents/Resources/Assets.car" ]]; then
   /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist"
 fi
 
-# Stable local signing identity keeps TCC permissions (mic / accessibility / input
-# monitoring) across rebuilds; set up once via scripts/certs.sh. CODESIGN_IDENTITY
-# (e.g. a real Apple Developer ID) still takes precedence.
-if [ -z "${CODESIGN_IDENTITY:-}" ] && security find-identity -v -p codesigning | grep '"dito-dev"' >/dev/null; then
-  CODESIGN_IDENTITY=dito-dev
-fi
-codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$app"
+codesign --force --deep --sign "$CODESIGN_IDENTITY" "$app"
 echo "$app"

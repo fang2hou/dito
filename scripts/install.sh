@@ -7,17 +7,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# shellcheck source=scripts/signing-identity.sh
+source scripts/signing-identity.sh
+
 identity="${DITO_CODESIGN_IDENTITY:-dito-dev}"
 dest="$HOME/Applications/Dito.app"
 language="${DITO_INSTALL_LANGUAGE:-en}"
 
 scripts/certs.sh
-if ! security find-identity -v -p codesigning | grep "\"$identity\"" >/dev/null; then
+lookup=0
+resolved=$(signing_resolve "$identity") || lookup=$?
+if ((lookup == 1)); then
   echo "error: signing identity \"$identity\" is still unavailable; approve the macOS prompt or see scripts/certs.sh" >&2
-  exit 1
 fi
+((lookup == 0)) || exit 1
 
-CODESIGN_IDENTITY="$identity" scripts/bundle.sh
+# By SHA-1, so the bundle is signed with the very certificate checked here.
+CODESIGN_IDENTITY="${resolved%% *}" scripts/bundle.sh
 scripts/quit.sh
 
 mkdir -p "$(dirname "$dest")"
