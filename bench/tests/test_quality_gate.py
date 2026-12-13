@@ -41,6 +41,20 @@ CASES = (
         "filler", "um submit it by Friday", sampling="app", required=("Friday",), forbidden=("um",)
     ),
     _case("long", LONG_TEXT, sampling="app"),
+    _case(
+        "once",
+        "the deadline is Friday I mean Friday",
+        sampling="app",
+        required=("Friday",),
+        features={"once": ["Friday"]},
+    ),
+    _case(
+        "steps",
+        "first build then test then ship",
+        sampling="app",
+        required=("build", "test", "ship"),
+        features={"has_list": True, "list_items": 3, "ordered": True},
+    ),
     _case("legacy-only", "uh hello", sampling="legacy", forbidden=("uh",)),
 )
 
@@ -48,6 +62,8 @@ GOOD_POLISH = {
     "control": "Meet me at Central Station at three.",
     "filler": "Submit it by Friday.",
     "long": LONG_TEXT.strip(),
+    "once": "The deadline is Friday.",
+    "steps": "1. Build\n2. Test\n3. Ship",
     "legacy-only": "uh hello",
 }
 
@@ -202,6 +218,44 @@ def test_changed_control_counts_as_a_check_failure(store: Path) -> None:
     assert "changed a clean control" in check.detail
 
 
+@pytest.mark.parametrize(
+    ("case_id", "output", "reason"),
+    [
+        ("once", "The deadline is Friday, Friday.", "repeated 'Friday'"),
+        ("steps", "1. Build\n2. Test and ship", "list structure (2 list lines)"),
+        ("steps", "- Build\n- Test\n- Ship", "list structure (3 list lines)"),
+    ],
+)
+def test_polish_feature_check_alone_fails_the_gate(
+    store: Path, case_id: str, output: str, reason: str
+) -> None:
+    case = next(c for c in CASES if c.id == case_id)
+    quality = polish_benchmark.score_output(case, output)
+    assert not quality["missing"]
+    assert not quality["forbidden"]
+    assert not polish_benchmark.passes(case, quality)
+    write_polish(store, "qwen3.5-9b", text={case_id: output})
+    report = run(store, "balanced")
+    check = metric(report, "balanced", "polish.check_pass_rate")
+    assert check.verdict is Verdict.FAIL
+    assert f"{case_id} ({reason})" in check.detail
+    assert report.exit_code == 1
+
+
+def test_check_pass_rate_counts_exactly_the_cases_that_pass(store: Path) -> None:
+    gated = [c for c in CASES if c.sampling == gate.GATED_SAMPLING]
+    checked = [c for c in gated if polish_benchmark.has_checks(c)]
+    assert {"once", "steps"} <= {c.id for c in checked}
+    for case in checked:
+        assert polish_benchmark.passes(
+            case, polish_benchmark.score_output(case, GOOD_POLISH[case.id])
+        )
+    check = metric(run(store, "balanced"), "balanced", "polish.check_pass_rate")
+    assert check.verdict is Verdict.PASS
+    assert check.value == 1.0
+    assert check.detail == f"{len(checked)} of {len(checked)} passed"
+
+
 def test_asr_latency_breach_fails(store: Path) -> None:
     write_asr(store, "sensevoice", elapsed_s=0.9)
     report = run(store, "ultra-fast")
@@ -240,7 +294,7 @@ def test_one_missing_case_is_missing_not_pass(store: Path) -> None:
     report = run(store, "balanced")
     coverage = metric(report, "balanced", "polish.coverage")
     assert coverage.verdict is Verdict.MISSING
-    assert coverage.value == 2
+    assert coverage.value == len([c for c in CASES if c.sampling == gate.GATED_SAMPLING]) - 1
     assert report.exit_code == 1
 
 
