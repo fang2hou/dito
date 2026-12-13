@@ -46,6 +46,8 @@ bash scripts/install-local.sh
 
 Press your shortcut, speak, and press it again. Dito transcribes your speech and inserts the polished text at the cursor.
 
+Dictation and Commands each take a primary shortcut and an optional second one, set in General.
+
 Configure the speech model, text model, wordbook, and prompts, including per-app polish rules.  
 You can also extract domain terms from existing documents into your wordbook to improve recognition accuracy.
 
@@ -64,6 +66,8 @@ When you prefer not to speak, hover over the HUD to type the instruction instead
 
 From the Tools window, record system audio, your microphone, or both and get a live transcript. When recording stops, Dito polishes each paragraph in context and generates a title. Paragraphs can be edited in place or copied as text.
 
+While a meeting records, the notes button opens live meeting notes beside the transcript: a pinned current topic refreshed about every 30 seconds, and a memo of the whole meeting (decisions, action items, open questions, and the flow of the discussion) rewritten about every five minutes. You can ask a question about the meeting in the notes panel and continue the conversation in Chat with the meeting attached. The notes use your chat model and stay in memory.
+
 <p align="center"><img src="assets/readme/meeting-en.webp" alt="A meeting is transcribed live in the Tools window and polished after it stops" width="720"></p>
 
 ### 4. Chat and Local API
@@ -76,7 +80,7 @@ Chat uses your selected text model, supports attaching files or completed meetin
 
 | | |
 | --- | --- |
-| **Per-app polish rules** | Layer app-specific rules and writing examples on top of common rules per language |
+| **Per-app polish rules** | Layer app-specific rules and writing examples on top of common rules per language; built-in rules for Slack, Teams, Herdr, Orca, and Rex appear when those apps are installed |
 | **Wordbook** | Import and export hotwords, or extract candidate terms from pasted text, files, or another AI's output |
 | **Local and cloud per stage** | Choose a local model or a cloud configuration independently for speech recognition and text processing |
 | **History and reruns** | Falls back to the raw transcript if polishing fails; keeps every result and recording in History so you can re-transcribe or re-polish with another model |
