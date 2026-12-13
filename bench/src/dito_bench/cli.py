@@ -33,7 +33,7 @@ ASR_SUMMARY_COLUMNS = [
     "mean_x_realtime",
     "cases",
 ]
-POLISH_COLUMNS = ["model", "case", "stale", "elapsed_s", "tok_s", "output"]
+POLISH_COLUMNS = ["model", "case", "stale", "pass", "elapsed_s", "tok_s", "output"]
 
 
 def _model_list(
@@ -110,6 +110,11 @@ def _build_parser() -> argparse.ArgumentParser:
         _add_model_args(report)
         report.add_argument("--markdown", action="store_true")
         report.add_argument("--json", action="store_true")
+        if task == "polish":
+            for action in (run, report):
+                action.add_argument(
+                    "--group", help="only cases of this group, e.g. think-dictation"
+                )
         if task == "asr":
             compare = sub.add_parser("compare", help="transcribe one file with several models")
             compare.add_argument("audio", type=Path)
@@ -211,15 +216,20 @@ def _asr(args: argparse.Namespace) -> int:
 
 def _polish(args: argparse.Namespace) -> int:
     keys = args.models if getattr(args, "models", None) else default_polish_keys()
+    if getattr(args, "group", None) is not None:
+        try:
+            polish_benchmark.load_cases(args.group)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     match args.action:
         case "list":
             return _model_list("polish", POLISH_MODELS, default_polish_keys(), args.chip)
         case "download":
             return _download(POLISH_MODELS, default_polish_keys(), args.models)
         case "run":
-            polish_benchmark.run(keys, refresh=args.refresh, chip=args.chip)
+            polish_benchmark.run(keys, refresh=args.refresh, chip=args.chip, group=args.group)
         case "report":
-            rows, warnings = polish_benchmark.report_rows(keys, chip=args.chip)
+            rows, warnings = polish_benchmark.report_rows(keys, chip=args.chip, group=args.group)
             _emit(rows, POLISH_COLUMNS, args)
             for warning in warnings:
                 print(f"warning: {warning}")

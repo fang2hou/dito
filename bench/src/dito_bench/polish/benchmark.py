@@ -66,9 +66,14 @@ def _case_variants(item: dict[str, Any]) -> list[PolishCase]:
     return variants
 
 
-def load_cases() -> list[PolishCase]:
+def load_cases(group: str | None = None) -> list[PolishCase]:
     raw = json.loads((DATA_DIR / "polish_cases.json").read_text(encoding="utf-8"))
-    return [case for item in raw for case in _case_variants(item)]
+    cases = [case for item in raw for case in _case_variants(item)]
+    groups = {case.group for case in cases}
+    if group is not None and group not in groups:
+        msg = f"unknown polish group {group!r}; available: {', '.join(sorted(groups))}"
+        raise ValueError(msg)
+    return [case for case in cases if group is None or case.group == group]
 
 
 def _prompt(case: PolishCase) -> Prompt:
@@ -104,6 +109,7 @@ def _fact_form(text: str) -> str:
     text = unicodedata.normalize("NFKC", text).casefold()
     text = text.replace("percent", "%").replace("mins", "min")
     text = text.replace("nov ", "november ")
+    text = text.replace("a.m.", "am").replace("p.m.", "pm")
     text = text.replace("minutes", "min").replace("hours", "h").replace("hour", "h")
     text = text.replace("days", "d").replace("day", "d")
     text = text.replace("million dollars", "m").replace("thousand dollars", "k")
@@ -150,10 +156,37 @@ def _contains(text: str, expected: str) -> bool:
     return _fact_form(expected) in _fact_form(text)
 
 
+LIST_LINE = re.compile(r"^\s*(?:\d+[.)\uff0e]|[\u2022\u30fb*-])\s*\S")
+NUMBERED_LINE = re.compile(r"^\s*\d+[.)\uff0e]\s*\S")
+
+
+def _list_lines(text: str) -> tuple[int, int]:
+    lines = text.splitlines()
+    return (
+        sum(1 for line in lines if LIST_LINE.match(line)),
+        sum(1 for line in lines if NUMBERED_LINE.match(line)),
+    )
+
+
+def _structure_ok(features: Mapping[str, Any], list_items: int, numbered: int) -> bool | None:
+    expected = features.get("list_items")
+    if expected is None:
+        return None
+    if list_items != expected:
+        return False
+    return not features.get("ordered", False) or numbered == expected
+
+
 def score_output(case: PolishCase, output: str) -> dict[str, Any]:
     missing = [fact for fact in case.required if not _contains(output, fact)]
     forbidden = [term for term in case.forbidden if _contains(output, term)]
     unchanged = _normalize_control(output) == _normalize_control(case.text)
+    features = case.features or {}
+    list_items, numbered = _list_lines(output)
+    output_form = _fact_form(output)
+    repeated = [
+        term for term in features.get("once", ()) if output_form.count(_fact_form(term)) > 1
+    ]
     input_chars = len(case.text)
     output_chars = len(output)
     return {
@@ -161,10 +194,24 @@ def score_output(case: PolishCase, output: str) -> dict[str, Any]:
         "verbatim_unchanged": output.strip() == case.text.strip(),
         "missing": missing,
         "forbidden": forbidden,
+        "list_items": list_items,
+        "structure_ok": _structure_ok(features, list_items, numbered),
+        "repeated": repeated,
         "input_chars": input_chars,
         "output_chars": output_chars,
         "length_ratio": round(output_chars / input_chars, 4) if input_chars else 0.0,
     }
+
+
+def passes(case: PolishCase, quality: Mapping[str, Any]) -> bool:
+    """Every mechanical check the case declares holds; length is descriptive only."""
+    return (
+        not quality["missing"]
+        and not quality["forbidden"]
+        and not quality["repeated"]
+        and quality["structure_ok"] is not False
+        and (quality["unchanged"] or not case.unchanged)
+    )
 
 
 def _execute(model: Polisher, case: PolishCase) -> dict[str, Any]:
@@ -189,9 +236,10 @@ def run(
     *,
     refresh: bool = False,
     chip: str | None = None,
+    group: str | None = None,
     log: Callable[[str], None] = print,
 ) -> None:
-    cases = build_cases(load_cases())
+    cases = build_cases(load_cases(group))
     chip_slug = env.chip_slug(chip)
     for key in keys:
         spec = get_polish_spec(key)
@@ -216,9 +264,12 @@ def run(
         )
 
 
-def report_rows(keys: Sequence[str], *, chip: str | None = None) -> tuple[list[dict], list[str]]:
+def report_rows(
+    keys: Sequence[str], *, chip: str | None = None, group: str | None = None
+) -> tuple[list[dict], list[str]]:
     """Rows built purely from stored records; no model runs. Also returns warnings."""
-    cases = {c.id: c for c in load_cases()}
+    every_case = {c.id: c for c in load_cases()}
+    cases = {c.id: c for c in load_cases(group)}
     chip_slug = env.chip_slug(chip)
     rows: list[dict] = []
     warnings: list[str] = []
@@ -230,10 +281,14 @@ def report_rows(keys: Sequence[str], *, chip: str | None = None) -> tuple[list[d
         for case_id, record in store.records.items():
             case = cases.get(case_id)
             if case is None:
-                warnings.append(f"{key}: record {case_id!r} refers to a case that no longer exists")
+                if case_id not in every_case:
+                    warnings.append(
+                        f"{key}: record {case_id!r} refers to a case that no longer exists"
+                    )
                 continue
             stale = not store.is_fresh(case_id, build_cases([case])[0].fingerprint)
             result = record.result
+            quality = score_output(case, result["text"])
             elapsed = result["elapsed_s"]
             rows.append(
                 {
@@ -242,6 +297,8 @@ def report_rows(keys: Sequence[str], *, chip: str | None = None) -> tuple[list[d
                     "stale": "yes" if stale else "",
                     "elapsed_s": elapsed,
                     "tok_s": round(result["tokens"] / elapsed, 1) if elapsed > 0 else 0.0,
+                    "pass": "yes" if passes(case, quality) else "no",
+                    "quality": quality,
                     "output": result["text"],
                 }
             )
