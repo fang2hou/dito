@@ -116,7 +116,7 @@ pub(super) fn verify(
 
 /// xterm.js (Orca, VS Code, Hyper and other Electron terminals) takes keys and pastes in a hidden textarea that it
 /// empties as it forwards them to the shell, so its caret and content stay as they were whatever lands.
-fn is_xterm_input(element: &AxElement) -> bool {
+pub(super) fn is_xterm_input(element: &AxElement) -> bool {
     let classes = element.strings("AXDOMClassList");
     let label = element.string("AXDescription").or_else(|| element.string("AXTitle"));
     is_xterm_input_proxy(&classes, label.as_deref())

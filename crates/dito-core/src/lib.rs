@@ -29,6 +29,7 @@ pub mod transcription;
 
 pub use time::unix_seconds;
 pub mod word_finder;
+pub mod wordbook_learn;
 
 pub use audio::AudioClip;
 pub use config::{Config, ConfigStore};
