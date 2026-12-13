@@ -8,10 +8,11 @@ use std::ptr::NonNull;
 
 use objc2_core_audio::{
     AudioDeviceID, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeFireWire,
-    kAudioDeviceTransportTypePCI, kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeUSB,
-    kAudioHardwareNoError, kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+    kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI,
+    kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeUSB, kAudioHardwareNoError,
+    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectSystemObject,
 };
 use objc2_core_foundation::CFString;
 
@@ -25,6 +26,10 @@ pub(crate) fn allows_auto_probe(transport: Option<u32>) -> bool {
         kAudioDeviceTransportTypePCI,
     ];
     transport.is_some_and(|t| WIRED.contains(&t))
+}
+
+pub(crate) fn is_bluetooth(transport: Option<u32>) -> bool {
+    transport.is_some_and(|t| [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(&t))
 }
 
 fn device_for_uid(uid: &str) -> Option<AudioDeviceID> {
@@ -78,8 +83,8 @@ pub(crate) fn transport_of(uid: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use objc2_core_audio::{
-        kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeContinuityCaptureWireless,
-        kAudioDeviceTransportTypeUnknown, kAudioDeviceTransportTypeVirtual,
+        kAudioDeviceTransportTypeContinuityCaptureWireless, kAudioDeviceTransportTypeUnknown,
+        kAudioDeviceTransportTypeVirtual,
     };
 
     use super::*;
@@ -97,5 +102,15 @@ mod tests {
             assert!(!allows_auto_probe(Some(t)), "{t:#x}");
         }
         assert!(!allows_auto_probe(None));
+    }
+
+    #[test]
+    fn only_bluetooth_transports_count_as_bluetooth() {
+        assert!(is_bluetooth(Some(kAudioDeviceTransportTypeBluetooth)));
+        assert!(is_bluetooth(Some(kAudioDeviceTransportTypeBluetoothLE)));
+        for t in [kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeUnknown] {
+            assert!(!is_bluetooth(Some(t)), "{t:#x}");
+        }
+        assert!(!is_bluetooth(None));
     }
 }

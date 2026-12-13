@@ -292,7 +292,7 @@ impl Actor {
     /// Stops the recording of a command run and drops the audio: unlike a dictation, it is not kept. The selection is
     /// read again, because the run goes on with the buttons' own paths.
     fn abandon_recording(&mut self) -> Option<CommandRun> {
-        let mut run = self.take_listening()?.command?;
+        let mut run = self.take_listening(false)?.command?;
         self.reread_selection(&mut run);
         Some(run)
     }

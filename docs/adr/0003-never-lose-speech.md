@@ -17,7 +17,8 @@ Once speech is transcribed, it reaches the user one way or another.
 - With nowhere to type, the text goes to the clipboard and the HUD says Copied.
 - The 5-minute limit finishes and processes the recording; it never discards it.
 - Every result is kept in History with its audio; cancelled recordings that contain speech are kept as Cancelled; errors keep the clip so Retry can run it again.
-- Only silent or very short clips are dropped.
+- Only silent or very short clips are dropped. A clip under 120 ms is short. A clip is silent when its whole-clip RMS stays under 0.003 and its peak under 0.01, unless it holds a whisper: a peak of at least 0.0025 and at least 100 ms of contiguous 20 ms frames whose level, measured around each frame's mean, reaches 0.0012 and 3.5 times the clip's noise floor (the 20th percentile level of its frames that are not digital zeros; a clip of digital zeros only has no floor and stays silent). Steady fan or room hiss never rises above its own floor and a key click lasts a frame or two, so both stay silent (`AudioClip::is_effectively_silent`).
+- A Bluetooth microphone in its call profile buffers the link, so a finished recording on one waits for 150 ms more audio, at most 200 ms, before its stream closes; a cancelled or abandoned recording (`Recorder::abort`) and every wired microphone stop at once. The exact digital zeros such a link opens with are trimmed to a 20 ms lead-in, never more than 1.5 s, and a recording of zeros only is kept whole (`crates/dito-audio/src/capture.rs`). The clip records the trimmed sample count (`AudioClip::lead_trimmed`), so an offset counted in the live recording buffer maps onto the trimmed clip (`AudioClip::live_to_trimmed_offset`) without losing speech.
 - A dictation recognized span by span while the user speaks is cut only at pauses, or at the quietest moment of a long stretch without one, and every span is the raw recording between two cuts: never the voice detector's copy of the speech, which leaves out whispered and quiet words. The spans and the tail after them hold every sample once, and the tail goes to the engine however quiet it is. A span or tail the engine fails on sends the whole clip through recognition after all, and History and Retry always keep the whole clip.
 
 ## Alternatives Considered
@@ -47,4 +48,4 @@ Storage use becomes a problem for users; a retention setting is designed.
 
 ## Code
 
-`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/voice_translate.rs` (`run`, which returns the transcript when the translation fails), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`, the recognition while recording in `stream.rs`), `crates/dito-core/src/store/`.
+`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/voice_translate.rs` (`run`, which returns the transcript when the translation fails), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`, the recognition while recording in `stream.rs`), `crates/dito-core/src/store/`, `crates/dito-core/src/audio.rs` (the silence gate), `crates/dito-audio/src/capture.rs` (the Bluetooth tail and lead-in).

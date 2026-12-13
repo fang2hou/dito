@@ -27,6 +27,9 @@ struct FakeRecorder {
     starts: Arc<AtomicUsize>,
     /// The live buffer a test speaks into; each recording starts it empty and ends with what it holds.
     live: Option<Arc<Mutex<Vec<f32>>>>,
+    /// Leading samples of the live buffer a stopped recording drops, as Bluetooth digital zeros are trimmed.
+    lead_trimmed: usize,
+    aborts: Arc<AtomicUsize>,
 }
 impl Recorder for FakeRecorder {
     fn start(&self) -> Result<(), RecorderError> {
@@ -37,6 +40,17 @@ impl Recorder for FakeRecorder {
         if self.fail { Err(RecorderError::Device("no permission".into())) } else { Ok(()) }
     }
     fn stop(&self) -> AudioClip {
+        match &self.live {
+            Some(live) => {
+                let live = live.lock().unwrap();
+                let trimmed = self.lead_trimmed.min(live.len());
+                AudioClip::new(live[trimmed..].to_vec()).with_lead_trimmed(trimmed)
+            }
+            None => self.clip.clone(),
+        }
+    }
+    fn abort(&self) -> AudioClip {
+        self.aborts.fetch_add(1, Ordering::SeqCst);
         match &self.live {
             Some(live) => AudioClip::new(live.lock().unwrap().clone()),
             None => self.clip.clone(),
@@ -474,6 +488,8 @@ struct RigOptions {
     /// Takes the place of the rig's `MockTranscriber`.
     speech: Option<Arc<SpanAsr>>,
     meeting: Option<tokio::sync::watch::Receiver<crate::transcription::TranscriptionStatus>>,
+    /// Leading samples the recorder trims from a stopped recording, as on Bluetooth.
+    lead_trimmed: usize,
     escalation: PolishEscalation,
     secondary: Option<SecondaryEngine>,
 }
@@ -514,6 +530,7 @@ impl Default for RigOptions {
             asr_status: None,
             speech: None,
             meeting: None,
+            lead_trimmed: 0,
             escalation: PolishEscalation::default(),
             secondary: None,
         }
@@ -533,6 +550,8 @@ struct Rig {
     /// How often the microphone was opened and the selection was read.
     recordings: Arc<AtomicUsize>,
     captures: Arc<AtomicUsize>,
+    /// How often a recording was stopped without waiting for its last audio.
+    aborts: Arc<AtomicUsize>,
     gate: Option<GateControl>,
     /// The live buffer of a recorder built with `tap`.
     live: Arc<Mutex<Vec<f32>>>,
@@ -591,6 +610,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     }
     let replaced = Replaced::default();
     let (recordings, captures) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let aborts = Arc::new(AtomicUsize::new(0));
     let speech: Arc<dyn Transcriber> = match &options.speech {
         Some(speech) => speech.clone(),
         None => asr.clone(),
@@ -607,6 +627,8 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 clip: AudioClip::new(vec![0.3; 16_000]),
                 starts: recordings.clone(),
                 live: options.tap.then(|| live.clone()),
+                lead_trimmed: options.lead_trimmed,
+                aborts: aborts.clone(),
             }),
             sink: sink.clone(),
             frontmost: Arc::new(options.frontmost),
@@ -647,6 +669,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         warm_ups,
         mute: music_mute,
         recordings,
+        aborts,
         captures,
         gate: gate_control,
         live,
@@ -853,6 +876,22 @@ fn slow_asr_rig() -> Rig {
 
 fn count(counter: &AtomicUsize) -> usize {
     counter.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn only_a_finished_recording_waits_for_its_last_audio() {
+    let r = simple_rig("x");
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    assert_eq!(r.aborts.load(Ordering::SeqCst), 0);
+
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::Cancel);
+    wait_for(&r.h, |s| *s == HudState::Hidden).await;
+    assert_eq!(r.aborts.load(Ordering::SeqCst), 1, "a cancel stops the recorder at once");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2214,6 +2253,38 @@ async fn spans_recognized_while_speaking_join_the_tail_for_one_polish_and_histor
     let path = h[0].audio_path.clone().expect("the audio is saved");
     let saved = AudioClip::from_wav(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(saved.samples.len(), total);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_bluetooth_lead_in_trimmed_at_the_stop_drops_no_words_after_the_spans_recognized_early() {
+    // AirPods open with digital zeros, which the recorder trims from the stopped clip but which the live buffer the
+    // spans were cut in still holds.
+    let lead_in = silence(0.4);
+    let asr =
+        SpanAsr::new("and the tail", [SpanReply::Text("First part.", None), SpanReply::Text("Second part,", None)]);
+    let r = rig(
+        MockTranscriber::new("unused"),
+        MockTextModel::default(),
+        RigOptions { lead_trimmed: lead_in.len(), ..streaming(&asr) },
+    );
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[lead_in.clone(), speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 1).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 2).await;
+    say(&r, &[speech(2.0)]);
+    settle().await;
+    let total = said(&r);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+
+    let heard = asr.heard();
+    assert_eq!(heard.len(), 3, "two spans while recording, then only the tail: {heard:?}");
+    assert_eq!(heard[0] + heard[1] + heard[2], total, "the tail starts where the spans ended, not a lead-in later");
+    let h = history_of(&r.store, 1).await;
+    assert_eq!(h[0].raw, "First part. Second part, and the tail");
+    assert_eq!(h[0].duration_ms, (total - lead_in.len()) as u64 * 1000 / 16_000, "the trimmed clip is kept");
 }
 
 #[tokio::test(start_paused = true)]

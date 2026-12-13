@@ -318,6 +318,10 @@ impl Recorder for AuthorizedCapture {
         self.0.stop()
     }
 
+    fn abort(&self) -> AudioClip {
+        self.0.abort()
+    }
+
     fn level(&self) -> f32 {
         self.0.level()
     }

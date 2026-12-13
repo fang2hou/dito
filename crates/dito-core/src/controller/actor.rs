@@ -482,7 +482,8 @@ impl Actor {
     }
 
     /// Ends the recording. A dictation's spans recognized so far come with it, without waiting for one in progress.
-    fn take_listening(&mut self) -> Option<Recorded> {
+    /// `finishing`: the recording goes on to be processed, so the recorder may wait for its last audio.
+    fn take_listening(&mut self, finishing: bool) -> Option<Recorded> {
         let State::Listening { meta, mute, command, pre, warm_up, .. } =
             std::mem::replace(&mut self.state, State::Idle)
         else {
@@ -490,7 +491,8 @@ impl Actor {
         };
         let streamed = pre.and_then(PreTranscriber::finish);
         self.recording_started.send_replace(None);
-        let clip = Arc::new(self.deps.env.recorder.stop());
+        let recorder = &self.deps.env.recorder;
+        let clip = Arc::new(if finishing { recorder.stop() } else { recorder.abort() });
         drop(mute); // music returns only after the microphone has actually stopped
         trace_log!(
             duration_ms = clip.duration_ms(),
@@ -503,7 +505,7 @@ impl Actor {
     }
 
     fn cancel_listening(&mut self) {
-        let Some(Recorded { meta, clip, command, .. }) = self.take_listening() else { return };
+        let Some(Recorded { meta, clip, command, .. }) = self.take_listening(false) else { return };
         trace_log!("recording cancelled");
         // A command cancelled while recording leaves nothing behind: nothing was decided yet and its audio is not kept.
         if command.is_none() && !clip.is_effectively_silent() {
@@ -514,7 +516,7 @@ impl Actor {
     }
 
     fn finish_listening(&mut self) {
-        let Some(Recorded { meta, clip, command, streamed, warm_up }) = self.take_listening() else { return };
+        let Some(Recorded { meta, clip, command, streamed, warm_up }) = self.take_listening(true) else { return };
         match command {
             Some(run) => self.transcribe_instruction(clip, run),
             None => {
@@ -553,7 +555,9 @@ impl Actor {
             }
             current
         });
-        let pending_samples = clip.samples.len() - streamed.as_ref().map_or(0, |s| s.pre.cut().min(clip.samples.len()));
+        // As in the pipeline: spans that do not map onto a clip with a trimmed lead-in leave the whole clip to do.
+        let recognized = streamed.as_ref().and_then(|s| clip.live_to_trimmed_offset(s.pre.cut())).unwrap_or(0);
+        let pending_samples = clip.samples.len() - recognized;
         let pending_secs = pending_samples as f32 / crate::audio::SAMPLE_RATE as f32;
         self.processing.send_replace(ProcessingEstimate {
             transcription_secs: self.timings.transcription(models.asr, pending_secs),
