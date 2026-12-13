@@ -94,7 +94,7 @@ Polish metrics, over the cases in `data/polish_cases.json` that use the app's sa
 | `polish.empty_outputs` | 0 | 0 | 0 |
 | `polish.scaffold_leaks`: prompt sections, `===` fences, vocabulary or style tags, think or chat-template tokens | 0 | 0 | 0 |
 | `polish.truncated`: output reached its token limit | 0 | 0 | 0 |
-| `polish.check_pass_rate`: required facts kept, forbidden words removed, clean controls unchanged | at least 0.90 | at least 0.93 | at least 0.95 |
+| `polish.check_pass_rate`: the case passes, as `polish report` scores it (required facts kept, forbidden words removed, no term repeated that must appear once, the expected list structure, clean controls unchanged) | at least 0.90 | at least 0.93 | at least 0.95 |
 | `polish.latency_short_p95_s`: inputs up to 120 characters | 1.0 s | 2.5 s | 6.0 s |
 | `polish.latency_long_p95_s`: longer inputs | 6.0 s | 12.0 s | 30.0 s |
 

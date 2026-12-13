@@ -363,19 +363,6 @@ def evaluate_asr(
     return metrics
 
 
-def _check_failures(case: PolishCase, text: str) -> list[str]:
-    quality = polish_benchmark.score_output(case, text)
-    reasons = [f"missing {fact!r}" for fact in quality["missing"]]
-    reasons += [f"kept {term!r}" for term in quality["forbidden"]]
-    if case.unchanged and not quality["unchanged"]:
-        reasons.append("changed a clean control")
-    return reasons
-
-
-def _has_checks(case: PolishCase) -> bool:
-    return bool(case.required or case.forbidden or case.unchanged)
-
-
 def evaluate_polish(
     model_key: str,
     thresholds: PolishThresholds,
@@ -412,12 +399,13 @@ def evaluate_polish(
             return None
         return [case.id for case, result in fresh if test(case, result)]
 
-    checked = [(case, result) for case, result in fresh if _has_checks(case)]
-    failures = [
-        f"{case.id} ({'; '.join(reasons)})"
-        for case, result in checked
-        if (reasons := _check_failures(case, result["text"]))
-    ]
+    checked = [(case, result) for case, result in fresh if polish_benchmark.has_checks(case)]
+    failures = []
+    for case, result in checked:
+        quality = polish_benchmark.score_output(case, result["text"])
+        if not polish_benchmark.passes(case, quality):
+            reasons = polish_benchmark.check_failures(case, quality)
+            failures.append(f"{case.id} ({'; '.join(reasons)})")
     passed = len(checked) - len(failures)
     pass_rate = passed / len(checked) if checked else None
     check_detail = f"{passed} of {len(checked)} passed" if checked else ""

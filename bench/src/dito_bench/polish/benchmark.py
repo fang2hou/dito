@@ -203,15 +203,33 @@ def score_output(case: PolishCase, output: str) -> dict[str, Any]:
     }
 
 
+def has_checks(case: PolishCase) -> bool:
+    """Whether the case declares any mechanical check that `passes` can fail."""
+    features = case.features or {}
+    return bool(
+        case.required
+        or case.forbidden
+        or case.unchanged
+        or features.get("once")
+        or features.get("list_items") is not None
+    )
+
+
+def check_failures(case: PolishCase, quality: Mapping[str, Any]) -> list[str]:
+    """Why the case fails its mechanical checks, one reason per broken check."""
+    reasons = [f"missing {fact!r}" for fact in quality["missing"]]
+    reasons += [f"kept {term!r}" for term in quality["forbidden"]]
+    reasons += [f"repeated {term!r}" for term in quality["repeated"]]
+    if quality["structure_ok"] is False:
+        reasons.append(f"list structure ({quality['list_items']} list lines)")
+    if case.unchanged and not quality["unchanged"]:
+        reasons.append("changed a clean control")
+    return reasons
+
+
 def passes(case: PolishCase, quality: Mapping[str, Any]) -> bool:
     """Every mechanical check the case declares holds; length is descriptive only."""
-    return (
-        not quality["missing"]
-        and not quality["forbidden"]
-        and not quality["repeated"]
-        and quality["structure_ok"] is not False
-        and (quality["unchanged"] or not case.unchanged)
-    )
+    return not check_failures(case, quality)
 
 
 def _execute(model: Polisher, case: PolishCase) -> dict[str, Any]:
