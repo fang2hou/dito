@@ -120,9 +120,20 @@ pub async fn run(
 ) -> Result<Output, PipelineError> {
     reject_silent(job.clip)?;
     on_phase(PipelinePhase::Transcribing);
-    let pre = job.pre.filter(|pre| !pre.segments.is_empty() && pre.cut() <= job.clip.samples.len());
-    let (mut out, spoken_lang) = match pre {
-        Some(pre) => transcribe_rest(engines, cfg, job.clip, job.wordbook, pre, cancel).await?,
+    let (mut out, spoken_lang) = match job.pre.filter(|pre| !pre.segments.is_empty()) {
+        // The spans were cut in the live buffer; a clip whose lead-in was trimmed (Bluetooth) starts later than it.
+        Some(pre) => match job.clip.live_to_trimmed_offset(pre.cut()) {
+            Some(cut) => transcribe_rest(engines, cfg, job.clip, job.wordbook, pre, cut, cancel).await?,
+            None => {
+                trace_log!(
+                    pre_samples = pre.cut(),
+                    lead_trimmed = job.clip.lead_trimmed(),
+                    clip_samples = job.clip.samples.len(),
+                    "the spans do not map onto the recording, the dictation is recognized whole"
+                );
+                transcribe(engines, cfg, job.clip, job.wordbook, cancel).await?
+            }
+        },
         None => transcribe(engines, cfg, job.clip, job.wordbook, cancel).await?,
     };
     polish(engines, cfg, job, spoken_lang, on_phase, cancel, &mut out).await?;
@@ -208,10 +219,10 @@ async fn transcribe_rest(
     clip: &AudioClip,
     wordbook: &[WordbookEntry],
     pre: &PreTranscript,
+    cut: usize,
     cancel: &CancellationToken,
 ) -> Result<(Output, Option<Lang>), PipelineError> {
     let started = Instant::now();
-    let cut = pre.cut();
     let tail = AudioClip::new(clip.samples[cut..].to_vec());
     // Only a tail too short to hold a word is skipped. A quiet one is still sent: the whole clip would have reached
     // the engine with it, the louder spans before it keeping the clip above the silence gate (ADR-0003).

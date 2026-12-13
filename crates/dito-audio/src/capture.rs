@@ -22,6 +22,15 @@ const SWITCH_THRESHOLD: f32 = 3.0;
 /// Below this peak level a probe counts as silence, so noise floors never win.
 const SILENCE_FLOOR: f32 = 0.004;
 
+/// A Bluetooth headset in its call profile (HFP) buffers the link, so its last syllable arrives after the key is
+/// released. A finished recording waits for this much more audio, at most `BLUETOOTH_TAIL_TIMEOUT`.
+const BLUETOOTH_TAIL: Duration = Duration::from_millis(150);
+const BLUETOOTH_TAIL_TIMEOUT: Duration = Duration::from_millis(200);
+/// The same profile opens with up to several hundred milliseconds of exact digital zeros while the link comes up.
+const MAX_LEADING_TRIM_MS: u64 = 1_500;
+/// Kept before the first nonzero sample, so the resampler's ramp and the first sound stay whole.
+const LEAD_IN_MS: u64 = 20;
+
 fn device_name(d: &Device) -> Option<String> {
     d.description().ok().map(|x| x.name().to_string())
 }
@@ -295,6 +304,60 @@ struct Running {
     thread: JoinHandle<()>,
     samples: Arc<Mutex<Vec<f32>>>,
     recording: Arc<Recording>,
+    /// The stream runs on a Bluetooth device.
+    bluetooth: bool,
+    /// The recording opened on a Bluetooth device, so its buffer may start with the link's digital zeros.
+    opened_on_bluetooth: bool,
+}
+
+/// How long a stopping stream waits for audio still on its way: only a finished recording on Bluetooth waits, so a
+/// cancel and every wired microphone stop at once.
+fn tail_drain(bluetooth: bool, finishing: bool) -> Option<Duration> {
+    (bluetooth && finishing).then_some(BLUETOOTH_TAIL)
+}
+
+/// Waits until `tail` more audio has arrived in `samples` or `timeout` has passed; returns the time waited.
+fn drain_tail(samples: &Mutex<Vec<f32>>, tail: Duration, timeout: Duration) -> Duration {
+    let started = Instant::now();
+    let tail_samples = (tail.as_millis() as usize) * SAMPLE_RATE as usize / 1000;
+    let target = samples.lock().expect("audio state lock").len() + tail_samples;
+    while started.elapsed() < timeout && samples.lock().expect("audio state lock").len() < target {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    started.elapsed()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct LeadingTrim {
+    /// `None` when every sample is zero.
+    first_nonzero_ms: Option<u64>,
+    trimmed_ms: u64,
+}
+
+/// Drops the exact digital zeros a Bluetooth link opens with, keeping `LEAD_IN_MS` before the first nonzero sample
+/// and dropping no more than `max_trim_ms`. A buffer of zeros only is kept whole for the silence gate to judge.
+fn trim_leading_digital_silence(samples: &mut Vec<f32>, sample_rate: u32, max_trim_ms: u64) -> LeadingTrim {
+    let samples_in = |ms: u64| (ms * sample_rate as u64 / 1000) as usize;
+    let ms_of = |n: usize| n as u64 * 1000 / sample_rate as u64;
+    let Some(first) = samples.iter().position(|s| *s != 0.0) else {
+        return LeadingTrim { first_nonzero_ms: None, trimmed_ms: 0 };
+    };
+    let cut = first.saturating_sub(samples_in(LEAD_IN_MS)).min(samples_in(max_trim_ms));
+    samples.drain(..cut);
+    LeadingTrim { first_nonzero_ms: Some(ms_of(first)), trimmed_ms: ms_of(cut) }
+}
+
+/// The clip records how many samples were trimmed, so offsets into the live buffer still map onto it.
+fn bluetooth_clip(mut samples: Vec<f32>) -> AudioClip {
+    let live_len = samples.len();
+    let trim = trim_leading_digital_silence(&mut samples, SAMPLE_RATE, MAX_LEADING_TRIM_MS);
+    tracing::debug!(
+        first_nonzero_ms = ?trim.first_nonzero_ms,
+        trimmed_ms = trim.trimmed_ms,
+        "bluetooth leading zeros trimmed"
+    );
+    let trimmed = live_len - samples.len();
+    AudioClip::new(samples).with_lead_trimmed(trimmed)
 }
 
 /// Takes the stream only while it still belongs to `recording`: by the time a probe has decided, that recording may
@@ -341,7 +404,10 @@ impl Inner {
             .name("dito-audio".into())
             .spawn(move || stream_thread(sel, device, s2, l2, ready_tx, stop_rx))?;
         match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok(name)) => Ok((Running { stop: stop_tx, thread, samples, recording }, name)),
+            Ok(Ok((name, bluetooth))) => Ok((
+                Running { stop: stop_tx, thread, samples, recording, bluetooth, opened_on_bluetooth: bluetooth },
+                name,
+            )),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -423,6 +489,7 @@ impl Inner {
         let Some(old) = take_recording(&mut running, &recording) else { return };
         tracing::info!("auto mic: switching from {current} to {winner}");
         let recorded = old.samples.clone();
+        let opened_on_bluetooth = old.opened_on_bluetooth;
         let _ = old.stop.send(());
         let _ = old.thread.join();
         match self.spawn_stream(winner, None, old.samples, recording.clone()) {
@@ -430,32 +497,39 @@ impl Inner {
                 tracing::info!("auto mic: live on {effective}");
                 *self.sticky.lock().expect("audio state lock") = Some(effective.clone());
                 self.set_notice_if_notable(&effective, default_input_name().as_deref());
-                *running = Some(r);
+                *running = Some(Running { opened_on_bluetooth, ..r });
             }
             Err(_) => match self.spawn_stream(&current, None, recorded.clone(), recording) {
                 // The winner refused to open; fall back to re-opening the current device.
-                Ok((r, _)) => *running = Some(r),
+                Ok((r, _)) => *running = Some(Running { opened_on_bluetooth, ..r }),
                 Err(_) => *self.salvage.lock().expect("audio state lock") = Some(recorded),
             },
         }
     }
 
-    fn stop(&self) -> AudioClip {
-        let samples_arc = match self.running.lock().expect("audio state lock").take() {
+    /// `finishing`: the recording goes on to be processed, so a Bluetooth stream waits for its last audio first.
+    fn stop(&self, finishing: bool) -> AudioClip {
+        // Taken out first, so the lock is not held while the tail drains.
+        let running = self.running.lock().expect("audio state lock").take();
+        let (samples_arc, trim_leading) = match running {
             Some(r) => {
                 r.recording.end();
+                if let Some(tail) = tail_drain(r.bluetooth, finishing) {
+                    let waited = drain_tail(&r.samples, tail, BLUETOOTH_TAIL_TIMEOUT);
+                    tracing::debug!(waited_ms = waited.as_millis() as u64, "bluetooth tail drained");
+                }
                 let _ = r.stop.send(());
                 let _ = r.thread.join();
-                r.samples
+                (r.samples, r.opened_on_bluetooth)
             }
             None => match self.salvage.lock().expect("audio state lock").take() {
-                Some(s) => s,
+                Some(s) => (s, false),
                 None => return AudioClip::default(),
             },
         };
         self.level.store(0, Ordering::Relaxed);
         let samples = std::mem::take(&mut *samples_arc.lock().expect("audio state lock"));
-        AudioClip::new(samples)
+        if trim_leading { bluetooth_clip(samples) } else { AudioClip::new(samples) }
     }
 }
 
@@ -508,7 +582,11 @@ impl Recorder for Capture {
     }
 
     fn stop(&self) -> AudioClip {
-        self.0.stop()
+        self.0.stop(true)
+    }
+
+    fn abort(&self) -> AudioClip {
+        self.0.stop(false)
     }
 
     fn level(&self) -> f32 {
@@ -538,14 +616,15 @@ fn stream_thread(
     device: Option<Device>,
     samples: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
-    ready: mpsc::Sender<Result<String, RecorderError>>,
+    ready: mpsc::Sender<Result<(String, bool), RecorderError>>,
     stop: mpsc::Receiver<()>,
 ) {
-    let build = || -> Result<(cpal::Stream, String), RecorderError> {
+    let build = || -> Result<(cpal::Stream, String, bool), RecorderError> {
         let device = match device {
             Some(device) => device,
             None => find_device(&device_name)?,
         };
+        let bluetooth = transport::is_bluetooth(device.id().ok().and_then(|id| transport::transport_of(id.id())));
         let config = device.default_input_config().map_err(device_error)?;
         let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
         let mut out = Vec::new();
@@ -568,12 +647,12 @@ fn stream_thread(
         };
         let stream = open_mono_stream_with(&device, config, handle)?;
         stream.play().map_err(device_error)?;
-        Ok((stream, device_name.clone()))
+        Ok((stream, device_name.clone(), bluetooth))
     };
 
     match build() {
-        Ok((stream, name)) => {
-            let _ = ready.send(Ok(name));
+        Ok((stream, name, bluetooth)) => {
+            let _ = ready.send(Ok((name, bluetooth)));
             let _ = stop.recv();
             drop(stream);
         }
@@ -649,6 +728,8 @@ mod tests {
             thread: std::thread::spawn(|| {}),
             samples: Arc::default(),
             recording: recording.clone(),
+            bluetooth: false,
+            opened_on_bluetooth: false,
         };
         let capture = Capture::new("");
         let slot = || capture.0.running.lock().expect("audio state lock");
@@ -676,6 +757,8 @@ mod tests {
             thread: std::thread::spawn(|| {}),
             samples: samples.clone(),
             recording: Arc::default(),
+            bluetooth: false,
+            opened_on_bluetooth: false,
         });
         let tap = capture.tap().expect("a recording is running");
         samples.lock().expect("audio state lock").push(0.2);
@@ -684,6 +767,27 @@ mod tests {
         assert_eq!(capture.stop().samples.len(), 5);
         assert!(tap.read_from(0).is_empty());
         assert_eq!(tap.read(0..1), None);
+    }
+
+    #[test]
+    fn offsets_the_tap_read_on_a_bluetooth_recording_map_onto_its_trimmed_clip() {
+        let capture = Capture::new("");
+        let live: Vec<f32> = [vec![0.0; 8_000], (1..=16_000).map(|i| i as f32 / 16_000.0).collect()].concat();
+        let samples = Arc::new(Mutex::new(live.clone()));
+        *capture.0.running.lock().expect("audio state lock") = Some(Running {
+            stop: mpsc::channel().0,
+            thread: std::thread::spawn(|| {}),
+            samples,
+            recording: Arc::default(),
+            bluetooth: false,
+            opened_on_bluetooth: true,
+        });
+        let cut = capture.tap().expect("a recording is running").read_from(0).len() - 4_000;
+        let clip = capture.stop();
+        assert!(clip.lead_trimmed() > 0, "the link's zeros were trimmed");
+        let offset = clip.live_to_trimmed_offset(cut).expect("a cut after the lead-in maps onto the clip");
+        assert_eq!(clip.samples[offset..], live[cut..], "the tail from the cut is the same audio, not a later one");
+        assert_eq!(clip.live_to_trimmed_offset(clip.lead_trimmed() - 1), None, "a cut inside the trim has no place");
     }
 
     #[test]
@@ -708,5 +812,96 @@ mod tests {
         let chosen = AutoOverrides::from([("AirPods".to_string(), true), ("C922".to_string(), false)]);
         assert!(!sticky_still_allowed("C922", &devices, &chosen), "the user turned it off");
         assert!(sticky_still_allowed("AirPods", &devices, &chosen));
+    }
+
+    #[test]
+    fn only_a_finished_bluetooth_recording_waits_for_its_tail() {
+        assert_eq!(tail_drain(true, true), Some(BLUETOOTH_TAIL));
+        assert_eq!(tail_drain(true, false), None, "a cancel stops at once");
+        assert_eq!(tail_drain(false, true), None, "a wired microphone stops at once");
+        assert_eq!(tail_drain(false, false), None);
+    }
+
+    #[test]
+    fn a_tail_drain_ends_when_the_tail_arrives_or_at_its_timeout() {
+        let samples = Arc::new(Mutex::new(vec![0.1; 1_000]));
+        let feeder = {
+            let samples = samples.clone();
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    samples.lock().unwrap().extend(vec![0.1; 1_600]);
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            })
+        };
+        let waited = drain_tail(&samples, Duration::from_millis(150), Duration::from_secs(5));
+        feeder.join().unwrap();
+        assert!(waited < Duration::from_secs(5), "returns once 150 ms of audio arrived");
+        assert!(samples.lock().unwrap().len() >= 1_000 + 2_400);
+
+        let stalled = Mutex::new(vec![0.1; 1_000]);
+        let waited = drain_tail(&stalled, Duration::from_millis(150), Duration::from_millis(30));
+        assert!(
+            waited >= Duration::from_millis(30) && waited < Duration::from_secs(1),
+            "a stalled stream waits out its timeout"
+        );
+    }
+
+    fn zeros_then_sound(zero_ms: usize, sound_ms: usize) -> Vec<f32> {
+        let mut samples = vec![0.0; zero_ms * 16];
+        samples.extend((0..sound_ms * 16).map(|i| if i % 2 == 0 { 0.2 } else { -0.2 }));
+        samples
+    }
+
+    #[test]
+    fn leading_zeros_are_trimmed_to_a_short_lead_in() {
+        let mut samples = zeros_then_sound(400, 500);
+        let trim = trim_leading_digital_silence(&mut samples, SAMPLE_RATE, MAX_LEADING_TRIM_MS);
+        assert_eq!(trim, LeadingTrim { first_nonzero_ms: Some(400), trimmed_ms: 380 });
+        assert_eq!(samples.len(), (20 + 500) * 16);
+        assert!(samples[..20 * 16].iter().all(|s| *s == 0.0), "the lead-in stays");
+        assert_eq!(samples[20 * 16], 0.2, "the first sound stays");
+    }
+
+    #[test]
+    fn a_short_lead_in_is_left_alone() {
+        let mut samples = zeros_then_sound(10, 200);
+        let trim = trim_leading_digital_silence(&mut samples, SAMPLE_RATE, MAX_LEADING_TRIM_MS);
+        assert_eq!(trim, LeadingTrim { first_nonzero_ms: Some(10), trimmed_ms: 0 });
+        assert_eq!(samples.len(), 210 * 16);
+    }
+
+    #[test]
+    fn leading_trim_stops_at_its_cap() {
+        let mut samples = zeros_then_sound(3_000, 200);
+        let trim = trim_leading_digital_silence(&mut samples, SAMPLE_RATE, MAX_LEADING_TRIM_MS);
+        assert_eq!(trim, LeadingTrim { first_nonzero_ms: Some(3_000), trimmed_ms: 1_500 });
+        assert_eq!(samples.len(), (1_500 + 200) * 16);
+    }
+
+    #[test]
+    fn a_buffer_of_zeros_only_is_kept_whole() {
+        let mut samples = vec![0.0; 16_000];
+        let trim = trim_leading_digital_silence(&mut samples, SAMPLE_RATE, MAX_LEADING_TRIM_MS);
+        assert_eq!(trim, LeadingTrim { first_nonzero_ms: None, trimmed_ms: 0 });
+        assert_eq!(samples.len(), 16_000);
+        let mut empty = Vec::new();
+        assert_eq!(trim_leading_digital_silence(&mut empty, SAMPLE_RATE, MAX_LEADING_TRIM_MS).trimmed_ms, 0);
+    }
+
+    #[test]
+    fn a_trimmed_bluetooth_clip_maps_live_offsets_onto_its_samples() {
+        let live = zeros_then_sound(400, 500);
+        let clip = bluetooth_clip(live.clone());
+        assert_eq!(clip.lead_trimmed(), 380 * 16);
+        assert_eq!(clip.lead_trimmed() + clip.samples.len(), live.len());
+        let cut = 600 * 16 + 1;
+        let mapped = clip.live_to_trimmed_offset(cut).expect("the cut lies in the kept audio");
+        assert_eq!(clip.samples[mapped..], live[cut..], "the tail is the same audio, not shifted");
+        assert_eq!(clip.live_to_trimmed_offset(100 * 16), None, "a cut in the trimmed lead falls back");
+
+        let all_zeros = bluetooth_clip(vec![0.0; 16_000]);
+        assert_eq!(all_zeros.lead_trimmed(), 0);
+        assert_eq!(all_zeros.live_to_trimmed_offset(8_000), Some(8_000));
     }
 }

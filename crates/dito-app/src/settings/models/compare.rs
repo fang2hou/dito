@@ -82,7 +82,7 @@ impl MicHold {
 impl Drop for MicHold {
     fn drop(&mut self) {
         if self.recording {
-            self.st.recorder.stop();
+            self.st.recorder.abort();
         }
         self.st.hotkeys.pause_starts(false);
     }

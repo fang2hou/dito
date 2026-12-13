@@ -15,6 +15,11 @@ use crate::transcription::{TranscriptionStatus, VoiceDetectors};
 pub trait Recorder: Send + Sync {
     fn start(&self) -> Result<(), RecorderError>;
     fn stop(&self) -> AudioClip;
+    /// The same clip as [`Recorder::stop`] for a recording that was cancelled or abandoned, without waiting for audio
+    /// still on its way from the device.
+    fn abort(&self) -> AudioClip {
+        self.stop()
+    }
     /// Smoothed input level 0..1 for the waveform.
     fn level(&self) -> f32;
     /// The samples of the recording in progress as they arrive, for recognizing finished spans while the user still
