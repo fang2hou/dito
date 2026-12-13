@@ -6,7 +6,7 @@ How to build, run, test and change Dito, for people and AI agents. Product behav
 
 | Tool | Purpose | Managed via |
 | --- | --- | --- |
-| Rust 1.99.1 with rustfmt and clippy | Compiler and checks | mise (`mise.toml`) |
+| Rust 1.100 with rustfmt, clippy and rust-analyzer | Compiler and checks | mise (`mise.toml`) |
 | Python 3.15, uv, ruff and ty | The `bench/` benchmark project | mise (`mise.toml`); packages through uv |
 | Apple Command Line Tools | macOS SDK and native compiler | `xcode-select --install` |
 | Xcode (optional) | Liquid Glass app icon compilation and preview | Xcode |
