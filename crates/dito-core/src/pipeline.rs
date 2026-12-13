@@ -17,6 +17,7 @@ use crate::provider::{AsrRequest, TextModel, TextRequest, Transcript};
 use crate::spoken_forms;
 use crate::store::{WordbookEntry, wordbook_terms};
 use crate::trace_log;
+use crate::transcript::join_chunks;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelinePhase {
@@ -268,7 +269,7 @@ async fn transcribe_rest(
     if let Some(transcript) = &tail_heard {
         parts.push((&transcript.text, tail.samples.len(), transcript.language.as_deref()));
     }
-    let joined = join_transcripts(parts.iter().map(|(text, ..)| *text));
+    let joined = join_chunks(parts.iter().map(|(text, ..)| *text));
     let reported = main_language(parts.iter().map(|&(_, samples, language)| (language, samples)));
     trace_log!(detected = ?reported, transcript = ?joined, "asr transcript");
     finish_transcript(joined, reported, wordbook, asr_ms, tail.duration_ms())
@@ -316,56 +317,6 @@ fn main_language<'a>(spans: impl Iterator<Item = (Option<&'a str>, usize)>) -> O
     }
     // The earliest language wins a tie.
     votes.iter().rev().max_by_key(|(.., total)| *total).map(|(_, language, _)| *language)
-}
-
-/// Joins the transcripts of consecutive spans. Text in a script written with spaces gets one at the seam, also after
-/// sentence punctuation (`Hello.` and `World` read `Hello. World`), while Japanese and Chinese join directly.
-pub(crate) fn join_transcripts<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
-    let mut joined = String::new();
-    for part in parts.into_iter().map(str::trim).filter(|part| !part.is_empty()) {
-        let spaced = joined.chars().next_back().is_some_and(|last| {
-            (is_spaced_word_char(last) || SPACED_AFTER.contains(&last)) && starts_spaced_word(part)
-        });
-        if spaced {
-            joined.push(' ');
-        }
-        joined.push_str(part);
-    }
-    joined
-}
-
-/// Whether `part` starts with a word of a spaced script, or with an opening bracket or quote before one.
-fn starts_spaced_word(part: &str) -> bool {
-    part.strip_prefix(OPENING).unwrap_or(part).chars().next().is_some_and(is_spaced_word_char)
-}
-
-/// Opening brackets and quotes that a word in a spaced script may start with.
-const OPENING: &[char] = &['(', '[', '{', '"', '\'', '\u{201c}', '\u{2018}'];
-
-/// Punctuation that a following word in a spaced script is separated from.
-const SPACED_AFTER: &[char] = &['.', ',', '!', '?', ';', ':', '%', ')', ']', '}', '"', '\'', '\u{201d}', '\u{2019}'];
-
-/// A letter or digit of a script that separates its words with spaces.
-fn is_spaced_word_char(c: char) -> bool {
-    c.is_alphanumeric() && !is_unspaced_script(c)
-}
-
-/// Japanese, Chinese and the other scripts written without spaces between words.
-fn is_unspaced_script(c: char) -> bool {
-    matches!(
-        c,
-        '\u{0e00}'..='\u{0eff}'
-            | '\u{1000}'..='\u{109f}'
-            | '\u{1780}'..='\u{17ff}'
-            | '\u{2e80}'..='\u{2fdf}'
-            | '\u{3000}'..='\u{30ff}'
-            | '\u{3100}'..='\u{31ff}'
-            | '\u{3400}'..='\u{4dbf}'
-            | '\u{4e00}'..='\u{9fff}'
-            | '\u{f900}'..='\u{faff}'
-            | '\u{ff00}'..='\u{ffef}'
-            | '\u{20000}'..='\u{3134f}'
-    )
 }
 
 /// Leaves `out` untouched when polishing is off. `spoken_lang` is the language the engine reported for the
@@ -1349,28 +1300,6 @@ mod tests {
         polish_text(&capture, job(Lang::Ja)).await.unwrap();
         let japanese = capture.0.lock().unwrap().0.clone();
         assert!(japanese.contains(prompts.ja.base.trim()), "the language is the caller's, never read from the text");
-    }
-
-    #[test]
-    fn transcripts_of_consecutive_spans_are_spaced_only_where_the_script_spaces_words() {
-        let join = |parts: &[&str]| join_transcripts(parts.iter().copied());
-        assert_eq!(join(&["Hello.", "World"]), "Hello. World");
-        assert_eq!(join(&["Hello", "world"]), "Hello world");
-        for mark in ["!", "?", ",", ";", ":"] {
-            assert_eq!(join(&[&format!("Yes{mark}"), "2 more"]), format!("Yes{mark} 2 more"));
-        }
-        assert_eq!(join(&["こんにちは。", "世界"]), "こんにちは。世界");
-        assert_eq!(join(&["会議は", "Slackで"]), "会議はSlackで");
-        assert_eq!(join(&["use Slack", "で連絡"]), "use Slackで連絡");
-        assert_eq!(join(&["OK,", "次へ"]), "OK,次へ");
-        assert_eq!(join(&["\u{4f60}\u{597d}\u{ff0c}", "\u{4e16}\u{754c}"]), "\u{4f60}\u{597d}\u{ff0c}\u{4e16}\u{754c}");
-        assert_eq!(join(&[" Привет", "мир "]), "Привет мир");
-        assert_eq!(join(&["", " ", "one", "", "two"]), "one two");
-        assert_eq!(join(&["Hello", "(world)"]), "Hello (world)");
-        assert_eq!(join(&["Done.", "\"Next,\" he said"]), "Done. \"Next,\" he said");
-        assert_eq!(join(&["See", "[1]"]), "See [1]");
-        assert_eq!(join(&["会議", "(資料)"]), "会議(資料)");
-        assert_eq!(join(&["Hi", "(会議)"]), "Hi(会議)", "a bracket before Japanese is joined as Japanese is");
     }
 
     #[test]
