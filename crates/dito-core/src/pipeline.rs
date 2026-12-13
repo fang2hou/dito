@@ -174,7 +174,7 @@ async fn polish(
         lang: out.lang,
     });
     let request = TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user };
-    let result = attempt_polish(engines, cfg, cancel, resolved, &request).await?;
+    let result = attempt_polish(engines, cfg, cancel, resolved, &request, "polish").await?;
     match result {
         Ok(Some(text)) => out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish")),
         Ok(None) => {}
@@ -188,7 +188,12 @@ async fn polish(
 /// hotword is only a hint to ASR and a style rule may spell `1on1` out again, so the transcript and the polished text
 /// both go through here, whether or not the wordbook is given to polish. A form scoped to a language is written only
 /// when the engine reported the transcript in that language.
-fn restore_written_forms(text: String, wordbook: &[WordbookEntry], lang: Option<Lang>, stage: &'static str) -> String {
+pub(crate) fn restore_written_forms(
+    text: String,
+    wordbook: &[WordbookEntry],
+    lang: Option<Lang>,
+    stage: &'static str,
+) -> String {
     let restored = match spoken_forms::normalize_entries(&text, wordbook, lang) {
         Cow::Borrowed(_) => None,
         Cow::Owned(restored) => Some(restored),
@@ -240,14 +245,14 @@ impl Recovery {
     }
 }
 
-enum ResolvedModel {
+pub(crate) enum ResolvedModel {
     First(std::sync::Arc<dyn TextModel>),
     Recovered(std::sync::Arc<dyn TextModel>),
     Skipped,
     Failed(ProviderError),
 }
 
-async fn resolve_polish_model(
+pub(crate) async fn resolve_polish_model(
     engines: &dyn Engines,
     cfg: &Config,
     cancel: &CancellationToken,
@@ -295,12 +300,14 @@ async fn resolve_polish_model(
     }
 }
 
-async fn attempt_polish(
+/// `what` names the stage in the debug log: `polish`, or another stage that shares the polish model and its retry.
+pub(crate) async fn attempt_polish(
     engines: &dyn Engines,
     cfg: &Config,
     cancel: &CancellationToken,
     resolved: ResolvedModel,
     request: &TextRequest<'_>,
+    what: &'static str,
 ) -> Result<ProviderResult<Option<String>>, PipelineError> {
     let (model, recovered) = match resolved {
         ResolvedModel::First(model) => (model, false),
@@ -309,7 +316,7 @@ async fn attempt_polish(
         ResolvedModel::Failed(error) => return Ok(Err(error)),
     };
     let first = if recovered {
-        match checked_attempt(cancel, model.as_ref(), request).await {
+        match checked_attempt(cancel, model.as_ref(), request, what).await {
             Err(cancelled) => {
                 trace_polish_retry(false, None);
                 return Err(cancelled);
@@ -317,7 +324,7 @@ async fn attempt_polish(
             Ok(first) => first,
         }
     } else {
-        checked_attempt(cancel, model.as_ref(), request).await?
+        checked_attempt(cancel, model.as_ref(), request, what).await?
     };
     if recovered {
         trace_polish_retry(first.is_ok(), first.as_ref().err().map(|error| error.kind));
@@ -325,7 +332,7 @@ async fn attempt_polish(
     }
     match first {
         Ok(text) => Ok(Ok(Some(text))),
-        Err(error) if error.is_retryable() => retry_polish(engines, cfg, cancel, model, request, error).await,
+        Err(error) if error.is_retryable() => retry_polish(engines, cfg, cancel, model, request, error, what).await,
         Err(error) => Ok(Err(error)),
     }
 }
@@ -337,6 +344,7 @@ async fn retry_polish(
     model: std::sync::Arc<dyn TextModel>,
     request: &TextRequest<'_>,
     error: ProviderError,
+    what: &'static str,
 ) -> Result<ProviderResult<Option<String>>, PipelineError> {
     let status = engines.text_model_status(cfg);
     let recovery = Recovery::of(status.as_ref());
@@ -346,13 +354,13 @@ async fn retry_polish(
     trace_log!(error = ?error.kind, engine_status = ?status, action = recovery.attempt_action(), "polish retry started");
     let operation = async {
         Ok(match recovery {
-            Recovery::Reuse => checked_attempt(cancel, model.as_ref(), request).await?,
+            Recovery::Reuse => checked_attempt(cancel, model.as_ref(), request, what).await?,
             Recovery::Preconnect => {
                 or_cancel(cancel, model.preconnect()).await?;
-                checked_attempt(cancel, model.as_ref(), request).await?
+                checked_attempt(cancel, model.as_ref(), request, what).await?
             }
             Recovery::Resolve => match or_cancel(cancel, engines.text_model(cfg)).await? {
-                Ok(Some(model)) => checked_attempt(cancel, model.as_ref(), request).await?,
+                Ok(Some(model)) => checked_attempt(cancel, model.as_ref(), request, what).await?,
                 Ok(None) => Err(error),
                 Err(recovery_error) => Err(recovery_error),
             },
@@ -406,12 +414,13 @@ async fn checked_attempt(
     cancel: &CancellationToken,
     text_model: &dyn TextModel,
     request: &TextRequest<'_>,
+    what: &'static str,
 ) -> Result<ProviderResult<String>, PipelineError> {
-    or_cancel(cancel, checked_polish(text_model, request)).await
+    or_cancel(cancel, checked_polish(text_model, request, what)).await
 }
 
-async fn checked_polish(text_model: &dyn TextModel, request: &TextRequest<'_>) -> ProviderResult<String> {
-    validate_polish_output(call_text_model(text_model, "polish", request).await?)
+async fn checked_polish(text_model: &dyn TextModel, request: &TextRequest<'_>, what: &str) -> ProviderResult<String> {
+    validate_polish_output(call_text_model(text_model, what, request).await?)
 }
 
 pub struct PolishJob<'a> {

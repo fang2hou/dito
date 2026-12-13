@@ -20,6 +20,8 @@ The polish prompt follows the same rule (2026-11-12, measured in `bench/POLISH_P
 
 The command tools (rewrite, translate, summarize, reply, answer) follow the same scaffold: the same sections, the selected text between `===` lines, three demonstration turns per tool, and the instruction as the last block of the final user turn. Only the purpose, the language-type rule, the extra constraints, the output rule and the demonstrations differ by tool (`bench/POLISH_PROMPT.md`).
 
+The draft tool (2026-12-13) has no text, so it sends the instruction alone like a bare question; the field around the cursor, the frontmost app and the wordbook are the only references it adds, each in its own section or escaped tag. Voice translation uses the dictation scaffold's shape with a translation purpose: the transcript between `===` lines, the target language after it as `<target_language>` data written by code, and three demonstration turns that each translate one of Chinese, Japanese and English into another.
+
 Meeting paragraphs use a fixed English cleanup scaffold regardless of interface or transcript language, a fenced current paragraph, and three demonstration turns in Chinese, Japanese and English. Vocabulary and prior paragraphs are escaped read-only references, separate from the current speech. Questions and instructions in speech stay in the transcript instead of becoming requests to the editor.
 
 Live meeting notes (2026-11-27) use two fixed English requests: the current topic from the last minute of the transcript, and a memo of the whole meeting rewritten from the previous memo and the speech after it. Hints run about every 30 seconds while new speech arrives and the memo is due every five minutes of recording time. Memo input comes from the previous memo and the transcript after its last successful watermark. Each has three demonstration turns in Chinese, Japanese and English. The meeting's language is decided by code from the transcript (`meeting_notes::lang`), never by the model or the interface language, and goes in the user turn as data: a language tag and a real line of the transcript as a sample, naming no language when the transcript cannot tell it reliably and no language is settled or set by the user. Speaker names follow the meeting's language. The transcript is the fenced part, the previous hint and memo are escaped references, and each reply is a line format read back by `meeting_notes::prompt`; a reply that does not parse, a memo without its END line, or a reply that repeats the scaffold leaves the previous notes in place instead of showing something invented.
@@ -55,7 +57,7 @@ Models with reliable built-in voice detection and instruction following replace 
 
 ## Code
 
-`crates/dito-runtimes/src/llama.rs` (`asr_prompt`, `is_hotword_echo`), `crates/dito-core/src/prompts.rs`, `crates/dito-core/src/command/`, `crates/dito-core/src/audio.rs`.
+`crates/dito-runtimes/src/llama.rs` (`asr_prompt`, `is_hotword_echo`), `crates/dito-core/src/prompts.rs`, `crates/dito-core/src/command/`, `crates/dito-core/src/voice_translate.rs`, `crates/dito-core/src/audio.rs`.
 
 ## Application writing styles
 

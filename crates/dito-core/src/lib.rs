@@ -26,6 +26,7 @@ pub mod time;
 pub mod trace;
 pub mod transcript;
 pub mod transcription;
+pub mod voice_translate;
 
 pub use time::unix_seconds;
 pub mod word_finder;

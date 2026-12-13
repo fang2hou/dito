@@ -14,6 +14,7 @@ How Dito decides what a spoken command asks for. The evidence behind every choic
 | Tools for `reply` and `ask` | Built: `reply` ends in the confirm window with Copy only, `ask` in the answer window |
 | The `none` intent | Nothing runs: the capsule shows a "not recognized" notice, sure or not (`design:hud/command`) |
 | Several steps per instruction | Not built |
+| `draft` tool and voice translation | Core only (`Tool::Draft`, `voice_translate`), unit tested; no intent, router head, shortcut or HUD state reaches them yet |
 
 This document covers the decision layer. The flow around it is in [ARCHITECTURE.md](ARCHITECTURE.md) under Command Flow.
 
@@ -163,6 +164,13 @@ Two things the layer cannot do yet, and one it now does:
 - **Plan several steps.** The router picks one intent per instruction, and its training data resolves "summarize and translate" to a single label by precedence. Steps could come from a second decision after each step, from a multi-label head, or from generating a plan. On these models generation was slower and less accurate than reading a decision, so this needs its own measurement before a design is chosen.
 - **Tell more intents apart.** A question is `ask`, a response to send is `reply`; a request to generate a plan or other new text is still `none` or `ask`. Each new intent needs training cases and a refit of the heads. The weak boundaries are polish, rewrite and summarize when one instruction names two of them (a third to a half of the out-of-fold errors), and misheard intent words.
 - **Reply stance.** The test cards label a reply's stance (accept, decline, ask back, thanks, given); the training data does not, so no head reads it yet.
+
+### Built ahead of routing
+
+Two building blocks exist in `dito-core` before the router can choose them. Neither changes the router prompt or the heads, and the app does not call either yet.
+
+- **Draft** (`Tool::Draft`, "help me write"). With nothing selected, the user describes a text to write: a message, an email, a reply, a note or a post. The tool takes the request shape of a bare question (`<instruction>` alone, no `===` block) with its own purpose and constraints: keep every fact the instruction states, invent no names, dates or commitments, no placeholders, the register of the kind of text, the language the instruction names or else the one it is spoken in. Unlike a bare question it reads the field around the cursor as `<surrounding_text>`, the frontmost app as one sentence in its purpose, and the wordbook as `<reference_vocabulary>`. `Tool::new` never returns it, since no intent maps to it; a caller builds it with `Tool::draft`. Routing to it needs a ninth intent, training cases and refitted heads, which today label such a request `none` or `ask`.
+- **Voice translation** (`voice_translate::run`). One clip is transcribed, its wordbook terms written as themselves, and translated straight into a target language the caller chooses, as a message the user can send. It is dictation with translation in place of polish, not a command: there is no instruction to route. Its trigger (a shortcut, a setting for the target, a HUD state) is not designed yet.
 
 ## Open
 

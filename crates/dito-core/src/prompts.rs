@@ -523,9 +523,10 @@ pub struct PolishPrompt {
 /// A line of its own before and after the transcript. The sections of the system prompt are named `#Section#`, and
 /// reference lists sit in escaped XML tags, so the three kinds of block cannot be taken for one another.
 pub(crate) const FENCE: &str = "===";
-/// Every section header and every tag that opens or closes a reference block, in the dictation scaffold and in the
-/// command tools (`command/prompt.rs`). A line of a reply that starts with one of them repeats the prompt.
-pub(crate) const SCAFFOLD_MARKERS: [&str; 19] = [
+/// Every section header and every tag that opens or closes a reference block, in the dictation scaffold, the command
+/// tools (`command/prompt.rs`) and voice translation (`voice_translate.rs`). A line of a reply that starts with one of
+/// them repeats the prompt.
+pub(crate) const SCAFFOLD_MARKERS: [&str; 21] = [
     "#Background#",
     "#Purpose#",
     "#Constraints#",
@@ -545,6 +546,8 @@ pub(crate) const SCAFFOLD_MARKERS: [&str; 19] = [
     "</after>",
     "<instruction>",
     "</instruction>",
+    "<target_language>",
+    "</target_language>",
 ];
 
 /// A demonstration turn written out as [`fence`] builds the real one. The text must hold no `===`.
