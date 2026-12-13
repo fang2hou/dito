@@ -171,6 +171,7 @@ def _add_intent_commands(commands: argparse._SubParsersAction[argparse.ArgumentP
     errors.add_argument("--parts", help="layer:pool list like 24:last,19:span (default: exported)")
     errors.add_argument("--mode", default=FIT_MODE)
 
+    add("draft", "where the app path puts the draft probe cases (data/intent/draft_probe.json)")
     add("confusion", "boundary pairs and confusion matrix of the selected heads on the test cases")
     add("oof", "training cases the selected head gets wrong out-of-fold")
     add("rounds", "round 1 against the current round: accuracy, intents, boundaries, McNemar")
@@ -234,7 +235,7 @@ def _intent(args: argparse.Namespace) -> int:
 
 def _intent_action(args: argparse.Namespace) -> int:
     from .intent import pipeline
-    from .intent.experiments import efficiency, errors, order, rounds, sweep
+    from .intent.experiments import draft, efficiency, errors, order, rounds, sweep
     from .intent.models import MODEL_KEYS, catalog_id
     from .intent.probe import runner
     from .intent.prompts import SHIPPED_VARIANT, VARIANTS
@@ -310,6 +311,8 @@ def _intent_action(args: argparse.Namespace) -> int:
                     report = fit_report.read_report(key, args.variant, chip)
                     parts = [(layer, pool) for layer, pool in report["chosen"]["exported"]["parts"]]
                 print(errors.errors_markdown(key, args.variant, parts, args.mode, chip))
+        case "draft":
+            print(draft.draft_markdown(keys, log=print))
         case "confusion":
             print(confusion.confusion_markdown(keys, SHIPPED_VARIANT, chip))
         case "rounds":

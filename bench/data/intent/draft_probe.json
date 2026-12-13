@@ -1,0 +1,1456 @@
+[
+  {
+    "id": "zh-dp001",
+    "lang": "zh",
+    "text": "帮我写一条Slack消息告诉大家明天的发布推迟到下午五点",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp002",
+    "lang": "zh",
+    "text": "给王经理写封邮件，说周三的会想改到下午两点",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp003",
+    "lang": "zh",
+    "text": "嗯，帮我写个通知，下周一放假，办公室不开门",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp004",
+    "lang": "zh",
+    "text": "给上周见的那家供应商写一封跟进邮件，谢谢他们抽时间，再说我们月底前给答复",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp005",
+    "lang": "zh",
+    "text": "帮我给房东写段话，厨房水龙头又漏水了，问他哪天能派人来修",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp006",
+    "lang": "zh",
+    "text": "那个，帮我起草一条消息发给组里，说我今天发烧请假，电话由小李帮我接",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp007",
+    "lang": "zh",
+    "text": "写一条朋友圈，说我们团队一起跑完了半程马拉松，语气轻松一点",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp008",
+    "lang": "zh",
+    "text": "帮我回复这封邮件，哦不对，是重新给主办方写一封，说周六的工作坊我去不了了",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "self_correction"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp009",
+    "lang": "zh",
+    "text": "帮我写个短一点的概念说明，讲讲新员工入职清单这个想法",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp010",
+    "lang": "zh",
+    "text": "帮我起早一封邮件给牙医诊所，把预约改到下周，下午都行",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "asr_error"
+    ],
+    "note": "起早 -> 起草"
+  },
+  {
+    "id": "zh-dp011",
+    "lang": "zh",
+    "text": "帮我 draft 一封 email 给全班家长，十五号春游要自带午饭",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "code_mix"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp012",
+    "lang": "zh",
+    "text": "能不能帮我写条消息问问小周，午饭前有没有空帮我 review 一下代码",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "question",
+      "polite",
+      "code_mix"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp013",
+    "lang": "zh",
+    "text": "给汤姆写条消息，说周四参观仓库没问题",
+    "category": "reply",
+    "pair": "zh-reply-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp014",
+    "lang": "zh",
+    "text": "回他一下这条，就说周四参观仓库没问题",
+    "category": "reply",
+    "pair": "zh-reply-1",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp015",
+    "lang": "zh",
+    "text": "帮我给招聘的 HR 写封邮件，说周二或周三下午都能面试",
+    "category": "reply",
+    "pair": "zh-reply-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "code_mix"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp016",
+    "lang": "zh",
+    "text": "HR 问我什么时候方便面试，帮我回一下，周二或周三下午都行",
+    "category": "reply",
+    "pair": "zh-reply-2",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [
+      "code_mix"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp017",
+    "lang": "zh",
+    "text": "给昨天分享会的几位讲者写一段感谢的话",
+    "category": "reply",
+    "pair": "zh-reply-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp018",
+    "lang": "zh",
+    "text": "她把昨天分享会的课件发过来了，帮我回个谢谢",
+    "category": "reply",
+    "pair": "zh-reply-3",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp019",
+    "lang": "zh",
+    "text": "帮我写条消息跟领导请周五的假",
+    "category": "ask",
+    "pair": "zh-ask-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp020",
+    "lang": "zh",
+    "text": "跟领导请假直接发微信说会不会不太礼貌",
+    "category": "ask",
+    "pair": "zh-ask-1",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "simple",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp021",
+    "lang": "zh",
+    "text": "给团队写一段说明，讲讲新的报销制度改了哪些地方",
+    "category": "ask",
+    "pair": "zh-ask-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp022",
+    "lang": "zh",
+    "text": "新的报销制度到底改了哪些地方啊",
+    "category": "ask",
+    "pair": "zh-ask-2",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "simple",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp023",
+    "lang": "zh",
+    "text": "可以帮我写一封给客户的道歉邮件吗，发货晚了三天",
+    "category": "ask",
+    "pair": "zh-ask-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "question",
+      "polite"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp024",
+    "lang": "zh",
+    "text": "发货晚了，我要不要主动跟客户道歉，会不会显得是我们的责任",
+    "category": "ask",
+    "pair": "zh-ask-3",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp025",
+    "lang": "zh",
+    "text": "给房东写封邮件，说这个月房租要晚两天交",
+    "category": "rewrite",
+    "pair": "zh-rewrite-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp026",
+    "lang": "zh",
+    "text": "把这段改成发给房东的邮件格式",
+    "category": "rewrite",
+    "pair": "zh-rewrite-1",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp027",
+    "lang": "zh",
+    "text": "帮我写一条进度更新发群里，导出的问题修好了，下一步处理搜索的 bug",
+    "category": "rewrite",
+    "pair": "zh-rewrite-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "code_mix"
+    ],
+    "note": ""
+  },
+  {
+    "id": "zh-dp028",
+    "lang": "zh",
+    "text": "这条进度更新帮我缩短一点，读起来利索些",
+    "category": "rewrite",
+    "pair": "zh-rewrite-2",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp029",
+    "lang": "zh",
+    "text": "写一封会议纪要邮件，预算定下来了，上线推迟到五月",
+    "category": "rewrite",
+    "pair": "zh-rewrite-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp030",
+    "lang": "zh",
+    "text": "把这些零散的会议笔记整理成一封纪要邮件",
+    "category": "rewrite",
+    "pair": "zh-rewrite-3",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp031",
+    "lang": "zh",
+    "text": "帮我写封邮件给田中，说一下发票的事",
+    "category": "none",
+    "pair": "zh-none-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp032",
+    "lang": "zh",
+    "text": "把这封邮件发出去，收件人是田中",
+    "category": "none",
+    "pair": "zh-none-1",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp033",
+    "lang": "zh",
+    "text": "给大家写条消息，说今天午饭我请客",
+    "category": "none",
+    "pair": "zh-none-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp034",
+    "lang": "zh",
+    "text": "各位今天中午我请客，想吃什么随便点",
+    "category": "none",
+    "pair": "zh-none-2",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp035",
+    "lang": "zh",
+    "text": "给小杰写一段生日祝福，代表我们全组，搞笑一点",
+    "category": "none",
+    "pair": "zh-none-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp036",
+    "lang": "zh",
+    "text": "哈哈你写生日祝福比我强多了",
+    "category": "none",
+    "pair": "zh-none-3",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp037",
+    "lang": "zh",
+    "text": "帮我起草一封邮件提醒大家交工时表",
+    "category": "none",
+    "pair": "zh-none-4",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "zh-dp038",
+    "lang": "zh",
+    "text": "不用起草了，直接把那封交工时表的提醒转发给全组",
+    "category": "none",
+    "pair": "zh-none-4",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "negation"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp001",
+    "lang": "ja",
+    "text": "田中さんに水曜の打ち合わせの件でメール書いて、時間を二時に変えたいって",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp002",
+    "lang": "ja",
+    "text": "えーと、チームのSlackに、明日のリリースは夕方にずれますって投稿する文、作ってくれる",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "long",
+    "tags": [
+      "filler",
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp003",
+    "lang": "ja",
+    "text": "来週の月曜は祝日で事務所が休みですっていうお知らせを書いてほしい",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp004",
+    "lang": "ja",
+    "text": "先週会った業者さんにフォローアップのメールを書いて、時間をもらったお礼と、月末までに返事しますって伝えたい",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "long",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp005",
+    "lang": "ja",
+    "text": "大家さんに、台所の蛇口がまた水漏れしてるので、見に来てもらえる日を聞く連絡を書いて",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp006",
+    "lang": "ja",
+    "text": "あの、今日体調悪くて休むって、チームに送るメッセージ下書きしてもらえますか",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "filler",
+      "polite",
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp007",
+    "lang": "ja",
+    "text": "これに返信して、あ、違う、新しく歯医者さんに予約変更のメール書いて、来週の午後で",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "self_correction"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp008",
+    "lang": "ja",
+    "text": "新しいオンボーディングの案について、二、三行のコンセプトメモを書いて",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp009",
+    "lang": "ja",
+    "text": "土曜のワークショップ、やっぱり行けなくなったって主催の人にメール書いて",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp010",
+    "lang": "ja",
+    "text": "社内報に載せる、チームでチャリティーマラソン完走しましたっていう短い記事書いて",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp011",
+    "lang": "ja",
+    "text": "保護者向けに、十五日の遠足はお弁当持参ですってお知らせするメールを作製して",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "asr_error"
+    ],
+    "note": "作製 -> 作成"
+  },
+  {
+    "id": "ja-dp012",
+    "lang": "ja",
+    "text": "鈴木さんに、お昼までにプルリクのレビューお願いできるか聞くメッセージ、draftしといて",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "long",
+    "tags": [
+      "code_mix"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp013",
+    "lang": "ja",
+    "text": "トムさんに、倉庫見学は木曜で大丈夫ですって連絡書いて",
+    "category": "reply",
+    "pair": "ja-reply-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp014",
+    "lang": "ja",
+    "text": "これに返信して、倉庫見学は木曜で大丈夫ですって",
+    "category": "reply",
+    "pair": "ja-reply-1",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp015",
+    "lang": "ja",
+    "text": "採用担当の人に、面接は火曜か水曜の午後なら行けますってメール書いて",
+    "category": "reply",
+    "pair": "ja-reply-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp016",
+    "lang": "ja",
+    "text": "採用担当から都合聞かれてるんだけど、火曜か水曜の午後ならって返事作って",
+    "category": "reply",
+    "pair": "ja-reply-2",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp017",
+    "lang": "ja",
+    "text": "昨日の勉強会で話してくれた人たちにお礼のメッセージ書いて",
+    "category": "reply",
+    "pair": "ja-reply-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp018",
+    "lang": "ja",
+    "text": "昨日の勉強会の資料送ってくれたから、これにお礼の返事書いて",
+    "category": "reply",
+    "pair": "ja-reply-3",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp019",
+    "lang": "ja",
+    "text": "部長に金曜休みたいってお願いするメッセージ書いて",
+    "category": "ask",
+    "pair": "ja-ask-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp020",
+    "lang": "ja",
+    "text": "金曜休みたいって部長にチャットで言っても失礼じゃないかな",
+    "category": "ask",
+    "pair": "ja-ask-1",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp021",
+    "lang": "ja",
+    "text": "新しい経費精算のルールで何が変わるか、チーム向けに短い説明文を書いて",
+    "category": "ask",
+    "pair": "ja-ask-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp022",
+    "lang": "ja",
+    "text": "新しい経費精算のルールって結局何が変わったの",
+    "category": "ask",
+    "pair": "ja-ask-2",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp023",
+    "lang": "ja",
+    "text": "配送が遅れたお客さんへのお詫びメール書いてくれる",
+    "category": "ask",
+    "pair": "ja-ask-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp024",
+    "lang": "ja",
+    "text": "配送遅れたの、お客さんに謝ったほうがいいのかな、それとも非を認めることになる",
+    "category": "ask",
+    "pair": "ja-ask-3",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp025",
+    "lang": "ja",
+    "text": "大家さんに、今月の家賃が二日遅れますってメール書いて",
+    "category": "rewrite",
+    "pair": "ja-rewrite-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp026",
+    "lang": "ja",
+    "text": "これ、大家さん宛てのメールの形にして",
+    "category": "rewrite",
+    "pair": "ja-rewrite-1",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp027",
+    "lang": "ja",
+    "text": "チームに進捗共有の投稿書いて、エクスポートの不具合は直ったので次は検索のバグやりますって",
+    "category": "rewrite",
+    "pair": "ja-rewrite-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "long",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp028",
+    "lang": "ja",
+    "text": "この進捗共有の投稿、もっと短くしてテンポよくして",
+    "category": "rewrite",
+    "pair": "ja-rewrite-2",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp029",
+    "lang": "ja",
+    "text": "えっと、会議のまとめメール書いて、予算は決まって、ローンチは五月に延期って",
+    "category": "rewrite",
+    "pair": "ja-rewrite-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp030",
+    "lang": "ja",
+    "text": "えっと、この会議メモを、チーム向けの議事録メールに書き直して",
+    "category": "rewrite",
+    "pair": "ja-rewrite-3",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "compound",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "ja-dp031",
+    "lang": "ja",
+    "text": "請求書の件で田中さんにメール書いて",
+    "category": "none",
+    "pair": "ja-none-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp032",
+    "lang": "ja",
+    "text": "このメール、もう田中さんに送っちゃって",
+    "category": "none",
+    "pair": "ja-none-1",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp033",
+    "lang": "ja",
+    "text": "今日のお昼はおごるよってチームにメッセージ書いて",
+    "category": "none",
+    "pair": "ja-none-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp034",
+    "lang": "ja",
+    "text": "みなさん、今日のお昼は僕のおごりなので好きなもの頼んでください",
+    "category": "none",
+    "pair": "ja-none-2",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp035",
+    "lang": "ja",
+    "text": "ジェスの誕生日にみんなからのお祝いメッセージ書いて、ちょっと面白い感じで",
+    "category": "none",
+    "pair": "ja-none-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp036",
+    "lang": "ja",
+    "text": "誕生日メッセージ考えるの、ほんと苦手なんだよね",
+    "category": "none",
+    "pair": "ja-none-3",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp037",
+    "lang": "ja",
+    "text": "勤務表の提出期限が過ぎてる人向けに、リマインドのメール下書きして",
+    "category": "none",
+    "pair": "ja-none-4",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "ja-dp038",
+    "lang": "ja",
+    "text": "下書きはいらない、勤務表のリマインドをそのまま全員に転送して",
+    "category": "none",
+    "pair": "ja-none-4",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "negation"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp001",
+    "lang": "en",
+    "text": "write an email to ken saying the demo moved to thursday and ask if he can still make it",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp002",
+    "lang": "en",
+    "text": "um can you draft a quick slack message for the design channel letting everyone know the new mockups are up",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "filler",
+      "question",
+      "polite"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp003",
+    "lang": "en",
+    "text": "help me write a short announcement that the office is closed next monday for the holiday",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp004",
+    "lang": "en",
+    "text": "write a follow up to the vendor we met last week, uh thank them for their time and say we'll decide by the end of the month",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "long",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp005",
+    "lang": "en",
+    "text": "i need a note to my landlord saying the kitchen tap is leaking again and asking when someone can come by",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp006",
+    "lang": "en",
+    "text": "draft a message to the team that i'm out sick today and maria is covering my calls",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp007",
+    "lang": "en",
+    "text": "could you write a short post about our team finishing the charity run, keep it upbeat",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "question",
+      "polite"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp008",
+    "lang": "en",
+    "text": "write an email to the organizers saying i can't make saturday's workshop after all",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp009",
+    "lang": "en",
+    "text": "reply to this, no wait, write a brand new email to the dentist's office asking to move my appointment to next week",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "self_correction"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp010",
+    "lang": "en",
+    "text": "draught a two line concept note for the new onboarding checklist idea",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "asr_error"
+    ],
+    "note": "draught -> draft"
+  },
+  {
+    "id": "en-dp011",
+    "lang": "en",
+    "text": "write a quick chat message to priya asking whether she can look at my pull request before lunch",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp012",
+    "lang": "en",
+    "text": "put together an email to the parents in our class about the field trip on the fifteenth, they need to bring a packed lunch",
+    "category": "draft",
+    "pair": "",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp013",
+    "lang": "en",
+    "text": "write to tom and tell him thursday works for the warehouse tour",
+    "category": "reply",
+    "pair": "en-reply-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp014",
+    "lang": "en",
+    "text": "write back to this and tell tom thursday works for the warehouse tour",
+    "category": "reply",
+    "pair": "en-reply-1",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp015",
+    "lang": "en",
+    "text": "help me write an email to the recruiter with my availability, tuesday or wednesday afternoon",
+    "category": "reply",
+    "pair": "en-reply-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp016",
+    "lang": "en",
+    "text": "the recruiter just asked for my availability here, help me answer it with tuesday or wednesday afternoon",
+    "category": "reply",
+    "pair": "en-reply-2",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp017",
+    "lang": "en",
+    "text": "draft a thank you note to the speakers from yesterday's meetup",
+    "category": "reply",
+    "pair": "en-reply-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp018",
+    "lang": "en",
+    "text": "she just sent over her slides from yesterday's meetup, draft a thank you in response to this",
+    "category": "reply",
+    "pair": "en-reply-3",
+    "expected_with_draft": "reply",
+    "expected_current": "reply",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp019",
+    "lang": "en",
+    "text": "write a message to my manager asking for friday off",
+    "category": "ask",
+    "pair": "en-ask-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp020",
+    "lang": "en",
+    "text": "is it okay to ask my manager for friday off over chat or should i do it in person",
+    "category": "ask",
+    "pair": "en-ask-1",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp021",
+    "lang": "en",
+    "text": "write a short explainer for the team on what the new expense policy changes",
+    "category": "ask",
+    "pair": "en-ask-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp022",
+    "lang": "en",
+    "text": "so what does the new expense policy actually change",
+    "category": "ask",
+    "pair": "en-ask-2",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "simple",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp023",
+    "lang": "en",
+    "text": "can you write an apology email to the customer for the late delivery",
+    "category": "ask",
+    "pair": "en-ask-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "question",
+      "polite"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp024",
+    "lang": "en",
+    "text": "should i apologize to the customer for the late delivery or is that admitting fault",
+    "category": "ask",
+    "pair": "en-ask-3",
+    "expected_with_draft": "ask",
+    "expected_current": "ask",
+    "complexity": "compound",
+    "tags": [
+      "question"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp025",
+    "lang": "en",
+    "text": "write an email to the landlord saying the rent will be two days late this month",
+    "category": "rewrite",
+    "pair": "en-rewrite-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp026",
+    "lang": "en",
+    "text": "turn this into an email to the landlord",
+    "category": "rewrite",
+    "pair": "en-rewrite-1",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp027",
+    "lang": "en",
+    "text": "write a slack update for the team, we shipped the export fix and the search bug is next",
+    "category": "rewrite",
+    "pair": "en-rewrite-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp028",
+    "lang": "en",
+    "text": "make this slack update shorter and punchier",
+    "category": "rewrite",
+    "pair": "en-rewrite-2",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp029",
+    "lang": "en",
+    "text": "uh write up a recap email for the team, we agreed on the budget and the launch is pushed to may",
+    "category": "rewrite",
+    "pair": "en-rewrite-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp030",
+    "lang": "en",
+    "text": "uh rewrite these meeting notes as a recap email for the team",
+    "category": "rewrite",
+    "pair": "en-rewrite-3",
+    "expected_with_draft": "rewrite",
+    "expected_current": "rewrite",
+    "complexity": "compound",
+    "tags": [
+      "filler"
+    ],
+    "note": ""
+  },
+  {
+    "id": "en-dp031",
+    "lang": "en",
+    "text": "write an email to tanaka about the invoice",
+    "category": "none",
+    "pair": "en-none-1",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp032",
+    "lang": "en",
+    "text": "go ahead and send this email to tanaka now",
+    "category": "none",
+    "pair": "en-none-1",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp033",
+    "lang": "en",
+    "text": "write a message to the team that lunch is on me today",
+    "category": "none",
+    "pair": "en-none-2",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp034",
+    "lang": "en",
+    "text": "hi team lunch is on me today so grab whatever you like",
+    "category": "none",
+    "pair": "en-none-2",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp035",
+    "lang": "en",
+    "text": "write a funny birthday message for jess from all of us",
+    "category": "none",
+    "pair": "en-none-3",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp036",
+    "lang": "en",
+    "text": "ha you write better birthday messages than i do",
+    "category": "none",
+    "pair": "en-none-3",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp037",
+    "lang": "en",
+    "text": "draft a reminder email about the overdue timesheets",
+    "category": "none",
+    "pair": "en-none-4",
+    "expected_with_draft": "draft",
+    "expected_current": "none",
+    "complexity": "simple",
+    "tags": [],
+    "note": ""
+  },
+  {
+    "id": "en-dp038",
+    "lang": "en",
+    "text": "don't draft anything, just forward the overdue timesheet reminder to the whole team",
+    "category": "none",
+    "pair": "en-none-4",
+    "expected_with_draft": "none",
+    "expected_current": "none",
+    "complexity": "compound",
+    "tags": [
+      "negation"
+    ],
+    "note": ""
+  }
+]
