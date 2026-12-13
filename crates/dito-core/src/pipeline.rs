@@ -12,12 +12,19 @@ use crate::factory::Engines;
 use crate::health::EngineStatus;
 use crate::i18n::Lang;
 use crate::polish_tier::{PolishTier, select_tier};
-use crate::prompts::{AppTarget, FENCE, PromptInput, Prompts, SCAFFOLD_MARKERS, build_prompt, detect_lang};
+use crate::prompts::{
+    AppTarget, FENCE, PolishPrompt, PromptInput, Prompts, SCAFFOLD_MARKERS, build_prompt, detect_lang,
+};
 use crate::provider::{AsrRequest, TextModel, TextRequest, Transcript};
 use crate::spoken_forms;
 use crate::store::{WordbookEntry, wordbook_terms};
+use crate::surrounding::Surrounding;
 use crate::trace_log;
 use crate::transcript::join_chunks;
+
+mod echo;
+
+pub(crate) use echo::detect_context_echo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PipelinePhase {
@@ -75,6 +82,9 @@ pub struct PipelineJob<'a> {
     /// Spans at the start of `clip` already recognized while it was recorded. `None` (a retry, a history entry, a
     /// dictation without them) recognizes the whole clip.
     pub pre: Option<&'a PreTranscript>,
+    /// The text around the cursor when the dictation started, uncut. Polish gets it, within a budget, as reference
+    /// only; a retry and a history entry polished again have none.
+    pub context: Option<Surrounding>,
     /// The bundle id of the app the dictation is for, which tiered polish matches; empty when unknown.
     pub bundle_id: &'a str,
 }
@@ -338,24 +348,46 @@ async fn polish(
     let started = Instant::now();
     let input_chars = out.raw.chars().count();
     on_phase(PipelinePhase::Polishing { input_chars, started });
-    let prompt = build_prompt(&PromptInput {
-        prompts: &cfg.prompts,
-        target: job.target.clone(),
-        text: &out.raw,
-        wordbook: polish_wordbook(cfg, &wordbook_terms(job.wordbook)),
-        lang: out.lang,
-    });
-    let request = TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user };
-    let tier = select_tier(&cfg.polish.escalation, cfg.primary_text_model().as_ref(), input_chars, job.bundle_id);
-    if let Some((text, label)) = secondary_polish(engines, cfg, tier, cancel, &request).await? {
-        out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish"));
-        out.secondary_label = Some(label);
-        out.polish_ms = started.elapsed().as_millis() as u64;
-        return Ok(());
+    let terms = wordbook_terms(job.wordbook);
+    let context = job.context.as_ref().and_then(|context| context.fit_dictation(&out.raw));
+    if let Some(read) = &job.context {
+        trace_log!(read_chars = read.chars(), sent_chars = context.as_ref().map(Surrounding::chars), "cursor context");
     }
+    let prompt_with = |context| {
+        build_prompt(&PromptInput {
+            prompts: &cfg.prompts,
+            target: job.target.clone(),
+            text: &out.raw,
+            wordbook: polish_wordbook(cfg, &terms),
+            lang: out.lang,
+            context,
+        })
+    };
+    let plain = prompt_with(None);
+    let with_context = context.as_ref().map(|context| prompt_with(Some(context)));
+    let plain_request = text_request(&plain);
+    let first = match (&with_context, &context) {
+        (Some(prompt), Some(context)) => {
+            FirstAttempt { request: text_request(prompt), guard: Some(EchoGuard { transcript: &out.raw, context }) }
+        }
+        _ => FirstAttempt { request: text_request(&plain), guard: None },
+    };
+    let tier = select_tier(&cfg.polish.escalation, cfg.primary_text_model().as_ref(), input_chars, job.bundle_id);
+    // The target gets the context and its guard like the text model would. An output it got wrong with the context
+    // sends the text model the request without it, so an echo costs two calls at most.
+    let first = match secondary_polish(engines, cfg, tier, cancel, &first).await? {
+        Secondary::Polished { text, label } => {
+            out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish"));
+            out.secondary_label = Some(label);
+            out.polish_ms = started.elapsed().as_millis() as u64;
+            return Ok(());
+        }
+        Secondary::Declined => first,
+        Secondary::RejectedWithContext => FirstAttempt { request: text_request(&plain), guard: None },
+    };
     let primary_started = Instant::now();
     let resolved = resolve_polish_model(engines, cfg, cancel).await?;
-    let result = attempt_polish(engines, cfg, cancel, resolved, &request, "polish").await?;
+    let result = attempt_polish(engines, cfg, cancel, resolved, &first, &plain_request, "polish").await?;
     match result {
         Ok(Some(text)) => out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish")),
         Ok(None) => {}
@@ -365,7 +397,21 @@ async fn polish(
     Ok(())
 }
 
-/// One attempt with the tiered polish target, returning its text and engine label. `None` hands the run to the text
+fn text_request(prompt: &PolishPrompt) -> TextRequest<'_> {
+    TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user }
+}
+
+/// How the one attempt with the tiered polish target went.
+enum Secondary {
+    /// The target's text, and its engine label.
+    Polished { text: String, label: String },
+    /// The text model polishes as it would without tiered polish.
+    Declined,
+    /// The target's output went wrong with the cursor context: the text model polishes without it.
+    RejectedWithContext,
+}
+
+/// One attempt with the tiered polish target. Anything but [`Secondary::Polished`] hands the run to the text
 /// model: the run stays on the primary tier, the target is gone, a local target is not running (loading a second
 /// model mid-dictation is not for a run to decide, ADR-0002), or the target fails. Only cancellation ends the run
 /// here. The trace names the tier, the reason and the error kind, never the text (ADR-0008).
@@ -374,18 +420,18 @@ async fn secondary_polish(
     cfg: &Config,
     tier: PolishTier,
     cancel: &CancellationToken,
-    request: &TextRequest<'_>,
-) -> Result<Option<(String, String)>, PipelineError> {
-    let PolishTier::Secondary { reason } = tier else { return Ok(None) };
+    first: &FirstAttempt<'_>,
+) -> Result<Secondary, PipelineError> {
+    let PolishTier::Secondary { reason } = tier else { return Ok(Secondary::Declined) };
     let Some(engine) = cfg.escalation_engine() else {
         trace_log!(?reason, "secondary polish skipped, its target no longer exists");
-        return Ok(None);
+        return Ok(Secondary::Declined);
     };
     if engine.source == Source::Local {
         let status = engines.text_model_status_for(&engine);
         if status != Some(EngineStatus::Running) {
             trace_log!(?reason, engine_status = ?status, "secondary polish skipped, its local model is not running");
-            return Ok(None);
+            return Ok(Secondary::Declined);
         }
     }
     let label = engine.label();
@@ -401,13 +447,22 @@ async fn secondary_polish(
                 elapsed_ms = elapsed_ms(),
                 "secondary polish unavailable, the text model polishes"
             );
-            return Ok(None);
+            return Ok(Secondary::Declined);
         }
     };
-    match checked_attempt(cancel, model.as_ref(), request, "secondary polish").await? {
+    match guarded_attempt(cancel, model.as_ref(), first, "secondary polish").await? {
         Ok(text) => {
             trace_log!(?reason, elapsed_ms = elapsed_ms(), "secondary polish finished");
-            Ok(Some((text, label)))
+            Ok(Secondary::Polished { text, label })
+        }
+        Err(error) if first.guard.is_some() && error.kind == ErrorKind::BadResponse => {
+            trace_log!(
+                ?reason,
+                error = ?error.kind,
+                elapsed_ms = elapsed_ms(),
+                "secondary polish output rejected with cursor context, the text model polishes without it"
+            );
+            Ok(Secondary::RejectedWithContext)
         }
         Err(error) => {
             trace_log!(
@@ -416,7 +471,7 @@ async fn secondary_polish(
                 elapsed_ms = elapsed_ms(),
                 "secondary polish failed, the text model polishes"
             );
-            Ok(None)
+            Ok(Secondary::Declined)
         }
     }
 }
@@ -537,13 +592,29 @@ pub(crate) async fn resolve_polish_model(
     }
 }
 
-/// `what` names the stage in the debug log: `polish`, or another stage that shares the polish model and its retry.
+/// The first polish request of a dictation, with the cursor context when it has one.
+pub(crate) struct FirstAttempt<'a> {
+    pub(crate) request: TextRequest<'a>,
+    /// Set when the request carries cursor context: an output that copies it is rejected like a leaked scaffold.
+    pub(crate) guard: Option<EchoGuard<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct EchoGuard<'a> {
+    transcript: &'a str,
+    context: &'a Surrounding,
+}
+
+/// `retry` is what a second attempt sends: the request without cursor context, so an output that leaked the scaffold
+/// or copied the context is polished once more without the context that may have caused it. `what` names the stage in
+/// the debug log: `polish`, or another stage that shares the polish model and its retry.
 pub(crate) async fn attempt_polish(
     engines: &dyn Engines,
     cfg: &Config,
     cancel: &CancellationToken,
     resolved: ResolvedModel,
-    request: &TextRequest<'_>,
+    first: &FirstAttempt<'_>,
+    retry: &TextRequest<'_>,
     what: &'static str,
 ) -> Result<ProviderResult<Option<String>>, PipelineError> {
     let (model, recovered) = match resolved {
@@ -552,8 +623,8 @@ pub(crate) async fn attempt_polish(
         ResolvedModel::Skipped => return Ok(Ok(None)),
         ResolvedModel::Failed(error) => return Ok(Err(error)),
     };
-    let first = if recovered {
-        match checked_attempt(cancel, model.as_ref(), request, what).await {
+    let first_result = if recovered {
+        match guarded_attempt(cancel, model.as_ref(), first, what).await {
             Err(cancelled) => {
                 trace_polish_retry(false, None);
                 return Err(cancelled);
@@ -561,17 +632,56 @@ pub(crate) async fn attempt_polish(
             Ok(first) => first,
         }
     } else {
-        checked_attempt(cancel, model.as_ref(), request, what).await?
+        guarded_attempt(cancel, model.as_ref(), first, what).await?
     };
     if recovered {
-        trace_polish_retry(first.is_ok(), first.as_ref().err().map(|error| error.kind));
-        return Ok(first.map(Some));
+        // The recovery was the retry, except for a context the output went wrong with: that is dropped once more.
+        let result = match first_result {
+            Err(error) if first.guard.is_some() && error.kind == ErrorKind::BadResponse => {
+                trace_log!(%error, "polish output rejected with cursor context, polishing again without it");
+                match checked_attempt(cancel, model.as_ref(), retry, what).await {
+                    Ok(result) => result,
+                    Err(cancelled) => {
+                        trace_polish_retry(false, None);
+                        return Err(cancelled);
+                    }
+                }
+            }
+            result => result,
+        };
+        trace_polish_retry(result.is_ok(), result.as_ref().err().map(|error| error.kind));
+        return Ok(result.map(Some));
     }
-    match first {
+    match first_result {
         Ok(text) => Ok(Ok(Some(text))),
-        Err(error) if error.is_retryable() => retry_polish(engines, cfg, cancel, model, request, error, what).await,
+        Err(error) if error.is_retryable() => {
+            if first.guard.is_some() {
+                if error.kind == ErrorKind::BadResponse {
+                    trace_log!(%error, "polish output rejected with cursor context, polishing again without it");
+                } else {
+                    trace_log!(%error, "polish request with cursor context failed, retrying without it");
+                }
+            }
+            retry_polish(engines, cfg, cancel, model, retry, error, what).await
+        }
         Err(error) => Ok(Err(error)),
     }
+}
+
+async fn guarded_attempt(
+    cancel: &CancellationToken,
+    text_model: &dyn TextModel,
+    first: &FirstAttempt<'_>,
+    what: &'static str,
+) -> Result<ProviderResult<String>, PipelineError> {
+    let result = checked_attempt(cancel, text_model, &first.request, what).await?;
+    Ok(match (result, first.guard) {
+        (Ok(text), Some(guard)) if detect_context_echo(guard.transcript, &text, guard.context) => {
+            trace_log!(output_chars = text.chars().count(), "polish output copied the cursor context");
+            Err(ProviderError::retryable(ErrorKind::BadResponse, "polish output copied the cursor context"))
+        }
+        (result, _) => result,
+    })
 }
 
 async fn retry_polish(
@@ -679,7 +789,7 @@ pub fn polish_wordbook<'a>(cfg: &Config, words: &'a [String]) -> &'a [String] {
 /// Prompts page preview all use it.
 pub async fn polish_text(text_model: &dyn TextModel, job: PolishJob<'_>) -> ProviderResult<String> {
     let PolishJob { prompts, target: style, text, wordbook, lang } = job;
-    let prompt = build_prompt(&PromptInput { prompts, target: style, lang, text, wordbook });
+    let prompt = build_prompt(&PromptInput { prompts, target: style, lang, text, wordbook, context: None });
     call_text_model(
         text_model,
         "polish",
@@ -759,7 +869,7 @@ mod tests {
         run(
             e,
             cfg,
-            &PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
+            &PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: None, context: None, bundle_id: "" },
             &|_| {},
             &CancellationToken::new(),
         )
@@ -773,7 +883,14 @@ mod tests {
         let out = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
+            &PipelineJob {
+                clip: &tone(),
+                target: AppTarget::General,
+                wordbook: &[],
+                pre: None,
+                context: None,
+                bundle_id: "",
+            },
             &|p| phases.lock().unwrap().push(p),
             &CancellationToken::new(),
         )
@@ -1056,7 +1173,14 @@ mod tests {
         let r = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
+            &PipelineJob {
+                clip: &tone(),
+                target: AppTarget::General,
+                wordbook: &[],
+                pre: None,
+                context: None,
+                bundle_id: "",
+            },
             &on_phase,
             &cancel,
         )
@@ -1088,7 +1212,14 @@ mod tests {
         let result = run(
             &e,
             &Config::default(),
-            &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook: &[], pre: None, bundle_id: "" },
+            &PipelineJob {
+                clip: &tone(),
+                target: AppTarget::General,
+                wordbook: &[],
+                pre: None,
+                context: None,
+                bundle_id: "",
+            },
             &|_| {},
             &cancel,
         )
@@ -1113,7 +1244,14 @@ mod tests {
             run(
                 e,
                 cfg,
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None, bundle_id: "" },
+                &PipelineJob {
+                    clip: &tone(),
+                    target: AppTarget::General,
+                    wordbook,
+                    pre: None,
+                    context: None,
+                    bundle_id: "",
+                },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1155,7 +1293,14 @@ mod tests {
         let out = run(
             &e,
             &cfg,
-            &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None, bundle_id: "" },
+            &PipelineJob {
+                clip: &clip,
+                target: AppTarget::General,
+                wordbook: &dict,
+                pre: None,
+                context: None,
+                bundle_id: "",
+            },
             &|_| {},
             &CancellationToken::new(),
         )
@@ -1191,7 +1336,14 @@ mod tests {
             run(
                 &e,
                 &Config::default(),
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None, bundle_id: "" },
+                &PipelineJob {
+                    clip: &tone(),
+                    target: AppTarget::General,
+                    wordbook,
+                    pre: None,
+                    context: None,
+                    bundle_id: "",
+                },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1232,7 +1384,14 @@ mod tests {
             run(
                 &e,
                 &Config::default(),
-                &PipelineJob { clip: &tone(), target: AppTarget::General, wordbook, pre: None, bundle_id: "" },
+                &PipelineJob {
+                    clip: &tone(),
+                    target: AppTarget::General,
+                    wordbook,
+                    pre: None,
+                    context: None,
+                    bundle_id: "",
+                },
                 &|_| {},
                 &CancellationToken::new(),
             )
@@ -1267,7 +1426,14 @@ mod tests {
         let e = FixedEngines::new(Arc::new(MockTranscriber::new("Acme")), spy.clone());
         let dict = [WordbookEntry::plain("Acme")];
         let clip = tone();
-        let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &dict, pre: None, bundle_id: "" };
+        let job = PipelineJob {
+            clip: &clip,
+            target: AppTarget::General,
+            wordbook: &dict,
+            pre: None,
+            context: None,
+            bundle_id: "",
+        };
         let mut cfg = Config::default();
         run(&e, &cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap();
         assert!(!spy.0.lock().unwrap().contains("<reference_vocabulary>"));
@@ -1302,6 +1468,182 @@ mod tests {
         assert!(japanese.contains(prompts.ja.base.trim()), "the language is the caller's, never read from the text");
     }
 
+    /// Answers each request with the next scripted reply and keeps every request it was sent.
+    struct Turns {
+        replies: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
+        seen: std::sync::Mutex<Vec<Seen>>,
+    }
+
+    #[derive(Clone, Debug)]
+    struct Seen {
+        system: String,
+        examples: &'static [crate::provider::Example],
+        user: String,
+    }
+
+    impl Seen {
+        /// Whether the request carried cursor context anywhere: the rule, the demonstrations or the block.
+        fn has_context(&self) -> bool {
+            self.system.contains("#Context#")
+                || self.examples.iter().any(|example| example.said.contains("<surrounding_text>"))
+                || self.user.contains("<surrounding_text>")
+        }
+    }
+
+    impl Turns {
+        fn new(replies: impl IntoIterator<Item = &'static str>) -> Arc<Self> {
+            Arc::new(Self { replies: std::sync::Mutex::new(replies.into_iter().collect()), seen: Default::default() })
+        }
+
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TextModel for Turns {
+        async fn polish(&self, r: &TextRequest<'_>) -> ProviderResult<String> {
+            let seen = Seen { system: r.system.to_string(), examples: r.examples, user: r.text.to_string() };
+            self.seen.lock().unwrap().push(seen);
+            Ok(self.replies.lock().unwrap().pop_front().expect("a scripted reply").to_string())
+        }
+    }
+
+    async fn dictate_with_context(heard: &'static str, model: Arc<Turns>, context: Surrounding) -> Output {
+        let e = FixedEngines::new(Arc::new(MockTranscriber::new(heard)), model);
+        let job = PipelineJob {
+            clip: &tone(),
+            target: AppTarget::General,
+            wordbook: &[],
+            pre: None,
+            context: Some(context),
+            bundle_id: "",
+        };
+        run(&e, &Config::default(), &job, &|_| {}, &CancellationToken::new()).await.unwrap()
+    }
+
+    fn greeting() -> Surrounding {
+        Surrounding::Around { before: "Dear Mr. Smith, thank you for the quick reply.\n".into(), after: String::new() }
+    }
+
+    #[tokio::test]
+    async fn cursor_context_reaches_polish_as_reference() {
+        let model = Turns::new(["I will send the report tomorrow, Mr. Smith."]);
+        let out = dictate_with_context("i will send the report tomorrow mr smith", model.clone(), greeting()).await;
+        assert_eq!(out.text(), "I will send the report tomorrow, Mr. Smith.");
+        let seen = model.seen();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].system.contains("#Context#\n"), "the context rule is part of the system prompt");
+        assert_eq!(seen[0].examples.len(), 6, "the context demonstrations follow the plain ones");
+        assert!(seen[0].user.starts_with("<surrounding_text><before>Dear Mr. Smith"), "{}", seen[0].user);
+        assert!(seen[0].user.ends_with("</surrounding_text>\n===\ni will send the report tomorrow mr smith\n==="));
+    }
+
+    #[tokio::test]
+    async fn an_output_that_copies_the_context_is_polished_once_more_without_it() {
+        let model = Turns::new([
+            "Dear Mr. Smith, thank you for the quick reply. I will send the report tomorrow.",
+            "I will send the report tomorrow.",
+        ]);
+        let out = dictate_with_context("i will send the report tomorrow", model.clone(), greeting()).await;
+        assert_eq!(out.text(), "I will send the report tomorrow.");
+        assert_eq!(out.polish_error, None);
+        let seen = model.seen();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0].has_context());
+        assert!(!seen[1].has_context(), "the retry is the plain prompt: {:?}", seen[1]);
+        assert_eq!(seen[1].examples.len(), 3);
+        assert_eq!(crate::prompts::unfenced(&seen[1].user), "i will send the report tomorrow");
+    }
+
+    #[tokio::test]
+    async fn a_leaked_context_block_is_polished_once_more_without_it_and_a_second_failure_delivers_the_transcript() {
+        let model = Turns::new(["<surrounding_text>\nI will send it.", "I will send it."]);
+        let out = dictate_with_context("i will send it", model.clone(), greeting()).await;
+        assert_eq!(out.text(), "I will send it.");
+        assert!(!model.seen()[1].has_context());
+
+        let model = Turns::new(["Dear Mr. Smith, thank you for the quick reply. Sure.", "  "]);
+        let out = dictate_with_context("sure", model.clone(), greeting()).await;
+        assert_eq!((out.text(), out.polished.as_deref()), ("sure", None));
+        assert_eq!(out.polish_error.as_ref().map(|error| error.kind), Some(ErrorKind::BadResponse));
+        assert_eq!(model.seen().len(), 2, "the context-free run is the only retry");
+    }
+
+    #[tokio::test]
+    async fn a_long_transcript_is_polished_without_context() {
+        let heard: &'static str = "word ".repeat(4_000).leak();
+        let model = Turns::new(["Words."]);
+        dictate_with_context(heard, model.clone(), greeting()).await;
+        let seen = model.seen();
+        assert!(!seen[0].has_context());
+    }
+
+    /// The rig's engines with a tiered polish target that is always running.
+    struct Tiered {
+        engines: FixedEngines,
+        secondary: Arc<Turns>,
+    }
+
+    #[async_trait::async_trait]
+    impl Engines for Tiered {
+        async fn transcriber(&self, cfg: &Config) -> ProviderResult<Arc<dyn Transcriber>> {
+            self.engines.transcriber(cfg).await
+        }
+
+        async fn text_model(&self, cfg: &Config) -> ProviderResult<Option<Arc<dyn TextModel>>> {
+            self.engines.text_model(cfg).await
+        }
+
+        async fn router(&self, cfg: &Config) -> ProviderResult<Arc<dyn crate::provider::Router>> {
+            self.engines.router(cfg).await
+        }
+
+        fn text_model_status_for(&self, _: &crate::config::EngineConfig) -> Option<EngineStatus> {
+            Some(EngineStatus::Running)
+        }
+
+        async fn escalation_text_model(&self, _: &crate::config::EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
+            Ok(self.secondary.clone())
+        }
+    }
+
+    async fn escalate_with_context(heard: &'static str, primary: Arc<Turns>, secondary: Arc<Turns>) -> Output {
+        let engines = Tiered { engines: FixedEngines::new(Arc::new(MockTranscriber::new(heard)), primary), secondary };
+        let mut cfg = Config::default();
+        cfg.polish.escalation = crate::config::PolishEscalation {
+            enabled: true,
+            target: Some(crate::config::TextModelRef::Local("qwen3.5-27b".into())),
+            min_chars: Some(1),
+            app_bundle_ids: Vec::new(),
+        };
+        let job = PipelineJob {
+            clip: &tone(),
+            target: AppTarget::General,
+            wordbook: &[],
+            pre: None,
+            context: Some(greeting()),
+            bundle_id: "",
+        };
+        run(&engines, &cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_secondary_model_gets_the_cursor_context_and_an_echo_falls_back_to_one_plain_primary_call() {
+        let secondary = Turns::new(["I will send the report tomorrow."]);
+        let out = escalate_with_context("i will send the report tomorrow", Turns::new([]), secondary.clone()).await;
+        assert_eq!((out.text(), out.secondary_label.is_some()), ("I will send the report tomorrow.", true));
+        assert!(secondary.seen()[0].has_context(), "the target sees the context");
+
+        let echo = "Dear Mr. Smith, thank you for the quick reply. I will send the report tomorrow.";
+        let (primary, secondary) = (Turns::new(["I will send the report tomorrow."]), Turns::new([echo]));
+        let out = escalate_with_context("i will send the report tomorrow", primary.clone(), secondary.clone()).await;
+        assert_eq!((out.text(), out.secondary_label.as_deref()), ("I will send the report tomorrow.", None));
+        assert_eq!((secondary.seen().len(), primary.seen().len()), (1, 1), "two model calls at most");
+        let plain = &primary.seen()[0];
+        assert!(!plain.has_context(), "{plain:?}");
+    }
+
     #[test]
     fn the_language_reported_for_the_most_audio_decides() {
         assert_eq!(main_language([(Some("ja"), 80_000), (Some("en"), 16_000)].into_iter()), Some("ja"));
@@ -1319,7 +1661,14 @@ mod tests {
         cfg.polish.enabled = false;
         async fn dictate(asr: &Arc<MockTranscriber>, cfg: &Config, clip: &AudioClip, pre: &PreTranscript) -> Output {
             let e = FixedEngines::new(asr.clone(), Arc::new(MockTextModel::default()));
-            let job = PipelineJob { clip, target: AppTarget::General, wordbook: &[], pre: Some(pre), bundle_id: "" };
+            let job = PipelineJob {
+                clip,
+                target: AppTarget::General,
+                wordbook: &[],
+                pre: Some(pre),
+                context: None,
+                bundle_id: "",
+            };
             run(&e, cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap()
         }
 

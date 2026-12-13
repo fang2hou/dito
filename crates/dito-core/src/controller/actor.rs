@@ -19,6 +19,7 @@ use crate::error::{ErrorKind, ProviderError};
 use crate::pipeline::{self, Output, PipelineError, PipelineJob, PipelinePhase};
 use crate::prompts::AppTarget;
 use crate::store::{HistoryKind, NewHistory, StepMillis, Store, WordbookEntry};
+use crate::surrounding::Surrounding;
 use crate::trace::{self, RunId};
 use crate::trace_log;
 
@@ -36,6 +37,9 @@ pub const CHORD_HOLD: Duration = Duration::from_millis(150);
 /// A lone modifier that turns out to be typing ends its recording within the shortcut machine's chord window, 400 ms.
 /// The engine warm-up starts once that abort would have arrived, so typing does not reach a provider.
 const WARM_UP_DELAY: Duration = Duration::from_millis(450);
+/// How long a finished dictation waits for its cursor context, alongside loading the wordbook. The read starts with the
+/// recording, so it is normally done; a slow one is dropped rather than delay the dictation.
+const CURSOR_CONTEXT_WAIT: Duration = Duration::from_millis(100);
 
 /// The engine warm-up of one recording, which stops when this is dropped.
 struct WarmUp {
@@ -68,9 +72,17 @@ struct Recorded {
     meta: Meta,
     clip: Arc<AudioClip>,
     command: Option<CommandRun>,
-    /// The spans of a dictation recognized while recording.
+    gathered: Gathered,
+}
+
+/// What a dictation collected while recording, for its run. A retry has none of it.
+#[derive(Default)]
+struct Gathered {
+    /// The spans recognized while recording; only the rest of the clip is recognized after it.
     streamed: Option<Streamed>,
-    /// The recording's engine warm-up, which a dictation keeps through processing.
+    /// The cursor context read started with the recording; by a retry the cursor has moved on.
+    cursor_context: Option<CursorContextRead>,
+    /// The recording's engine warm-up, kept through processing so the requests find its connections.
     warm_up: Option<WarmUp>,
 }
 
@@ -91,6 +103,9 @@ enum State {
         /// Recognizes the finished spans of a dictation while the user speaks. Dropped with the recording, or when
         /// the run becomes a command, which stops it.
         pre: Option<PreTranscriber>,
+        /// The text around the cursor, read while the user speaks. Only a dictation with polish on has one: a handover
+        /// to a command drops it, and one back to a dictation reads it again.
+        cursor_context: Option<CursorContextRead>,
     },
     Processing {
         meta: Meta,
@@ -130,6 +145,33 @@ impl State {
             Self::Delivering { .. } => "delivering",
             Self::Command(state) => state.trace_name(),
             Self::Showing { .. } => "showing",
+        }
+    }
+}
+
+/// A cursor context read in flight on the blocking pool. Dropping it discards the result; the read itself runs to its
+/// end there, and it touches nothing but Accessibility.
+struct CursorContextRead(tokio::task::JoinHandle<Option<Surrounding>>);
+
+impl CursorContextRead {
+    /// The context if it is read within [`CURSOR_CONTEXT_WAIT`], otherwise `None`.
+    async fn collect(self) -> Option<Surrounding> {
+        match tokio::time::timeout(CURSOR_CONTEXT_WAIT, self.0).await {
+            Ok(Ok(context)) => {
+                trace_log!(chars = context.as_ref().map(Surrounding::chars), "cursor context read");
+                context
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(operation = "read cursor context", %error, "continuing without cursor context");
+                None
+            }
+            Err(_) => {
+                trace_log!(
+                    wait_ms = CURSOR_CONTEXT_WAIT.as_millis() as u64,
+                    "cursor context not read in time, dropped"
+                );
+                None
+            }
         }
     }
 }
@@ -388,6 +430,10 @@ impl Actor {
             commands::trace_selection(selection.as_deref(), None);
         }
         self.deps.env.focus_warmer.warm();
+        let cursor_context = match start {
+            Start::Dictation => self.read_cursor_context(),
+            Start::Command => None,
+        };
         let warm_up = self.warm_up_engines();
         let pre = matches!(start, Start::Dictation).then(|| self.pre_transcribe()).flatten();
         let mute = (self.deps.config.get().general.music_mute == MusicMuteMode::Auto)
@@ -403,8 +449,16 @@ impl Actor {
         let command = command_selection.map(|selection| CommandRun::new(selection, &meta));
         let started = Instant::now();
         let held_capsule = hold_capsule.then_some(mode);
-        self.state =
-            State::Listening { meta, mute, command, pressed: started, held_capsule, warm_up: Some(warm_up), pre };
+        self.state = State::Listening {
+            meta,
+            mute,
+            command,
+            pressed: started,
+            held_capsule,
+            warm_up: Some(warm_up),
+            pre,
+            cursor_context,
+        };
         self.recording_started.send_replace(Some(started));
         if hold_capsule {
             // Whatever the HUD showed (an outcome, an error) gives way now, as it would to the capsule.
@@ -414,6 +468,16 @@ impl Actor {
             self.set_hud(HudState::Listening { mode });
         }
         self.schedule_recording_limit();
+    }
+
+    /// Starts reading the text around the cursor on the blocking pool, for polish to take as reference. Nothing is read
+    /// when polish is off.
+    fn read_cursor_context(&self) -> Option<CursorContextRead> {
+        if !self.deps.config.get().polish.enabled {
+            return None;
+        }
+        let (source, span) = (self.deps.env.selection.clone(), self.span.clone());
+        Some(CursorContextRead(tokio::task::spawn_blocking(move || span.in_scope(|| source.cursor_context()))))
     }
 
     /// Uses the time the user speaks to get the cloud engines of the run ready. The task sends the actor nothing, so
@@ -484,7 +548,7 @@ impl Actor {
     /// Ends the recording. A dictation's spans recognized so far come with it, without waiting for one in progress.
     /// `finishing`: the recording goes on to be processed, so the recorder may wait for its last audio.
     fn take_listening(&mut self, finishing: bool) -> Option<Recorded> {
-        let State::Listening { meta, mute, command, pre, warm_up, .. } =
+        let State::Listening { meta, mute, command, pre, cursor_context, warm_up, .. } =
             std::mem::replace(&mut self.state, State::Idle)
         else {
             return None;
@@ -501,7 +565,7 @@ impl Actor {
             silent = clip.is_effectively_silent(),
             "recording stopped"
         );
-        Some(Recorded { meta, clip, command, streamed, warm_up })
+        Some(Recorded { meta, clip, command, gathered: Gathered { streamed, cursor_context, warm_up } })
     }
 
     fn cancel_listening(&mut self) {
@@ -516,13 +580,14 @@ impl Actor {
     }
 
     fn finish_listening(&mut self) {
-        let Some(Recorded { meta, clip, command, streamed, warm_up }) = self.take_listening(true) else { return };
+        let Some(Recorded { meta, clip, command, mut gathered }) = self.take_listening(true) else { return };
         match command {
             Some(run) => self.transcribe_instruction(clip, run),
             None => {
                 // A silent clip is turned away before any request, so it has nothing to warm up for.
-                let warm_up = warm_up.filter(|_| !clip.is_effectively_silent()).map(WarmUp::for_requests);
-                self.process(meta, clip, streamed, warm_up)
+                gathered.warm_up =
+                    gathered.warm_up.take().filter(|_| !clip.is_effectively_silent()).map(WarmUp::for_requests);
+                self.process(meta, clip, gathered)
             }
         }
     }
@@ -532,16 +597,15 @@ impl Actor {
         match clip {
             Some((clip, meta)) => {
                 trace_log!("retrying the dictation with the same recording");
-                self.process(meta, clip, None, None)
+                self.process(meta, clip, Gathered::default())
             }
             None => self.go_idle(),
         }
     }
 
-    /// `streamed`: the spans recognized while recording; only the rest of the clip is recognized now. History and a
-    /// retry always get the whole clip. `warm_up`: the recording's engine warm-up, kept through processing so the
-    /// requests find its connections; a retry has none.
-    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>, streamed: Option<Streamed>, warm_up: Option<WarmUp>) {
+    /// `gathered` is what the dictation collected while recording; a retry has none of it.
+    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>, gathered: Gathered) {
+        let Gathered { streamed, cursor_context, warm_up } = gathered;
         self.epoch += 1;
         let cancel = CancellationToken::new();
         let epoch = self.epoch;
@@ -578,10 +642,14 @@ impl Actor {
         let span = self.span.clone();
         tokio::spawn(
             async move {
-                let (pre, words) = match streamed {
-                    Some(Streamed { pre, wordbook, .. }) => (Some(pre), wordbook),
-                    None => (None, load_wordbook(store).await),
+                let streamed_or_wordbook = async {
+                    match streamed {
+                        Some(Streamed { pre, wordbook, .. }) => (Some(pre), wordbook),
+                        None => (None, load_wordbook(store).await),
+                    }
                 };
+                let ((pre, words), context) =
+                    tokio::join!(streamed_or_wordbook, async { cursor_context?.collect().await });
                 let phase_tx = tx.clone();
                 let on_phase = move |p: PipelinePhase| {
                     if matches!(p, PipelinePhase::Polishing { .. }) {
@@ -596,6 +664,7 @@ impl Actor {
                         target: style,
                         wordbook: &words,
                         pre: pre.as_ref(),
+                        context,
                         bundle_id: &bundle_id,
                     },
                     &on_phase,
