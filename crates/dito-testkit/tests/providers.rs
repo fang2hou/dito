@@ -341,7 +341,7 @@ async fn full_pipeline_over_http_with_polish_outage_still_delivers_raw_text() {
     let out = pipeline::run(
         &engines,
         &cfg,
-        &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &[] },
+        &PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &[], pre: None },
         &|_| {},
         &CancellationToken::new(),
     )
@@ -570,7 +570,7 @@ async fn cancelling_ends_a_request_that_is_being_sent_again() {
 
     link.cut([Cut::BeforeAnswer, Cut::NoAnswer]);
     let cancel = CancellationToken::new();
-    let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &[] };
+    let job = PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &[], pre: None };
     let cancel_during_the_second_attempt = async {
         while srv.requests().len() < 2 {
             tokio::time::sleep(Duration::from_millis(5)).await;

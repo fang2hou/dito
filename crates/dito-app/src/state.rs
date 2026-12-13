@@ -7,7 +7,9 @@ use anyhow::Result;
 use dito_audio::{AutoOverrides, Capture, LiveCapture};
 use dito_core::audio::AudioClip;
 use dito_core::config::{ConfigStore, default_data_dir};
-use dito_core::controller::{self, Deps, DictationHandle, Env, Recorder, RecorderError, SelectionSource, Sink};
+use dito_core::controller::{
+    self, Deps, DictationHandle, Env, Recorder, RecorderError, SampleTap, SelectionSource, Sink,
+};
 use dito_core::factory::{EngineFactory, Engines};
 use dito_core::local_api::{self, LocalApi};
 use dito_core::secrets::{MemorySecrets, SecretStore};
@@ -116,13 +118,14 @@ impl AppState {
         let sink: Arc<dyn Sink> = if opts.log_sink { Arc::new(LogSink) } else { Arc::new(MacSink) };
         let (sink, own_inserts) = crate::services::own_window_sink(sink);
         let engines: Arc<dyn Engines> = factory.clone();
+        let detectors: Arc<dyn VoiceDetectors> = Arc::new(ModelDetectors { models: models.clone() });
         let microphone_cfg = cfg.clone();
         let transcription = transcription::spawn(TranscriptionDeps {
             audio: Arc::new(LiveCapture::new(move || {
                 let cfg = microphone_cfg.get();
                 (cfg.general.microphone.clone(), cfg.general.microphone_auto.clone())
             })),
-            detectors: Arc::new(ModelDetectors { models: models.clone() }),
+            detectors: detectors.clone(),
             engines: engines.clone(),
             config: cfg.clone(),
             store: store.clone(),
@@ -149,6 +152,8 @@ impl AppState {
             store: store.clone(),
             engines,
             audio_dir: Some(data_dir.join("audio")),
+            detectors: Some(detectors),
+            meeting: Some(transcription.subscribe()),
         });
         Ok(Arc::new(Self {
             opts,
@@ -315,5 +320,9 @@ impl Recorder for AuthorizedCapture {
 
     fn level(&self) -> f32 {
         self.0.level()
+    }
+
+    fn tap(&self) -> Option<SampleTap> {
+        self.0.tap()
     }
 }

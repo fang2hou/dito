@@ -1,36 +1,119 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
+use crate::config::Source;
 use crate::config::{Config, ConfigStore, DEFAULT_ASR_LOCAL, DEFAULT_TEXT_LOCAL, InsertMethod};
 use crate::controller::{
-    CapturedSelection, Env, FocusWarmer, Frontmost, MusicMute, Recorder, RecorderError, ResultWrite, SelectionSource,
-    Sink,
+    CapturedSelection, Env, FocusWarmer, Frontmost, MusicMute, Recorder, RecorderError, ResultWrite, SampleTap,
+    SelectionSource, Sink,
 };
-use crate::error::ProviderResult;
+use crate::error::{ProviderError, ProviderResult};
 use crate::factory::{Engines, FixedEngines};
+use crate::health::EngineStatus;
 use crate::intent::{Decision, Intent};
 use crate::provider::mock::{MockRouter, MockTextModel, MockTranscriber, decision};
-use crate::provider::{Router, TextModel, TextRequest, Transcriber};
+use crate::provider::{AsrRequest, Router, TextModel, TextRequest, Transcriber, Transcript};
 use crate::store::{CommandOutcome, HistoryFilter, InstructionOrigin, SourceKind, ToolChoice};
 use crate::surrounding::Surrounding;
+use crate::transcription::{EnergyDetectors, VoiceDetector, VoiceDetectors};
 
 struct FakeRecorder {
     fail: bool,
     clip: AudioClip,
     starts: Arc<AtomicUsize>,
+    /// The live buffer a test speaks into; each recording starts it empty and ends with what it holds.
+    live: Option<Arc<Mutex<Vec<f32>>>>,
 }
 impl Recorder for FakeRecorder {
     fn start(&self) -> Result<(), RecorderError> {
         self.starts.fetch_add(1, Ordering::SeqCst);
+        if let Some(live) = &self.live {
+            live.lock().unwrap().clear();
+        }
         if self.fail { Err(RecorderError::Device("no permission".into())) } else { Ok(()) }
     }
     fn stop(&self) -> AudioClip {
-        self.clip.clone()
+        match &self.live {
+            Some(live) => AudioClip::new(live.lock().unwrap().clone()),
+            None => self.clip.clone(),
+        }
     }
     fn level(&self) -> f32 {
         0.5
+    }
+    fn tap(&self) -> Option<SampleTap> {
+        self.live.clone().map(SampleTap::new)
+    }
+}
+
+/// Level-based detectors that count how many were made: one per dictation whose spans are recognized early.
+#[derive(Default)]
+struct CountingDetectors(Arc<AtomicUsize>);
+impl VoiceDetectors for CountingDetectors {
+    fn create(&self) -> Result<Box<dyn VoiceDetector>, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        EnergyDetectors.create()
+    }
+}
+
+/// What [`SpanAsr`] answers to one request.
+#[derive(Clone)]
+enum SpanReply {
+    Text(&'static str, Option<&'static str>),
+    Fails(ErrorKind),
+    /// Answers only when dropped, as a request cut off by the end of its recording.
+    Hangs,
+}
+
+/// A speech engine that keeps how many samples each request carried and answers from a script, then with its
+/// fallback text.
+struct SpanAsr {
+    script: Mutex<VecDeque<SpanReply>>,
+    fallback: &'static str,
+    heard: Mutex<Vec<usize>>,
+    hanging: Arc<AtomicUsize>,
+}
+
+impl SpanAsr {
+    fn new(fallback: &'static str, script: impl IntoIterator<Item = SpanReply>) -> Arc<Self> {
+        Arc::new(Self {
+            script: Mutex::new(script.into_iter().collect()),
+            fallback,
+            heard: Mutex::default(),
+            hanging: Arc::default(),
+        })
+    }
+
+    fn heard(&self) -> Vec<usize> {
+        self.heard.lock().unwrap().clone()
+    }
+}
+
+struct Hanging(Arc<AtomicUsize>);
+impl Drop for Hanging {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl Transcriber for SpanAsr {
+    async fn transcribe(&self, req: &AsrRequest<'_>) -> ProviderResult<Transcript> {
+        self.heard.lock().unwrap().push(req.clip.samples.len());
+        let next = self.script.lock().unwrap().pop_front().unwrap_or(SpanReply::Text(self.fallback, None));
+        match next {
+            SpanReply::Text(text, language) => {
+                Ok(Transcript { text: text.into(), language: language.map(str::to_string) })
+            }
+            SpanReply::Fails(kind) => Err(ProviderError::new(kind, "scripted failure")),
+            SpanReply::Hangs => {
+                self.hanging.fetch_add(1, Ordering::SeqCst);
+                let _hanging = Hanging(self.hanging.clone());
+                std::future::pending().await
+            }
+        }
     }
 }
 
@@ -237,6 +320,7 @@ impl Drop for RunningWarmUp {
 struct EndlessWarmUp {
     engines: FixedEngines,
     warm_ups: Arc<WarmUps>,
+    asr_status: Option<EngineStatus>,
 }
 
 #[async_trait::async_trait]
@@ -251,6 +335,10 @@ impl Engines for EndlessWarmUp {
 
     async fn router(&self, cfg: &Config) -> ProviderResult<Arc<dyn Router>> {
         self.engines.router(cfg).await
+    }
+
+    fn transcriber_status(&self, _: &Config) -> Option<EngineStatus> {
+        self.asr_status.clone()
     }
 
     async fn warm_up(&self, _: &Config) {
@@ -320,6 +408,25 @@ struct RigOptions {
     polish_off: bool,
     frontmost: FakeFront,
     config_text: Option<&'static str>,
+    /// The recorder has a live buffer to read while recording.
+    tap: bool,
+    /// Voice detectors are wired.
+    detectors: bool,
+    asr_status: Option<EngineStatus>,
+    /// Takes the place of the rig's `MockTranscriber`.
+    speech: Option<Arc<SpanAsr>>,
+    meeting: Option<tokio::sync::watch::Receiver<crate::transcription::TranscriptionStatus>>,
+}
+
+/// Everything dictation needs to recognize spans while recording.
+fn streaming(speech: &Arc<SpanAsr>) -> RigOptions {
+    RigOptions {
+        tap: true,
+        detectors: true,
+        asr_status: Some(EngineStatus::Running),
+        speech: Some(speech.clone()),
+        ..Default::default()
+    }
 }
 
 impl Default for RigOptions {
@@ -342,6 +449,11 @@ impl Default for RigOptions {
             polish_off: false,
             frontmost: FakeFront("Slack", "com.tinyspeck.slackmacgap"),
             config_text: None,
+            tap: false,
+            detectors: false,
+            asr_status: None,
+            speech: None,
+            meeting: None,
         }
     }
 }
@@ -360,6 +472,10 @@ struct Rig {
     recordings: Arc<AtomicUsize>,
     captures: Arc<AtomicUsize>,
     gate: Option<GateControl>,
+    /// The live buffer of a recorder built with `tap`.
+    live: Arc<Mutex<Vec<f32>>>,
+    /// How many voice detectors were made.
+    detectors: Arc<AtomicUsize>,
     _dir: tempfile::TempDir,
 }
 
@@ -412,7 +528,12 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     }
     let replaced = Replaced::default();
     let (recordings, captures) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let mut engines = FixedEngines::new(asr.clone(), Arc::new(polish));
+    let speech: Arc<dyn Transcriber> = match &options.speech {
+        Some(speech) => speech.clone(),
+        None => asr.clone(),
+    };
+    let mut engines = FixedEngines::new(speech, Arc::new(polish));
+    let (live, detectors) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicUsize::new(0)));
     let router = Arc::new(options.router);
     engines.router = router.clone();
     let warm_ups = Arc::new(WarmUps::default());
@@ -422,6 +543,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 fail: options.mic_fails,
                 clip: AudioClip::new(vec![0.3; 16_000]),
                 starts: recordings.clone(),
+                live: options.tap.then(|| live.clone()),
             }),
             sink: sink.clone(),
             frontmost: Arc::new(options.frontmost),
@@ -441,8 +563,10 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         },
         config: config.clone(),
         store: store.clone(),
-        engines: Arc::new(EndlessWarmUp { engines, warm_ups: warm_ups.clone() }),
+        engines: Arc::new(EndlessWarmUp { engines, warm_ups: warm_ups.clone(), asr_status: options.asr_status }),
         audio_dir: Some(audio_dir),
+        detectors: options.detectors.then(|| Arc::new(CountingDetectors(detectors.clone())) as Arc<dyn VoiceDetectors>),
+        meeting: options.meeting,
     });
     Rig {
         h,
@@ -457,6 +581,8 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         recordings,
         captures,
         gate: gate_control,
+        live,
+        detectors,
         _dir: dir,
     }
 }
@@ -1912,6 +2038,253 @@ async fn handover_and_chord_messages_without_a_recording_do_nothing() {
     settle().await;
     assert_eq!(*r.h.hud().borrow(), HudState::Hidden);
     assert_eq!(counts(&r), (0, 0));
+}
+
+fn speech(secs: f32) -> Vec<f32> {
+    (0..(secs * 16_000.) as usize).map(|i| (i as f32 * 0.05).sin() * 0.3).collect()
+}
+
+fn silence(secs: f32) -> Vec<f32> {
+    vec![0.0; (secs * 16_000.) as usize]
+}
+
+/// What the user says next: the audio reaches the recording's live buffer.
+fn say(r: &Rig, audio: &[Vec<f32>]) {
+    r.live.lock().unwrap().extend(audio.concat());
+}
+
+fn said(r: &Rig) -> usize {
+    r.live.lock().unwrap().len()
+}
+
+/// Lets virtual time run, so the recognition polls the recording, until `ready`.
+async fn wait_polled(mut ready: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("timed out waiting for the recognition while recording");
+}
+
+/// Records two spans that are recognized while the user speaks, then a short tail; returns the span lengths.
+async fn dictate_two_spans_and_a_tail(r: &Rig, asr: &SpanAsr) -> (usize, usize) {
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 1).await;
+    say(r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 2).await;
+    say(r, &[speech(2.0)]);
+    settle().await;
+    let heard = asr.heard();
+    (heard[0], heard[1])
+}
+
+#[tokio::test(start_paused = true)]
+async fn spans_recognized_while_speaking_join_the_tail_for_one_polish_and_history_keeps_the_whole_clip() {
+    let asr =
+        SpanAsr::new("and the tail", [SpanReply::Text("First part.", None), SpanReply::Text("Second part,", None)]);
+    let spy = Arc::new(SpyTextModel::default());
+    let r = rig(MockTranscriber::new("unused"), spy.clone(), streaming(&asr));
+    let (first, second) = dictate_two_spans_and_a_tail(&r, &asr).await;
+    let total = said(&r);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+
+    let heard = asr.heard();
+    assert_eq!(heard.len(), 3, "two spans while recording, then only the tail: {heard:?}");
+    assert_eq!(first + second + heard[2], total, "the spans and the tail hold every sample once");
+    assert!(first >= 4 * 16_000 && heard[2] >= 2 * 16_000);
+    let seen = spy.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "one polish over the whole transcript");
+    assert_eq!(crate::prompts::unfenced(&seen[0].1), "First part. Second part, and the tail");
+    assert_eq!(*r.sink.delivered.lock().unwrap(), ["result"]);
+    assert_eq!(r.detectors.load(Ordering::SeqCst), 1);
+
+    let h = history_of(&r.store, 1).await;
+    assert_eq!((h[0].kind, h[0].raw.as_str()), (HistoryKind::Dictation, "First part. Second part, and the tail"));
+    assert_eq!(h[0].duration_ms, total as u64 * 1000 / 16_000, "history keeps the whole recording");
+    let path = h[0].audio_path.clone().expect("the audio is saved");
+    let saved = AudioClip::from_wav(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(saved.samples.len(), total);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_press_handed_over_or_typed_within_the_chord_window_never_starts_recognition() {
+    let asr = SpanAsr::new("make it shorter", []);
+    let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+    for (after, end) in [(CHORD_HOLD, Command::KeyToCommand), (Duration::from_millis(400), Command::ChordAbort)] {
+        r.h.send(Command::KeyDown);
+        wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+        say(&r, &[speech(5.0), silence(1.0)]);
+        tokio::time::sleep(after).await;
+        let ended = format!("{end:?}");
+        r.h.send(end);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(asr.heard().is_empty(), "nothing is recognized while recording after {ended}");
+        r.h.send(Command::Cancel);
+        wait_for(&r.h, |s| *s == HudState::Hidden).await;
+    }
+    assert_eq!(r.detectors.load(Ordering::SeqCst), 0, "recognition never started");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_drops_a_span_in_progress_and_keeps_the_recording_as_cancelled() {
+    let asr = SpanAsr::new("x", [SpanReply::Hangs]);
+    let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.hanging.load(Ordering::SeqCst) == 1).await;
+    r.h.send(Command::Cancel);
+    wait_for(&r.h, |s| *s == HudState::Hidden).await;
+    settle().await;
+    assert_eq!(asr.hanging.load(Ordering::SeqCst), 0, "the span in progress was dropped");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(asr.heard().len(), 1, "nothing more is recognized");
+    let h = history_of(&r.store, 1).await;
+    assert_eq!(h[0].kind, HistoryKind::Cancelled);
+    assert!(r.sink.delivered.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn finishing_while_a_span_is_recognized_leaves_its_audio_to_the_tail() {
+    let asr = SpanAsr::new("the tail", [SpanReply::Text("First.", None), SpanReply::Hangs]);
+    let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 1).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.hanging.load(Ordering::SeqCst) == 1).await;
+    let total = said(&r);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let heard = asr.heard();
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    assert_eq!(heard[0] + heard[2], total, "the tail starts where the last kept span ended");
+    assert_eq!(asr.hanging.load(Ordering::SeqCst), 0);
+    assert_eq!(history_of(&r.store, 1).await[0].raw, "First. the tail");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_recording_limit_processes_a_recording_with_spans_recognized_early() {
+    let asr =
+        SpanAsr::new("unused", [SpanReply::Text("Everything I said.", None), SpanReply::Fails(ErrorKind::NoSpeech)]);
+    let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 1).await;
+    // The limit fires while this sleeps, and the run is over by the time it ends.
+    tokio::time::sleep(MAX_RECORDING_DURATION).await;
+    assert_eq!(r.sink.delivered.lock().unwrap().len(), 1);
+    assert_eq!(asr.heard().len(), 2, "the silent tail is still asked about, and nothing is heard in it");
+    let h = history_of(&r.store, 1).await;
+    assert_eq!((h[0].kind, h[0].raw.as_str()), (HistoryKind::Dictation, "Everything I said."));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_last_phrase_after_a_span_recognized_early_is_still_recognized() {
+    let asr = SpanAsr::new("and a whispered ending", [SpanReply::Text("First part.", None)]);
+    let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 1).await;
+    // Below the silence gate on its own: rms and peak 0.002.
+    let whisper = vec![0.002; 16_000];
+    assert!(AudioClip::new(whisper.clone()).is_effectively_silent());
+    say(&r, &[whisper]);
+    let total = said(&r);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let heard = asr.heard();
+    assert_eq!((heard.len(), heard[0] + heard[1]), (2, total), "the quiet tail is sent: {heard:?}");
+    assert_eq!(history_of(&r.store, 1).await[0].raw, "First part. and a whispered ending");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_span_or_tail_the_engine_fails_on_falls_back_to_the_whole_clip() {
+    let span_fails = SpanAsr::new("the whole clip", [SpanReply::Fails(ErrorKind::Network)]);
+    let tail_fails = SpanAsr::new(
+        "the whole clip",
+        [SpanReply::Text("First.", None), SpanReply::Text("Second.", None), SpanReply::Fails(ErrorKind::Timeout)],
+    );
+    for (asr, recognized_early) in [(span_fails, 1), (tail_fails, 2)] {
+        let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+        r.h.send(Command::KeyDown);
+        wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+        say(&r, &[speech(5.0), silence(1.0)]);
+        wait_polled(|| asr.heard().len() == 1).await;
+        say(&r, &[speech(5.0), silence(1.0)]);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(asr.heard().len(), recognized_early, "a failed span stops the recognition while recording");
+        say(&r, &[speech(1.0)]);
+        let total = said(&r);
+        r.h.send(Command::Finish);
+        wait_for(&r.h, |s| *s == HudState::Inserted).await;
+        assert_eq!(asr.heard().last(), Some(&total), "the last request is the whole clip");
+        let h = history_of(&r.store, 1).await;
+        assert_eq!((h[0].kind, h[0].raw.as_str()), (HistoryKind::Dictation, "the whole clip"));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_language_of_the_whole_transcript_is_not_decided_by_a_short_span() {
+    let asr = SpanAsr::new(
+        "unused",
+        [SpanReply::Text("明日の会議の資料を共有します。", Some("ja")), SpanReply::Text("OK", Some("en"))],
+    );
+    let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), streaming(&asr));
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[speech(5.0), silence(1.0)]);
+    wait_polled(|| asr.heard().len() == 1).await;
+    say(&r, &[speech(1.0)]);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    assert_eq!(asr.heard().len(), 2);
+    let h = history_of(&r.store, 1).await;
+    assert_eq!((h[0].raw.as_str(), h[0].lang.as_str()), ("明日の会議の資料を共有します。OK", "ja"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn without_a_detector_a_live_buffer_or_a_running_local_engine_the_whole_clip_is_recognized_at_the_end() {
+    let (meeting_tx, meeting) = tokio::sync::watch::channel(crate::transcription::TranscriptionStatus::default());
+    meeting_tx.send_modify(|status| status.state = crate::transcription::SessionState::Starting);
+    type Adjust = fn(RigOptions) -> RigOptions;
+    let gates: [(&str, Adjust); 5] = [
+        ("no detector", |o| RigOptions { detectors: false, ..o }),
+        ("no live buffer", |o| RigOptions { tap: false, ..o }),
+        ("model loading", |o| RigOptions { asr_status: Some(EngineStatus::Loading), ..o }),
+        ("cloud speech", |o| RigOptions { asr_status: Some(EngineStatus::Remote), ..o }),
+        ("meeting", |o| o),
+    ];
+    for (gate, options) in gates {
+        let asr = SpanAsr::new("all at once", []);
+        let mut base = streaming(&asr);
+        if gate == "meeting" {
+            base.meeting = Some(meeting.clone());
+        }
+        let r = rig(MockTranscriber::new("unused"), MockTextModel::default(), options(base));
+        if gate == "cloud speech" {
+            r.config.update(|c| c.asr.source = Source::Provider).unwrap();
+        }
+        r.h.send(Command::KeyDown);
+        wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+        say(&r, &[speech(5.0), silence(1.0), speech(5.0), silence(1.0)]);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(asr.heard().is_empty(), "{gate}: nothing is recognized while recording");
+        r.h.send(Command::Finish);
+        wait_for(&r.h, |s| *s == HudState::Inserted).await;
+        // Without a live buffer the recorder hands over its fixed second of audio.
+        let whole = if gate == "no live buffer" { 16_000 } else { 12 * 16_000 };
+        assert_eq!(asr.heard(), [whole], "{gate}: the whole clip in one request");
+        assert_eq!(r.detectors.load(Ordering::SeqCst), 0, "{gate}");
+    }
 }
 
 mod chord_hold;

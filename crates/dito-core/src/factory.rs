@@ -49,6 +49,11 @@ pub trait Engines: Send + Sync {
     fn text_model_status(&self, _cfg: &Config) -> Option<EngineStatus> {
         None
     }
+    /// The configured speech engine's local status, read without loading anything. `None` means the implementation
+    /// has no local status to inspect.
+    fn transcriber_status(&self, _cfg: &Config) -> Option<EngineStatus> {
+        None
+    }
     /// Gets the cloud engines `cfg` selects ready for a run that will ask for them shortly: each one is built and its
     /// connection opened. Local engines are left alone, because asking for one loads its model. Nothing is reported:
     /// an engine that cannot be built fails the run that asks for it.
@@ -347,6 +352,13 @@ impl Engines for EngineFactory {
     fn text_model_status(&self, cfg: &Config) -> Option<EngineStatus> {
         match cfg.text_model.source {
             Source::Local => self.local.as_deref().map(|local| local.status(&cfg.text_model.local_model)),
+            Source::Provider => Some(EngineStatus::Remote),
+        }
+    }
+
+    fn transcriber_status(&self, cfg: &Config) -> Option<EngineStatus> {
+        match cfg.asr.source {
+            Source::Local => self.local.as_deref().map(|local| local.status(&cfg.asr.local_model)),
             Source::Provider => Some(EngineStatus::Remote),
         }
     }

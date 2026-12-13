@@ -1,5 +1,7 @@
 /// Mono PCM at 16 kHz, the format every engine consumes.
 pub const SAMPLE_RATE: u32 = 16_000;
+/// Shorter than this, a clip cannot hold a word.
+pub const MIN_CLIP_MS: u64 = 120;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AudioClip {
@@ -34,7 +36,7 @@ impl AudioClip {
     /// The 120ms floor keeps accidental key taps out while still admitting single-syllable words, which land at
     /// 150–300ms. A decent peak counts as speech even when lead-in silence dilutes the whole-clip RMS.
     pub fn is_effectively_silent(&self) -> bool {
-        self.duration_ms() < 120 || (self.rms() < 0.003 && self.peak() < 0.01)
+        self.duration_ms() < MIN_CLIP_MS || (self.rms() < 0.003 && self.peak() < 0.01)
     }
 
     pub fn to_wav(&self) -> Vec<u8> {
