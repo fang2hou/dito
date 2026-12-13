@@ -16,6 +16,7 @@ pub mod intent;
 pub mod local_api;
 pub mod meeting_notes;
 pub mod pipeline;
+pub mod polish_tier;
 pub mod prompts;
 pub mod provider;
 pub mod secrets;

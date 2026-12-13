@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 19;
+pub const SCHEMA_VERSION: u32 = 20;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -38,6 +38,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     polish_preset_defaults,
     rex_defaults,
     mouse_button_shortcuts,
+    polish_escalation,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -463,10 +464,67 @@ fn rex_defaults(table: &mut Table) {
 /// an older build refuse the file instead of reading a saved mouse shortcut as junk and pressing the default one.
 fn mouse_button_shortcuts(_table: &mut Table) {}
 
+/// 19 to 20: dictation polish gains `polish.escalation` (tiered polish), which starts off and without a target, so
+/// nothing is rewritten; the version bump lets an older build refuse the file instead of dropping the table.
+fn polish_escalation(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CloudAsrConfigurations, Config, ConfigStore};
+    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, PolishEscalation, TextModelRef};
+
+    #[test]
+    fn version_nineteen_gains_tiered_polish_switched_off_and_keeps_its_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "schema_version = 19\nonboarded = true\n[polish]\nenabled = false\n";
+        std::fs::write(&path, original).unwrap();
+
+        let upgraded = ConfigStore::open(&path).unwrap().get();
+        assert!(upgraded.onboarded);
+        assert!(!upgraded.polish.enabled, "the rest of the table is untouched");
+        assert_eq!(upgraded.polish.escalation, PolishEscalation::default());
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v19.bak")).unwrap(), original);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with("schema_version = 20\n"));
+        assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
+    }
+
+    #[test]
+    fn a_tiered_polish_setup_survives_a_save_and_a_reload() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let targets = [TextModelRef::Local("qwen3.5-27b".into()), TextModelRef::Cloud("compat-1a2b".into())];
+        for target in targets {
+            let store = ConfigStore::open(&path).unwrap();
+            let escalation = PolishEscalation {
+                enabled: true,
+                target: Some(target),
+                min_chars: Some(280),
+                app_bundle_ids: vec!["com.tinyspeck.slackmacgap".into(), "com.apple.mail".into()],
+            };
+            store.update(|c| c.polish.escalation = escalation.clone()).unwrap();
+            let reopened = ConfigStore::open(&path).unwrap().get();
+            assert_eq!(reopened.polish.escalation, escalation);
+            assert_eq!(*reopened, *store.get());
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[polish.escalation]"), "the table is written where a user can find it:\n{text}");
+        assert!(!dir.path().join("config.toml.v20.bak").exists(), "a current file is never backed up");
+    }
+
+    #[test]
+    fn a_hand_written_tiered_polish_table_reads_as_written() {
+        let config: Config = toml::from_str(
+            "schema_version = 20\n[polish.escalation]\nenabled = true\nmin_chars = 0\n\
+             app_bundle_ids = ['com.apple.mail']\n[polish.escalation.target]\ncloud = 'compat'\n",
+        )
+        .unwrap();
+        let escalation = config.polish.escalation;
+        assert!(escalation.enabled && config.polish.enabled);
+        assert_eq!(escalation.target, Some(TextModelRef::Cloud("compat".into())));
+        assert_eq!((escalation.min_chars, escalation.app_bundle_ids.len()), (Some(0), 1));
+    }
 
     #[test]
     fn fresh_store_uses_the_revised_presets() {

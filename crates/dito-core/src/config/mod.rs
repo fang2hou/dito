@@ -6,6 +6,7 @@ mod cloud_text;
 mod data_dir;
 mod engine;
 mod error;
+mod escalation;
 mod general;
 mod hud;
 mod json_string;
@@ -28,6 +29,7 @@ pub use engine::{
     Source,
 };
 pub use error::ConfigError;
+pub use escalation::{PolishEscalation, TextModelRef};
 pub use general::{
     Appearance, DEFAULT_SHORTCUT, DEFAULT_TOOLS_SHORTCUT, DisplayLanguage, General, InsertMethod, MusicMuteMode,
     PreferredLanguage, RecordMode,
