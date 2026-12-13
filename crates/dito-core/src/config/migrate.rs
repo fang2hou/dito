@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 18;
+pub const SCHEMA_VERSION: u32 = 19;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -37,6 +37,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     orca_defaults,
     polish_preset_defaults,
     rex_defaults,
+    mouse_button_shortcuts,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -457,6 +458,11 @@ fn rex_defaults(table: &mut Table) {
     }
 }
 
+/// 18 to 19: the shortcut ids in `general` may name an extra mouse button (`Mouse3`, `Mouse4`, `Mouse5`, alone or with
+/// modifiers, such as `Shift+Mouse4`). Existing ids keep their meanings and nothing is rewritten; the version bump lets
+/// an older build refuse the file instead of reading a saved mouse shortcut as junk and pressing the default one.
+fn mouse_button_shortcuts(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +561,18 @@ mod tests {
         assert_eq!(upgraded.prompts.for_application("com.superlogical.rex"), custom);
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v17.bak")).unwrap(), original);
         assert_eq!(*ConfigStore::open(&path).unwrap().get(), expected);
+    }
+
+    #[test]
+    fn version_eighteen_keeps_every_shortcut_and_setting() {
+        let mut legacy = parse(
+            "schema_version = 18\nonboarded = true\n[general]\nshortcut = 'Fn'\ncommand_shortcut = ''\n\
+             secondary_shortcut = 'F8'\ntools_shortcut = 'Control+Option+T'\nrecord_mode = 'hold'\n",
+        );
+        let mut expected = legacy.clone();
+        expected.insert(VERSION_KEY.into(), SCHEMA_VERSION.into());
+        assert_eq!(upgrade(&mut legacy), Ok(18));
+        assert_eq!(legacy, expected, "only the version changes");
     }
 
     #[test]

@@ -1,13 +1,17 @@
 use std::time::{Duration, Instant};
 
-use super::keys::{KEYCODE_ESCAPE, Modifier, Mods, is_standalone_key, no_mods_down};
+use super::keys::{KEYCODE_ESCAPE, Modifier, Mods, MouseButton, is_standalone_key, no_mods_down};
 use super::shortcut::Shortcut;
 
+/// In the mouse events, `button` is the raw `kCGMouseEventButtonNumber`: 0 and 1 (left and right) and anything past
+/// Mouse5 never match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RawEvent {
     FlagsChanged { keycode: u16, flags: u64 },
     KeyDown { keycode: u16, flags: u64, repeat: bool },
     KeyUp { keycode: u16, flags: u64 },
+    MouseDown { button: i64, flags: u64 },
+    MouseUp { button: i64, flags: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +182,11 @@ impl Machine {
         );
     }
 
+    #[cfg(test)]
+    fn resync_keys(&mut self, flags: u64, key_down: impl Fn(u16) -> bool) -> Vec<Action> {
+        self.resync(flags, key_down, |_| false)
+    }
+
     pub fn set_shortcuts(
         &mut self,
         main: Shortcut,
@@ -270,13 +279,19 @@ impl Machine {
     /// After the tap was off, releases every held trigger that no longer lasts by the rule key events use (its key
     /// down with its co-modifiers): the key up it missed would otherwise leave a hold running until the next press.
     /// The trigger's own key is asked by key code, since `flags` lacks the device bits that tell right ⌘ from left;
-    /// its co-modifiers come from the device-independent bits of `flags`. Nothing starts here, and an armed Tools
-    /// tap is dropped unfired.
-    pub fn resync(&mut self, flags: u64, key_down: impl Fn(u16) -> bool) -> Vec<Action> {
+    /// its co-modifiers come from the device-independent bits of `flags`. A mouse trigger asks only for its button, as
+    /// a combo asks only for its key. Nothing starts here, and an armed Tools tap is dropped unfired.
+    pub fn resync(
+        &mut self,
+        flags: u64,
+        key_down: impl Fn(u16) -> bool,
+        button_down: impl Fn(MouseButton) -> bool,
+    ) -> Vec<Action> {
         let held = Mods::from_flags(flags);
         let down = |shortcut: Shortcut| match shortcut {
             Shortcut::Modifier { m, mods } => key_down(m.keycode()) && held.without(m).contains(mods),
             Shortcut::Combo { key, .. } => key_down(key),
+            Shortcut::Mouse { button, .. } => button_down(button),
         };
         let mut actions = Vec::new();
         for slot in SLOTS {
@@ -333,6 +348,16 @@ impl Machine {
                     out.swallow = true;
                 }
             }
+            RawEvent::MouseDown { button, flags } => {
+                if let Some(button) = MouseButton::from_number(button) {
+                    self.feed_mouse_down(button, flags, now, &mut out);
+                }
+            }
+            RawEvent::MouseUp { button, .. } => {
+                if let Some(button) = MouseButton::from_number(button) {
+                    self.feed_mouse_up(button, &mut out);
+                }
+            }
         }
         out
     }
@@ -344,7 +369,7 @@ impl Machine {
         // ⌘ is ignored, and releasing right ⌘ still ends the press.
         let lasts = |t: &Trigger| match t.shortcut {
             Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m).contains(mods),
-            Shortcut::Combo { .. } => true,
+            Shortcut::Combo { .. } | Shortcut::Mouse { .. } => true,
         };
         for slot in SLOTS {
             if let Some(t) = self.trigger_mut(slot)
@@ -358,7 +383,7 @@ impl Machine {
         // never swallows, so the modifier keeps working as one.
         let tools_last = |t: &ToolsTrigger| match t.shortcut {
             Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m).contains(mods),
-            Shortcut::Combo { .. } => true,
+            Shortcut::Combo { .. } | Shortcut::Mouse { .. } => true,
         };
         if let Some(t) = self.tools.as_mut()
             && t.armed
@@ -372,7 +397,7 @@ impl Machine {
         let Some(pressed) = Modifier::from_keycode(keycode).filter(|m| m.is_down(flags)) else { return };
         let tools_starts = |t: &ToolsTrigger| match t.shortcut {
             Shortcut::Modifier { m, mods } => m.is_down(flags) && held.without(m) == mods,
-            Shortcut::Combo { .. } => false,
+            Shortcut::Combo { .. } | Shortcut::Mouse { .. } => false,
         };
         if let Some(t) = self.tools.as_mut()
             && !t.armed
@@ -465,6 +490,65 @@ impl Machine {
         }
     }
 
+    /// A mouse trigger works as a combo does: it starts on its button down with exactly its modifiers and lasts until
+    /// its button up, and both are swallowed. A matched click used the held modifiers, so a Tools modifier tap they
+    /// armed is no tap any more, as with a combo key. A click that matches nothing reaches the app untouched and leaves
+    /// every other press alone: it is no typing chord and does not disarm a Tools modifier tap, just as a left click,
+    /// which the tap never sees, does not.
+    fn feed_mouse_down(&mut self, button: MouseButton, flags: u64, now: Instant, out: &mut Output) {
+        let held = Mods::from_flags(flags);
+        for slot in SLOTS {
+            if let Some(t) = self.trigger(slot)
+                && let Shortcut::Mouse { mods, button: own } = t.shortcut
+                && button == own
+                && (t.held || held == mods)
+            {
+                out.swallow = true;
+                if !t.held {
+                    self.press(slot, now, false);
+                    out.actions.push(slot.down());
+                }
+                if let Some(tools) = self.tools.as_mut() {
+                    tools.armed = false;
+                }
+                return;
+            }
+        }
+        if let Some(t) = self.tools.as_mut()
+            && let Shortcut::Mouse { mods, button: own } = t.shortcut
+            && button == own
+            && (t.held || held == mods)
+        {
+            out.swallow = true;
+            if !t.held {
+                t.held = true;
+                out.actions.push(Action::ToolsPressed);
+            }
+        }
+    }
+
+    /// Only the up of a button whose down was ours is swallowed, so an app never sees an up without its down.
+    fn feed_mouse_up(&mut self, button: MouseButton, out: &mut Output) {
+        for slot in SLOTS {
+            if let Some(t) = self.trigger_mut(slot)
+                && let Shortcut::Mouse { button: own, .. } = t.shortcut
+                && button == own
+                && t.held
+            {
+                self.release(slot, &mut out.actions);
+                out.swallow = true;
+            }
+        }
+        if let Some(t) = self.tools.as_mut()
+            && let Shortcut::Mouse { button: own, .. } = t.shortcut
+            && button == own
+            && t.held
+        {
+            t.held = false;
+            out.swallow = true;
+        }
+    }
+
     fn feed_capture(&mut self, ev: RawEvent) -> Output {
         let mut out = Output { swallow: true, ..Default::default() };
         match ev {
@@ -502,6 +586,8 @@ impl Machine {
                 }
             }
             RawEvent::KeyUp { .. } => {}
+            // Mouse buttons cannot be captured yet: the click passes through and the capture goes on.
+            RawEvent::MouseDown { .. } | RawEvent::MouseUp { .. } => return Output::default(),
         }
         out
     }
@@ -546,14 +632,14 @@ mod tests {
         let now = t0();
         assert_eq!(m.feed(flags_change(Modifier::RightCommand, true), now).actions, [Action::ShortcutDown]);
         let right_cmd = Modifier::RightCommand.keycode();
-        assert_eq!(m.resync(F_CMD, |key| key == right_cmd), [], "still down");
-        assert_eq!(m.resync(0, |_| false), [Action::ShortcutUp]);
-        assert_eq!(m.resync(0, |_| false), [], "released once");
+        assert_eq!(m.resync_keys(F_CMD, |key| key == right_cmd), [], "still down");
+        assert_eq!(m.resync_keys(0, |_| false), [Action::ShortcutUp]);
+        assert_eq!(m.resync_keys(0, |_| false), [], "released once");
 
         let mut m = Machine::new(Shortcut::parse("Control+Option+Space").unwrap());
         m.feed(RawEvent::KeyDown { keycode: 49, flags: F_CTRL | F_ALT, repeat: false }, now);
-        assert_eq!(m.resync(F_CTRL | F_ALT, |key| key == 49), []);
-        assert_eq!(m.resync(F_CTRL | F_ALT, |_| false), [Action::ShortcutUp]);
+        assert_eq!(m.resync_keys(F_CTRL | F_ALT, |key| key == 49), []);
+        assert_eq!(m.resync_keys(F_CTRL | F_ALT, |_| false), [Action::ShortcutUp]);
     }
 
     #[test]
@@ -568,8 +654,8 @@ mod tests {
         };
         assert_eq!(m.feed(down, now).actions, [Action::ShortcutDown]);
         let right_cmd = Modifier::RightCommand.keycode();
-        assert_eq!(m.resync(F_CMD | F_SHIFT, |key| key == right_cmd), [], "both still down");
-        assert_eq!(m.resync(F_CMD, |key| key == right_cmd), [Action::ShortcutUp], "only Shift came up");
+        assert_eq!(m.resync_keys(F_CMD | F_SHIFT, |key| key == right_cmd), [], "both still down");
+        assert_eq!(m.resync_keys(F_CMD, |key| key == right_cmd), [Action::ShortcutUp], "only Shift came up");
     }
 
     #[test]
@@ -1145,5 +1231,213 @@ mod tests {
         m.set_tools_shortcut(Some(Shortcut::parse("LeftOption").unwrap()));
         assert_eq!(m.feed(flags_change(Modifier::LeftOption, true), now).actions, []);
         assert_eq!(m.feed(flags_change(Modifier::LeftOption, false), now).actions, [Action::ToolsPressed]);
+    }
+
+    fn mouse_down(button: i64, flags: u64) -> RawEvent {
+        RawEvent::MouseDown { button, flags }
+    }
+
+    fn mouse_up(button: i64, flags: u64) -> RawEvent {
+        RawEvent::MouseUp { button, flags }
+    }
+
+    const MOUSE3: i64 = 2;
+    const MOUSE4: i64 = 3;
+    const MOUSE5: i64 = 4;
+
+    fn fired(out: Output) -> (Vec<Action>, bool) {
+        (out.actions, out.swallow)
+    }
+
+    #[test]
+    fn a_bare_mouse_button_presses_and_releases_and_swallows_both() {
+        let mut m = Machine::new(Shortcut::parse("Mouse4").unwrap());
+        let now = t0();
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, 0), now)), (vec![Action::ShortcutDown], true));
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, 0), now)), (vec![], true), "no second press while held");
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, 0), now)), (vec![Action::ShortcutUp], true));
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, 0), now)), (vec![], false), "an up whose down was not ours");
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, 0), now)), (vec![Action::ShortcutDown], true), "a new press");
+    }
+
+    #[test]
+    fn a_mouse_shortcut_with_modifiers_needs_exactly_them() {
+        let mut m = Machine::new(Shortcut::parse("Shift+Mouse4").unwrap());
+        let now = t0();
+        assert_eq!(m.feed(mouse_down(MOUSE4, 0), now), Output::default(), "Shift missing");
+        assert_eq!(m.feed(mouse_up(MOUSE4, 0), now), Output::default());
+        assert_eq!(m.feed(mouse_down(MOUSE4, F_SHIFT | F_CMD), now), Output::default(), "Command extra");
+        assert_eq!(m.feed(mouse_up(MOUSE4, F_SHIFT | F_CMD), now), Output::default());
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, L_SHIFT | F_SHIFT), now)), (vec![Action::ShortcutDown], true));
+        // Lifting Shift before the button does not end the press; the button up does, as with a combo.
+        assert!(m.feed(flags_change(Modifier::LeftShift, false), now).actions.is_empty());
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, 0), now)), (vec![Action::ShortcutUp], true));
+    }
+
+    #[test]
+    fn the_left_right_and_unbound_buttons_never_match_and_pass_through() {
+        let now = t0();
+        let mut m = Machine::new(Shortcut::parse("Mouse4").unwrap());
+        let _ = m.set_shortcuts(
+            Shortcut::parse("Mouse4").unwrap(),
+            Shortcut::parse("Shift+Mouse4"),
+            Shortcut::parse("Mouse3"),
+            Shortcut::parse("Mouse5"),
+            None,
+        );
+        for button in [0, 1, 5, 6, -1] {
+            assert_eq!(m.feed(mouse_down(button, 0), now), Output::default(), "{button}");
+            assert_eq!(m.feed(mouse_up(button, 0), now), Output::default(), "{button}");
+        }
+
+        let mut m = Machine::new(lone(Modifier::RightOption));
+        for button in [MOUSE3, MOUSE4, MOUSE5] {
+            assert_eq!(m.feed(mouse_down(button, 0), now), Output::default(), "browser back and forward stay");
+            assert_eq!(m.feed(mouse_up(button, 0), now), Output::default());
+        }
+    }
+
+    #[test]
+    fn a_click_during_a_held_lone_modifier_is_no_typing_chord() {
+        let mut m = Machine::new(lone(Modifier::RightOption));
+        let now = t0();
+        let quick = now + Duration::from_millis(100);
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, true), now).actions, [Action::ShortcutDown]);
+        for button in [0, 1, MOUSE3, MOUSE4, MOUSE5] {
+            assert_eq!(m.feed(mouse_down(button, R_ALT | F_ALT), quick), Output::default(), "{button}");
+            assert_eq!(m.feed(mouse_up(button, R_ALT | F_ALT), quick), Output::default(), "{button}");
+        }
+        // The typing window is untouched: a key inside it still aborts.
+        let key = RawEvent::KeyDown { keycode: 14, flags: R_ALT | F_ALT, repeat: false };
+        assert_eq!(m.feed(key, quick).actions, [Action::ChordAbort]);
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, false), quick).actions, [Action::ShortcutUp]);
+
+        // A Tools modifier tap stays armed through a click it does not own.
+        let mut m = three("RightOption", "RightCommand", "LeftOption");
+        m.feed(flags_change(Modifier::LeftOption, true), now);
+        assert_eq!(m.feed(mouse_down(MOUSE4, L_ALT | F_ALT), quick), Output::default());
+        assert_eq!(m.feed(flags_change(Modifier::LeftOption, false), quick).actions, [Action::ToolsPressed]);
+    }
+
+    #[test]
+    fn a_matched_click_turns_a_tools_modifier_press_into_no_tap() {
+        let mut m = three("RightOption", "Option+Mouse4", "LeftOption");
+        let now = t0();
+        m.feed(flags_change(Modifier::LeftOption, true), now);
+        let click = (mouse_down(MOUSE4, L_ALT | F_ALT), mouse_up(MOUSE4, L_ALT | F_ALT));
+        assert_eq!(fired(m.feed(click.0, now)), (vec![Action::CommandDown], true));
+        assert_eq!(fired(m.feed(click.1, now)), (vec![Action::CommandUp], true));
+        let up = m.feed(flags_change(Modifier::LeftOption, false), now);
+        assert_eq!(fired(up), (vec![], false), "the Option press was part of the mouse shortcut");
+
+        // An unmatched click still leaves the tap armed.
+        m.feed(flags_change(Modifier::LeftOption, true), now);
+        assert_eq!(m.feed(mouse_down(MOUSE5, L_ALT | F_ALT), now), Output::default());
+        assert_eq!(m.feed(mouse_up(MOUSE5, L_ALT | F_ALT), now), Output::default());
+        assert_eq!(m.feed(flags_change(Modifier::LeftOption, false), now).actions, [Action::ToolsPressed]);
+    }
+
+    #[test]
+    fn a_secondary_mouse_button_works_next_to_a_primary_modifier() {
+        let mut m = shift_variant();
+        assert_eq!(
+            m.set_shortcuts(
+                Shortcut::parse("RightOption").unwrap(),
+                Shortcut::parse("Shift+RightOption"),
+                Shortcut::parse("Mouse4"),
+                Shortcut::parse("Mouse5"),
+                None,
+            ),
+            None
+        );
+        let now = t0();
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, 0), now)), (vec![Action::SecondaryShortcutDown], true));
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, 0), now)), (vec![Action::ShortcutUp], true));
+        assert_eq!(fired(m.feed(mouse_down(MOUSE5, 0), now)), (vec![Action::CommandDown], true));
+        assert_eq!(fired(m.feed(mouse_up(MOUSE5, 0), now)), (vec![Action::CommandUp], true));
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, true), now).actions, [Action::ShortcutDown]);
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, false), now).actions, [Action::ShortcutUp]);
+
+        // The held Option is part of the click's modifiers, so the bare button does not match.
+        m.feed(flags_change(Modifier::RightOption, true), now);
+        let late = now + Duration::from_millis(500);
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, R_ALT | F_ALT), late)), (vec![], false), "Option is extra");
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, R_ALT | F_ALT), late)), (vec![], false));
+        assert_eq!(m.feed(flags_change(Modifier::RightOption, false), late).actions, [Action::ShortcutUp]);
+
+        // A button that does match is a press of its own, as an independent combo is: the earlier release then no
+        // longer ends the run.
+        let mut m = two("RightOption", "Shift+RightOption");
+        let _ = m.set_shortcuts(
+            Shortcut::parse("RightOption").unwrap(),
+            Shortcut::parse("Shift+RightOption"),
+            Shortcut::parse("Option+Mouse4"),
+            None,
+            None,
+        );
+        m.feed(flags_change(Modifier::RightOption, true), now);
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, R_ALT | F_ALT), late)), (vec![Action::SecondaryShortcutDown], true));
+        assert!(m.feed(flags_change(Modifier::RightOption, false), late).actions.is_empty());
+        assert_eq!(m.feed(mouse_up(MOUSE4, 0), late).actions, [Action::ShortcutUp]);
+    }
+
+    #[test]
+    fn a_mouse_dictation_shortcut_and_its_shift_command_are_told_apart_without_handover() {
+        let dictation = Shortcut::parse("Mouse4").unwrap();
+        let mut m = Machine::new(dictation);
+        m.set_command_shortcut(dictation.with_shift());
+        let now = t0();
+        let shift = L_SHIFT | F_SHIFT;
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, shift), now)), (vec![Action::CommandDown], true));
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, shift), now)), (vec![Action::CommandUp], true));
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, 0), now)), (vec![Action::ShortcutDown], true));
+        // Shift right after the button neither hands the press over nor starts a second one.
+        let shift_down = flags_change(Modifier::LeftShift, true);
+        assert!(m.feed(shift_down, now + Duration::from_millis(50)).actions.is_empty());
+        assert_eq!(fired(m.feed(mouse_up(MOUSE4, shift), now)), (vec![Action::ShortcutUp], true));
+    }
+
+    #[test]
+    fn a_mouse_tools_shortcut_fires_once_on_its_button_down() {
+        let mut m = three("RightOption", "RightCommand", "Mouse5");
+        let now = t0();
+        assert_eq!(fired(m.feed(mouse_down(MOUSE5, 0), now)), (vec![Action::ToolsPressed], true));
+        assert_eq!(fired(m.feed(mouse_up(MOUSE5, 0), now)), (vec![], true), "the up is ours and fires nothing");
+        assert_eq!(fired(m.feed(mouse_down(MOUSE5, F_CMD), now)), (vec![], false), "other modifiers");
+        assert_eq!(fired(m.feed(mouse_up(MOUSE5, F_CMD), now)), (vec![], false));
+        assert_eq!(m.feed(mouse_down(MOUSE5, 0), now).actions, [Action::ToolsPressed], "a new press fires again");
+    }
+
+    #[test]
+    fn a_mouse_button_up_missed_while_the_tap_was_off_is_recovered_on_resync() {
+        let mut m = three("Mouse4", "Shift+Mouse4", "Mouse5");
+        let now = t0();
+        m.feed(mouse_down(MOUSE4, 0), now);
+        m.feed(mouse_down(MOUSE5, 0), now);
+        let held = |b: MouseButton| matches!(b, MouseButton::Mouse4 | MouseButton::Mouse5);
+        assert_eq!(m.resync(0, |_| false, held), [], "still down");
+        assert_eq!(m.resync(0, |_| false, |_| false), [Action::ShortcutUp]);
+        assert_eq!(m.resync(0, |_| false, |_| false), [], "released once");
+        assert_eq!(m.feed(mouse_up(MOUSE4, 0), now), Output::default(), "no longer ours");
+        assert_eq!(m.feed(mouse_up(MOUSE5, 0), now), Output::default(), "the Tools button was released too");
+        assert_eq!(fired(m.feed(mouse_down(MOUSE4, 0), now)), (vec![Action::ShortcutDown], true), "a new press");
+    }
+
+    #[test]
+    fn capture_ignores_mouse_buttons_and_lets_them_through() {
+        let mut m = Machine::new(lone(Modifier::Fn));
+        m.begin_capture();
+        let now = t0();
+        for button in [0, 1, MOUSE3, MOUSE4, MOUSE5] {
+            assert_eq!(m.feed(mouse_down(button, F_SHIFT), now), Output::default(), "{button}");
+            assert_eq!(m.feed(mouse_up(button, F_SHIFT), now), Output::default(), "{button}");
+            assert!(m.is_capturing());
+        }
+        // A click during a modifier press leaves the modifier as the captured shortcut.
+        m.feed(flags_change(Modifier::RightCommand, true), now);
+        assert_eq!(m.feed(mouse_down(MOUSE4, R_CMD | F_CMD), now), Output::default());
+        assert_eq!(m.feed(mouse_up(MOUSE4, R_CMD | F_CMD), now), Output::default());
+        let o = m.feed(flags_change(Modifier::RightCommand, false), now);
+        assert_eq!(o.actions, [Action::Captured(lone(Modifier::RightCommand))]);
     }
 }

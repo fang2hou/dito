@@ -497,6 +497,43 @@ reasoning_effort = "minimal"
     }
 
     #[test]
+    fn version_eighteen_upgrades_in_place_and_mouse_shortcuts_round_trip() {
+        let old = "schema_version = 18\n[general]\nshortcut = 'RightOption'\nsecondary_shortcut = 'F8'\n";
+        let (dir, path) = config_file(old);
+        let store = ConfigStore::open(&path).unwrap();
+        assert_eq!(store.get().general.shortcut, "RightOption");
+        assert_eq!(store.get().general.secondary_shortcut.as_deref(), Some("F8"));
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v18.bak")).unwrap(), old);
+
+        store
+            .update(|c| {
+                c.general.shortcut = "Mouse4".into();
+                c.general.command_shortcut = "Shift+Mouse5".into();
+                c.general.secondary_command_shortcut = Some("Command+Mouse3".into());
+                c.general.tools_shortcut = "Mouse5".into();
+            })
+            .unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")), "{saved}");
+        let reopened = ConfigStore::open(&path).unwrap().get();
+        assert_eq!(reopened, store.get());
+        assert_eq!(reopened.general.shortcut, "Mouse4");
+        assert_eq!(reopened.general.command_shortcut, "Shift+Mouse5");
+        assert_eq!(reopened.general.secondary_command_shortcut.as_deref(), Some("Command+Mouse3"));
+        assert_eq!(reopened.general.tools_shortcut, "Mouse5");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved, "a current file is not rewritten");
+    }
+
+    #[test]
+    fn a_saved_mouse_shortcut_from_a_newer_schema_is_refused_rather_than_reset() {
+        let newer = format!("schema_version = {}\n[general]\nshortcut = 'Mouse4'\n", SCHEMA_VERSION + 1);
+        let (_dir, path) = config_file(&newer);
+        let Err(refused) = ConfigStore::open(&path) else { panic!("a newer schema must not load") };
+        assert!(matches!(refused, ConfigError::NewerSchema { supported: SCHEMA_VERSION, .. }));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    #[test]
     fn a_newer_schema_is_refused_and_the_file_is_left_alone() {
         let newer = "schema_version = 999\nfuture_setting = true\n";
         let (dir, path) = config_file(newer);

@@ -1,49 +1,70 @@
 use dito_core::config::{DEFAULT_SHORTCUT, DEFAULT_TOOLS_SHORTCUT};
 use dito_core::i18n::Lang;
 
-use super::keys::{KEY_NAMES, Modifier, Mods, ansi_symbol, is_standalone_key, key_name, prints_character};
+use super::keys::{KEY_NAMES, Modifier, Mods, MouseButton, ansi_symbol, is_standalone_key, key_name, prints_character};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shortcut {
-    Modifier { m: Modifier, mods: Mods },
-    Combo { mods: Mods, key: u16 },
+    Modifier {
+        m: Modifier,
+        mods: Mods,
+    },
+    Combo {
+        mods: Mods,
+        key: u16,
+    },
+    /// An extra mouse button, alone or with modifiers. Like a combo it fires on its button down and holds until its
+    /// button up.
+    Mouse {
+        mods: Mods,
+        button: MouseButton,
+    },
 }
 
 impl Shortcut {
-    /// Stable id stored in the config, e.g. `RightOption`, `Control+RightOption`, `Control+Option+Space`.
+    /// Stable id stored in the config, e.g. `RightOption`, `Control+RightOption`, `Control+Option+Space`, `Shift+Mouse4`.
     pub fn id(&self) -> String {
         let (mods, last) = match self {
             Self::Modifier { m, mods } => (mods, m.id().to_string()),
             Self::Combo { mods, key } => (mods, key_name(*key).map_or_else(|| format!("Key{key}"), str::to_string)),
+            Self::Mouse { mods, button } => (mods, button.id().to_string()),
         };
         mods.names().map(str::to_string).chain([last]).collect::<Vec<_>>().join("+")
     }
 
+    /// Each part is a co-modifier name or the one trigger (a modifier key, a key or a mouse button), in any order. An
+    /// unknown part or a second trigger rejects the id.
     pub fn parse(id: &str) -> Option<Self> {
         if let Some(m) = Modifier::from_id(id) {
             return Some(Self::Modifier { m, mods: Mods::default() });
         }
         let mut mods = Mods::default();
-        let mut key = None;
-        let mut modifier = None;
+        let mut trigger = None;
         for part in id.split('+') {
             if mods.add_named(part) {
                 continue;
             }
-            if let Some(m) = Modifier::from_id(part) {
-                modifier = Some(m);
+            let found = if let Some(m) = Modifier::from_id(part) {
+                TriggerKey::Modifier(m)
+            } else if let Some(button) = MouseButton::from_id(part) {
+                TriggerKey::Mouse(button)
             } else {
-                key = KEY_NAMES
-                    .iter()
-                    .find(|(n, _)| *n == part)
-                    .map(|(_, c)| *c)
-                    .or_else(|| part.strip_prefix("Key").and_then(|c| c.parse().ok()));
+                TriggerKey::Key(
+                    KEY_NAMES
+                        .iter()
+                        .find(|(n, _)| *n == part)
+                        .map(|(_, c)| *c)
+                        .or_else(|| part.strip_prefix("Key").and_then(|c| c.parse().ok()))?,
+                )
+            };
+            if trigger.replace(found).is_some() {
+                return None;
             }
         }
-        match (modifier, key) {
-            (None, Some(key)) => (!mods.is_empty() || is_standalone_key(key)).then_some(Self::Combo { mods, key }),
-            (Some(m), None) => Some(Self::Modifier { m, mods }),
-            _ => None,
+        match trigger? {
+            TriggerKey::Key(key) => (!mods.is_empty() || is_standalone_key(key)).then_some(Self::Combo { mods, key }),
+            TriggerKey::Modifier(m) => Some(Self::Modifier { m, mods }),
+            TriggerKey::Mouse(button) => Some(Self::Mouse { mods, button }),
         }
     }
 
@@ -55,12 +76,15 @@ impl Shortcut {
                 Some(Self::Modifier { m, mods: Mods { shift: true, ..mods } })
             }
             Self::Combo { mods, key } if !mods.shift => Some(Self::Combo { mods: Mods { shift: true, ..mods }, key }),
+            Self::Mouse { mods, button } if !mods.shift => {
+                Some(Self::Mouse { mods: Mods { shift: true, ..mods }, button })
+            }
             _ => None,
         }
     }
 
     /// Whether a press of this shortcut may turn out to be the first half of `to`: the same modifier key with more
-    /// co-modifiers, so the extra ones can still go down right after it. Combos never hand over.
+    /// co-modifiers, so the extra ones can still go down right after it. Combos and mouse buttons never hand over.
     pub fn may_hand_over_to(&self, to: &Self) -> bool {
         let (Self::Modifier { m: from_key, mods: from_mods }, Self::Modifier { m: to_key, mods: to_mods }) = (self, to)
         else {
@@ -87,8 +111,17 @@ impl Shortcut {
                 };
                 format!("{}{key_label}", mods.label_prefix())
             }
+            // A placeholder until the mouse buttons get localized names.
+            Self::Mouse { mods, button } => format!("{}{}", mods.label_prefix(), button.id()),
         }
     }
+}
+
+/// The one part of an id that is not a co-modifier name.
+enum TriggerKey {
+    Modifier(Modifier),
+    Key(u16),
+    Mouse(MouseButton),
 }
 
 /// The dictation shortcut a saved id stands for; an id that does not parse falls back to the default.
@@ -182,6 +215,66 @@ mod tests {
         assert_eq!(Shortcut::parse("Shift+F5").unwrap().label(Lang::En), "⇧ F5");
         assert!(Shortcut::parse("Shift+A").is_some(), "Shift plus a letter is a combo");
         assert!(Shortcut::parse("Shift+Space+RightOption").is_none(), "a trigger key and a modifier are exclusive");
+    }
+
+    #[test]
+    fn mouse_button_ids_round_trip_with_canonical_modifier_order() {
+        for id in
+            ["Mouse3", "Mouse4", "Mouse5", "Shift+Mouse4", "Command+Mouse3", "Control+Option+Shift+Command+Mouse5"]
+        {
+            let parsed = Shortcut::parse(id).unwrap();
+            assert!(matches!(parsed, Shortcut::Mouse { .. }), "{id}");
+            assert_eq!(parsed.id(), id, "{id}");
+        }
+        let reordered = Shortcut::parse("Command+Shift+Mouse4").unwrap();
+        assert_eq!(reordered.id(), "Shift+Command+Mouse4", "the same order as combos");
+        assert_eq!(Shortcut::parse("Mouse4+Shift"), Shortcut::parse("Shift+Mouse4"));
+        assert_eq!(
+            Shortcut::parse("Shift+Mouse5"),
+            Some(Shortcut::Mouse { mods: Mods { shift: true, ..Mods::default() }, button: MouseButton::Mouse5 })
+        );
+    }
+
+    #[test]
+    fn the_left_and_right_buttons_and_mixed_triggers_never_parse() {
+        for id in [
+            "Mouse0",
+            "Mouse1",
+            "Mouse2",
+            "Shift+Mouse1",
+            "Command+Mouse2",
+            "Mouse6",
+            "Mouse3+Mouse4",
+            "Mouse4+Space",
+            "Command+Mouse4+A",
+            "Mouse4+RightOption",
+            "Mouse4+Nope",
+            "Nope+Command+A",
+        ] {
+            assert_eq!(Shortcut::parse(id), None, "{id}");
+        }
+        assert_eq!(MouseButton::from_number(0), None, "left");
+        assert_eq!(MouseButton::from_number(1), None, "right");
+        assert_eq!(MouseButton::from_number(5), None, "past Mouse5");
+        assert_eq!(MouseButton::from_number(-1), None);
+        for (number, button) in [(2, MouseButton::Mouse3), (3, MouseButton::Mouse4), (4, MouseButton::Mouse5)] {
+            assert_eq!(MouseButton::from_number(number), Some(button));
+            assert_eq!(i64::from(button.number()), number);
+        }
+    }
+
+    #[test]
+    fn mouse_shortcuts_label_follow_and_never_hand_over() {
+        assert_eq!(Shortcut::parse("Mouse4").unwrap().label(Lang::Ja), "Mouse4");
+        assert_eq!(Shortcut::parse("Control+Shift+Mouse3").unwrap().label(Lang::En), "⌃⇧ Mouse3");
+        let id = |dictation, command| command_shortcut(dictation, command).map(|s| s.id());
+        assert_eq!(id("Mouse4", "").as_deref(), Some("Shift+Mouse4"));
+        assert_eq!(id("Shift+Mouse4", ""), None);
+        assert_eq!(id("RightOption", "Mouse5").as_deref(), Some("Mouse5"));
+        assert_eq!(id("Mouse5", "Mouse5"), None);
+        assert!(!dictation_may_hand_over("Mouse4", ""));
+        assert_eq!(dictation_shortcut("Mouse1").id(), DEFAULT_SHORTCUT, "a left or right button falls back");
+        assert_eq!(tools_shortcut("Option+Mouse5").map(|s| s.id()).as_deref(), Some("Option+Mouse5"));
     }
 
     #[test]
