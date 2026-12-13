@@ -83,6 +83,13 @@ fn installed_manager() -> (ModelManager, tempfile::TempDir) {
             ModelKind::Vad => ModelFormat::SileroVad { model: "f" },
         },
         language_focus: None,
+        provenance: dito_local::catalog::ModelProvenance {
+            publisher: "test",
+            license: "MIT",
+            source_url: "https://example.com/model",
+            license_url: "https://example.com/license",
+            notice: None,
+        },
     };
     let mgr = ModelManager::with_catalog(
         vec![mk("asr", ModelKind::Asr), mk("llm", ModelKind::Text), mk("missing", ModelKind::Asr)],

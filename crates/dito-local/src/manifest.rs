@@ -173,7 +173,6 @@ pub async fn fetch(client: &reqwest::Client, url: &str, cancel: &CancellationTok
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::default_catalog;
 
     #[test]
     fn parses_manifest_and_filters_unsafe_urls() {
@@ -216,11 +215,40 @@ mod tests {
         assert!(is_pinned_hf_or_non_hf_url("https://github.com/org/repo/releases/download/v1/file.tar.gz"));
     }
 
+    /// The revision segment of a pinned Hugging Face URL, with the repository path in front of it.
+    fn hf_repo_revision(url: &str) -> Option<(&str, &str)> {
+        let rest = url.strip_prefix("https://huggingface.co/")?;
+        let (repo, after_resolve) = rest.split_once("/resolve/")?;
+        Some((repo, after_resolve.split_once('/')?.0))
+    }
+
+    /// A mirror on another host is fine; another revision of the catalog's own repository is drift.
+    fn same_hf_repo_at_same_revision(url: &str, catalog_url: &str) -> bool {
+        match (hf_repo_revision(url), hf_repo_revision(catalog_url)) {
+            (Some((repo, revision)), Some((catalog_repo, catalog_revision))) if repo == catalog_repo => {
+                revision == catalog_revision
+            }
+            _ => true,
+        }
+    }
+
     #[test]
-    fn published_manifest_matches_default_catalog() {
+    fn detects_a_mirror_url_that_pins_another_revision() {
+        let pinned = "https://huggingface.co/org/repo/resolve/36a678687ba7d07a74ca70ccb0e36902e005fb80/m.gguf";
+        let moved = "https://huggingface.co/org/repo/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/m.gguf";
+        let fork = "https://huggingface.co/fork/repo/resolve/928ab958557df9aa2ef1c93e0e83c7ad0933fae2/m.gguf";
+        assert!(same_hf_repo_at_same_revision(pinned, pinned));
+        assert!(!same_hf_repo_at_same_revision(moved, pinned));
+        assert!(same_hf_repo_at_same_revision(fork, pinned));
+        assert!(same_hf_repo_at_same_revision("https://mirror.example/m.gguf", pinned));
+    }
+
+    #[test]
+    fn published_manifest_and_catalog_match_both_ways() {
         let raw = include_str!("../../../pages/models/v1.json");
         let manifest = Manifest::parse(raw.as_bytes()).expect("pages/models/v1.json must parse");
-        for spec in default_catalog() {
+        let catalog = crate::catalog::catalog_for(true);
+        for spec in &catalog {
             let entry = manifest
                 .models
                 .get(&spec.id)
@@ -239,6 +267,25 @@ mod tests {
                     file.name,
                     file.url
                 );
+            }
+        }
+        for (model_id, entry) in &manifest.models {
+            let spec = catalog
+                .iter()
+                .find(|spec| &spec.id == model_id)
+                .unwrap_or_else(|| panic!("pages/models/v1.json lists {model_id}, which the catalog no longer has"));
+            for (file_name, file) in &entry.files {
+                let pinned = spec.files.iter().find(|f| &f.name == file_name).unwrap_or_else(|| {
+                    panic!("pages/models/v1.json lists {model_id}/{file_name}, which the catalog no longer has")
+                });
+                for url in &file.urls {
+                    assert!(
+                        same_hf_repo_at_same_revision(url, &pinned.url),
+                        "{model_id}/{file_name}: {url} pins another revision than the catalog's {}, so its bytes \
+                         may not match the compiled-in SHA-256",
+                        pinned.url
+                    );
+                }
             }
         }
         for (model_id, entry) in &manifest.models {
