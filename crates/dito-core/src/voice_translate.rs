@@ -15,8 +15,8 @@ use crate::error::{ErrorKind, ProviderError};
 use crate::factory::Engines;
 use crate::i18n::Lang;
 use crate::pipeline::{
-    CancellationToken, PipelineError, PipelinePhase, attempt_polish, polish_wordbook, resolve_polish_model,
-    restore_written_forms, transcribe_clip,
+    CancellationToken, FirstAttempt, PipelineError, PipelinePhase, attempt_polish, polish_wordbook,
+    resolve_polish_model, restore_written_forms, transcribe_clip,
 };
 use crate::prompts::{AppTarget, PolishPrompt, escape_reference, fence, fenced, push_reference_list};
 use crate::provider::{Example, TextRequest};
@@ -76,11 +76,15 @@ pub async fn run(
     on_phase(PipelinePhase::Polishing { input_chars: heard.raw.chars().count(), started });
     let terms = wordbook_terms(job.wordbook);
     let prompt = build_prompt(&heard.raw, job.target, &job.app, polish_wordbook(cfg, &terms));
-    let request = TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user };
+    // No cursor context, so no echo guard: the retry sends the same request.
+    let first = FirstAttempt {
+        request: TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user },
+        guard: None,
+    };
     let mut text_cfg = cfg.clone();
     text_cfg.polish.enabled = true;
     let resolved = resolve_polish_model(engines, &text_cfg, cancel).await?;
-    let result = attempt_polish(engines, &text_cfg, cancel, resolved, &request, STAGE).await?;
+    let result = attempt_polish(engines, &text_cfg, cancel, resolved, &first, &first.request, STAGE).await?;
     let (translation, error) = match result {
         // The translation is written in the target language, so forms scoped to it apply as they would to a
         // dictation spoken in it, and forms scoped to the language heard do not.

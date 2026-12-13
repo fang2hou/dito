@@ -1,9 +1,10 @@
 //! Which context a local polish call runs in, decided from tokens and sizes alone.
 //!
-//! Every polish prompt of one setup (app rules, language, wordbook) starts with the same system turn and
-//! demonstrations. That static prefix stays decoded in one sequence of a resident context, and each call copies it into
-//! a second sequence and decodes only its own transcript. The prefix is never cut back: Qwen3.5 keeps recurrent state
-//! that cannot drop the tail of a sequence, so a changed prefix builds the sequence again from position zero.
+//! Every polish prompt of one setup (app rules, language, wordbook, with or without cursor context) starts with the
+//! same system turn and demonstrations. That static prefix stays decoded in one sequence of a resident context, and
+//! each call copies it into a second sequence and decodes only its own transcript. The prefix is never cut back:
+//! Qwen3.5 keeps recurrent state that cannot drop the tail of a sequence, so a changed prefix builds the sequence again
+//! from position zero.
 
 use std::time::Duration;
 
@@ -241,6 +242,21 @@ mod tests {
             assert_eq!(runtime.polish(&a, &[50]), Plan::Reuse);
         }
         assert_eq!(runtime.resident_prefix(), Some(&a[..]));
+    }
+
+    /// A dictation with cursor context has its own static prefix: the `#Context#` rule and three more demonstrations.
+    #[test]
+    fn dictations_with_and_without_cursor_context_take_turns_without_thrashing() {
+        let plain = [1, 2, 3, 4];
+        let with_context = [1, 2, 3, 7, 8, 4, 9];
+        let mut runtime = Runtime::with_resident(&plain, CAPACITY);
+        let plans = [0; 3].map(|_| runtime.polish(&with_context, &[50]));
+        assert_eq!(plans, [Plan::OneOff, Plan::Rebuild, Plan::Reuse]);
+        for _ in 0..3 {
+            assert_eq!(runtime.polish(&plain, &[50]), Plan::OneOff);
+            assert_eq!(runtime.polish(&with_context, &[50]), Plan::Reuse);
+        }
+        assert_eq!(runtime.resident_prefix(), Some(&with_context[..]));
     }
 
     #[test]

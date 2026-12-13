@@ -44,7 +44,7 @@ pub async fn transcribe_again(
     let out = pipeline::run(
         engines,
         cfg,
-        &PipelineJob { clip: &clip, target: entry.style, wordbook: &words, pre: None, bundle_id: "" },
+        &PipelineJob { clip: &clip, target: entry.style, wordbook: &words, pre: None, context: None, bundle_id: "" },
         &|_| {},
         &CancellationToken::new(),
     )

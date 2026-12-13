@@ -14,6 +14,7 @@ use objc2_app_kit::NSRunningApplication;
 
 use super::ax::AxElement;
 use super::focus::{is_trusted, own_pid, read_focus};
+use super::terminals::{is_terminal_app, secure_input_on};
 use super::verify::is_xterm_input;
 use crate::with_autorelease_pool;
 
@@ -26,39 +27,6 @@ const MAX_GROWTH: usize = 64;
 /// A field longer than this is a document, not a place a dictation is fixed in, and is never read.
 const MAX_FIELD_UTF16: usize = 200_000;
 const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
-
-/// Apps whose text is a shell's, which nothing learns from: Terminal, iTerm2, Ghostty, WezTerm, kitty, Alacritty,
-/// Warp, Wave, Termius, Hyper, Tabby, Herdr and Rex. The xterm.js input of an editor's terminal is refused by its
-/// element instead.
-const TERMINAL_BUNDLE_IDS: &[&str] = &[
-    "com.apple.Terminal",
-    "com.googlecode.iterm2",
-    "com.mitchellh.ghostty",
-    "com.github.wez.wezterm",
-    "net.kovidgoyal.kitty",
-    "org.alacritty",
-    "io.alacritty",
-    "dev.warp.Warp",
-    "dev.warp.Warp-Stable",
-    "dev.warp.Warp-Preview",
-    "dev.commandline.waveterm",
-    "com.termius-dmg.mac",
-    "com.termius.mac",
-    "co.zeit.hyper",
-    "org.tabby",
-    "dev.herdr.app",
-    "com.superlogical.rex",
-];
-
-#[link(name = "Carbon", kind = "framework")]
-unsafe extern "C" {
-    safe fn IsSecureEventInputEnabled() -> u8;
-}
-
-/// Whether the app is a terminal emulator, whose text is never read for learning.
-pub fn is_terminal_app(bundle_id: &str) -> bool {
-    TERMINAL_BUNDLE_IDS.iter().any(|id| id.eq_ignore_ascii_case(bundle_id))
-}
 
 /// Where a dictation was inserted, to read it back after the user edits it. Holds no text of the field.
 #[derive(Debug)]
@@ -93,7 +61,7 @@ pub fn read_edited_span(anchor: &InsertAnchor) -> Option<String> {
 }
 
 fn capture(inserted: &str) -> Option<InsertAnchor> {
-    if inserted.is_empty() || !is_trusted() || secure_input_active() {
+    if inserted.is_empty() || !is_trusted() || secure_input_on() {
         return None;
     }
     let target = read_focus()?;
@@ -114,7 +82,7 @@ fn capture(inserted: &str) -> Option<InsertAnchor> {
 }
 
 fn read_span(anchor: &InsertAnchor) -> Option<String> {
-    if !is_trusted() || secure_input_active() {
+    if !is_trusted() || secure_input_on() {
         return None;
     }
     let focused = read_focus()?;
@@ -127,10 +95,6 @@ fn read_span(anchor: &InsertAnchor) -> Option<String> {
     let value = read_value(&anchor.element)?;
     let span = anchor.marks.locate(&value)?;
     Some(value[span].to_owned())
-}
-
-fn secure_input_active() -> bool {
-    IsSecureEventInputEnabled() != 0
 }
 
 fn bundle_id_of(pid: i32) -> Option<String> {
@@ -344,20 +308,5 @@ mod tests {
         assert_eq!(nearest([3, 7].into_iter(), 5), None);
         assert_eq!(nearest([3, 6].into_iter(), 5), Some(6));
         assert_eq!(nearest(std::iter::empty(), 5), None);
-    }
-
-    #[test]
-    fn terminals_are_never_read() {
-        for id in [
-            "dev.herdr.app",
-            "com.superlogical.rex",
-            "com.apple.Terminal",
-            "com.mitchellh.ghostty",
-            "COM.GOOGLECODE.ITERM2",
-        ] {
-            assert!(is_terminal_app(id), "{id}");
-        }
-        assert!(!is_terminal_app("com.tinyspeck.slackmacgap"));
-        assert!(!is_terminal_app("com.apple.TextEdit"));
     }
 }

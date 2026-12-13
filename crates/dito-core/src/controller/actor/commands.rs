@@ -251,20 +251,26 @@ impl Actor {
     /// as a command, and the selection is read now, a moment after the press.
     pub(super) fn convert_to_command(&mut self) {
         let selection = self.deps.env.selection.capture();
-        let State::Listening { meta, command, pre, .. } = &mut self.state else { return };
+        let State::Listening { meta, command, pre, cursor_context, .. } = &mut self.state else { return };
         trace_log!("the dictation became a command");
         // A command's instruction is recognized whole; a dictation turned back from a command is too.
         *pre = None;
         trace_selection(selection.as_deref(), None);
         *command = Some(CommandRun::new(selection, meta));
+        *cursor_context = None;
         self.run_kind.send_replace(RunKind::Command);
     }
 
-    /// The reverse of [`Self::convert_to_command`]; the selection is dropped unread.
+    /// The reverse of [`Self::convert_to_command`]; the selection is dropped unread and the cursor context is read.
     pub(super) fn convert_to_dictation(&mut self) {
-        let State::Listening { command, .. } = &mut self.state else { return };
+        if !matches!(self.state, State::Listening { .. }) {
+            return;
+        }
+        let read = self.read_cursor_context();
+        let State::Listening { command, cursor_context, .. } = &mut self.state else { return };
         trace_log!("the command became a dictation");
         *command = None;
+        *cursor_context = read;
         self.run_kind.send_replace(RunKind::Dictation);
     }
 

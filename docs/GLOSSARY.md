@@ -53,7 +53,7 @@ How a command is decided is in [INTENT_ROUTING.md](INTENT_ROUTING.md); how it is
 | --- | --- | --- | --- | --- | --- | --- |
 | Command | One run from the command shortcut to a replaced selection, an answer, or a cancel | コマンド | Command | 命令 | `RunKind::Command`, `controller` actor | agent, action |
 | Selection | The text selected in the frontmost app, captured when a command starts and again when recording ends | 選択範囲 | Selection | 所选内容 | `SelectionSource`, `CapturedSelection` | context, target |
-| Surrounding text | The rest of the focused field's text around the selection, trimmed to a budget and passed to tools as reference only | — | — | — | `Surrounding` | selection, context |
+| Surrounding text | The rest of the focused field's text around a command's selection or a dictation's cursor (cursor context), trimmed to a budget and passed to tools or polish as reference only | — | — | — | `Surrounding` | selection, context |
 | Instruction | What the user asks for, spoken or typed, about the selection | 指示 | Instruction | 指令 | `intent::request` | query, prompt (the prompt is what the model reads) |
 | Tool | One prompt for one intent, executed on the selection after routing | — | — | — | `command` module | action, skill |
 | Draft | The tool that writes a new text (a message, an email, a note) from the instruction alone, for the cursor; no intent chooses it yet | — | — | — | `Tool::Draft`, `Tool::draft` | compose, generate, help me write (as a code name) |
