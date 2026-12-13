@@ -25,7 +25,7 @@ mise run release                              # optimized release bundle at targ
 bash scripts/install-local.sh                 # build, sign and install to ~/Applications/Dito.app
 mise run check                                # ./scripts/check.sh fast: fmt, unit tests, mock-server tests, i18n coverage
 mise run lint:rust                            # clippy for the workspace, again with the mock and screenshots features
-mise run lint:rust:ci                         # clippy for the CI crate set without local runtimes
+mise run lint:rust:ci                         # clippy for the CI crate set without native runtime builds
 mise run check:full                           # fast, plus compile checks of every build flavor
 mise run check:design-refs                    # every design:<id> reference resolves
 mise run lint                                 # lint:rust, ruff and ty for bench, actionlint for workflows
