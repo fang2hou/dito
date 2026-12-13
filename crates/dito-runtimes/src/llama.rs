@@ -20,6 +20,9 @@ use llama_cpp_2::mtmd::{MtmdBitmap, MtmdContext, MtmdContextParams, MtmdInputTex
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 
+use crate::polish_prefix::{
+    POLISH_RESIDENT_TTL, Plan, Planner, Resident, output_budget, resident_capacity, static_prefix_len, time_left,
+};
 use crate::qwen_text::{ThinkFilter, asr_prompt, is_hotword_echo, parse_output, strip_think};
 use crate::readout::{Pass, Reader};
 
@@ -62,12 +65,13 @@ const RESIDENT_TAIL: usize = 32;
 /// A prompt is decoded in batches of this many tokens, so a long conversation never exceeds the context's batch size.
 const PROMPT_BATCH: usize = 512;
 
-/// How many tokens a polish reply may take. A rewrite runs about as long as the input and long dictations need the
-/// headroom; `cap` (the user's `max_tokens` or the catalog's) can only lower that.
-fn output_budget(prompt_tokens: usize, cap: Option<u32>) -> u32 {
-    let computed = (prompt_tokens as u32 * 3 / 2).clamp(256, 4096);
-    cap.map_or(computed, |cap| computed.min(cap))
-}
+/// The sequence of the resident polish context that holds the static prefix, and the one each polish call copies it
+/// into and generates in.
+const POLISH_PREFIX_SEQUENCE: i32 = 0;
+const POLISH_REQUEST_SEQUENCE: i32 = 1;
+
+/// The sequence of a context made for one call.
+const ONLY_SEQUENCE: i32 = 0;
 
 /// The cuts first, then the temperature, as llama.cpp orders its own default chain. Without a top-k or top-p the chain
 /// is the temperature alone.
@@ -113,24 +117,81 @@ impl ChatSession {
 // thread uses it at a time.
 unsafe impl Send for ChatSession {}
 
-#[derive(Default)]
-struct SessionSlot {
-    session: Option<ChatSession>,
-    /// A thread is waiting to drop the session when it expires.
+impl Expiring for ChatSession {
+    const TTL: Duration = CHAT_SESSION_TTL;
+
+    fn used(&self) -> Instant {
+        self.used
+    }
+}
+
+/// The context that keeps the static prefix of the polish prompt (system turn and demonstrations) decoded in
+/// [`POLISH_PREFIX_SEQUENCE`], which holds exactly `prefix` and is never decoded into again. Each call starts
+/// [`POLISH_REQUEST_SEQUENCE`] as a copy of it, so only the transcript and the reply are new.
+struct PolishResident {
+    ctx: LlamaContext<'static>,
+    prefix: Vec<LlamaToken>,
+    used: Instant,
+}
+
+impl PolishResident {
+    fn view(&self) -> Resident<'_, LlamaToken> {
+        Resident { prefix: &self.prefix, n_ctx: self.ctx.n_ctx(), idle: self.used.elapsed() }
+    }
+}
+
+// SAFETY: a llama.cpp context is not bound to the thread that created it. The resident context lives behind a mutex
+// and is used only under the model's gate, so one thread uses it at a time.
+unsafe impl Send for PolishResident {}
+
+impl Expiring for PolishResident {
+    const TTL: Duration = POLISH_RESIDENT_TTL;
+
+    fn used(&self) -> Instant {
+        self.used
+    }
+}
+
+/// A kept context that a waiting thread drops once it has been idle for [`Expiring::TTL`].
+trait Expiring: Send + 'static {
+    const TTL: Duration;
+    fn used(&self) -> Instant;
+}
+
+struct Kept<S> {
+    value: Option<S>,
+    /// A thread is waiting to drop the value when it expires.
     reaper: bool,
 }
 
-fn reap_expired(slot: Weak<Mutex<SessionSlot>>) {
-    let mut wait = CHAT_SESSION_TTL;
+impl<S> Default for Kept<S> {
+    fn default() -> Self {
+        Self { value: None, reaper: false }
+    }
+}
+
+/// Puts `value` in the slot and makes sure a thread will drop it once it expires.
+fn keep<S: Expiring>(slot: &Arc<Mutex<Kept<S>>>, value: S) {
+    let Ok(mut kept) = slot.lock() else { return };
+    kept.value = Some(value);
+    if !kept.reaper {
+        kept.reaper = true;
+        let weak = Arc::downgrade(slot);
+        std::thread::spawn(move || reap_expired(weak));
+    }
+}
+
+fn reap_expired<S: Expiring>(slot: Weak<Mutex<Kept<S>>>) {
+    let mut wait = S::TTL;
     loop {
         std::thread::sleep(wait);
         let Some(slot) = slot.upgrade() else { return };
         let Ok(mut slot) = slot.lock() else { return };
-        let idle = slot.session.as_ref().map(|s| s.used.elapsed());
-        match idle {
-            Some(idle) if idle < CHAT_SESSION_TTL => wait = CHAT_SESSION_TTL - idle,
-            _ => {
-                slot.session = None;
+        let left = slot.value.as_ref().and_then(|value| time_left(value.used().elapsed(), S::TTL));
+        match left {
+            Some(left) => wait = left,
+            None => {
+                slot.value = None;
                 slot.reaper = false;
                 return;
             }
@@ -138,10 +199,22 @@ fn reap_expired(slot: Weak<Mutex<SessionSlot>>) {
     }
 }
 
+/// Drops what the slot keeps, also when a thread panicked while holding it.
+fn empty<S>(slot: &Mutex<Kept<S>>) {
+    match slot.lock() {
+        Ok(mut kept) => kept.value = None,
+        Err(poisoned) => poisoned.into_inner().value = None,
+    }
+}
+
 pub struct Chat {
     /// The kept chat context borrows `model`. [`Drop`] empties the slot first, because the thread that expires it
     /// may hold the slot a moment longer than this value lives.
-    session: Arc<Mutex<SessionSlot>>,
+    session: Arc<Mutex<Kept<ChatSession>>>,
+    /// The resident polish context, which borrows `model` and is emptied by [`Drop`] like `session`.
+    polish: Arc<Mutex<Kept<PolishResident>>>,
+    /// Which prefix a polish call gets resident; outlives the context, so a prefix seen before it expired still counts.
+    polish_planner: Mutex<Planner<LlamaToken>>,
     /// The context decisions are read from, created on the first [`LlmRuntime::read`] and kept with the router's
     /// prompt prefix decoded. Declared before `model` so it is dropped first.
     reader: Mutex<Option<Reader>>,
@@ -153,11 +226,10 @@ pub struct Chat {
 }
 
 impl Drop for Chat {
+    /// Every context borrows the model, and Metal aborts the process when a model is freed under a live context.
     fn drop(&mut self) {
-        match self.session.lock() {
-            Ok(mut slot) => slot.session = None,
-            Err(poisoned) => poisoned.into_inner().session = None,
-        }
+        empty(&self.polish);
+        empty(&self.session);
     }
 }
 
@@ -173,6 +245,8 @@ impl Chat {
         })?;
         Ok(Self {
             session: Arc::default(),
+            polish: Arc::default(),
+            polish_planner: Mutex::default(),
             reader: Mutex::new(None),
             model,
             template,
@@ -185,7 +259,7 @@ impl Chat {
     /// a new context holding none when the kept one expired, is too small or belongs to another conversation.
     fn chat_session(&self, tokens: &[LlamaToken], budget: u32) -> Result<(ChatSession, usize), RuntimeError> {
         let needed = tokens.len() as u32 + budget;
-        let kept = self.session.lock().map_err(|_| RuntimeError::LockPoisoned("chat session lock"))?.session.take();
+        let kept = self.session.lock().map_err(|_| RuntimeError::LockPoisoned("chat session lock"))?.value.take();
         if let Some(mut session) = kept.filter(|s| s.used.elapsed() < CHAT_SESSION_TTL && s.ctx.n_ctx() >= needed) {
             let held = session.resident.len();
             if held < tokens.len() && tokens.starts_with(&session.resident) {
@@ -201,6 +275,17 @@ impl Chat {
             return Ok((session, 0));
         }
         let n_ctx = needed.saturating_add(CHAT_HEADROOM).min(self.model.n_ctx_train()).max(needed).max(1024);
+        let ctx = self.shared_context(n_ctx)?;
+        Ok((ChatSession { ctx, resident: Vec::new(), used: Instant::now() }, 0))
+    }
+
+    fn keep_chat_session(&self, mut session: ChatSession) {
+        session.used = Instant::now();
+        keep(&self.session, session);
+    }
+
+    /// A new context sized `n_ctx` for two sequences that share the cells of what they have in common.
+    fn shared_context(&self, n_ctx: u32) -> Result<LlamaContext<'static>, RuntimeError> {
         let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
         let params = LlamaContextParams::default()
             .with_n_ctx(NonZeroU32::new(n_ctx))
@@ -209,21 +294,138 @@ impl Chat {
             .with_n_threads(threads)
             .with_n_threads_batch(threads);
         let ctx = self.model.new_context(backend()?, params).map_err(RuntimeError::engine)?;
-        // SAFETY: the context borrows `self.model`. It only ever lives in a local of `chat` or in `self.session`,
-        // which `Drop for Chat` empties before the model is freed.
-        let ctx = unsafe { std::mem::transmute::<LlamaContext<'_>, LlamaContext<'static>>(ctx) };
-        Ok((ChatSession { ctx, resident: Vec::new(), used: Instant::now() }, 0))
+        // SAFETY: the context borrows `self.model`. It only ever lives in a local of a `Chat` method or in one of the
+        // slots that `Drop for Chat` empties before the model is freed.
+        Ok(unsafe { std::mem::transmute::<LlamaContext<'_>, LlamaContext<'static>>(ctx) })
     }
 
-    fn keep_chat_session(&self, mut session: ChatSession) {
-        session.used = Instant::now();
-        let Ok(mut slot) = self.session.lock() else { return };
-        slot.session = Some(session);
-        if !slot.reaper {
-            slot.reaper = true;
-            let weak = Arc::downgrade(&self.session);
-            std::thread::spawn(move || reap_expired(weak));
+    /// A resident polish context holding `tokens[..prefix_len]` in its prefix sequence. A stop while the prefix is
+    /// read drops the context half built, so no later call starts from a prefix that was never finished.
+    fn new_polish_resident(
+        &self,
+        tokens: &[LlamaToken],
+        prefix_len: usize,
+        n_ctx: u32,
+        stop: &AtomicBool,
+    ) -> Result<PolishResident, RuntimeError> {
+        let mut ctx = self.shared_context(n_ctx)?;
+        let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
+        for from in (0..prefix_len).step_by(PROMPT_BATCH) {
+            if stop.load(Ordering::Relaxed) {
+                return Err(RuntimeError::Cancelled);
+            }
+            let to = (from + PROMPT_BATCH).min(prefix_len);
+            // `tokens` runs past the prefix, so no prefix position asks for an output.
+            decode_prompt(&mut ctx, &mut batch, tokens, from..to, POLISH_PREFIX_SEQUENCE)?;
         }
+        Ok(PolishResident { ctx, prefix: tokens[..prefix_len].to_vec(), used: Instant::now() })
+    }
+
+    /// Generates the reply to `tokens` in the request sequence, reading only what follows the resident prefix.
+    fn generate_in_resident(
+        &self,
+        resident: &mut PolishResident,
+        tokens: &[LlamaToken],
+        budget: u32,
+        sampling: &Sampling,
+        stop: &AtomicBool,
+    ) -> Result<Generated, RuntimeError> {
+        let ctx = &mut resident.ctx;
+        // Decoding onto cells a failed clear left behind would read the last call's transcript; the error drops the
+        // context instead.
+        if !ctx.clear_kv_cache_seq(Some(POLISH_REQUEST_SEQUENCE as u32), None, None).map_err(RuntimeError::engine)? {
+            return Err(RuntimeError::engine("the request sequence of the polish context could not be cleared"));
+        }
+        ctx.copy_kv_cache_seq(POLISH_PREFIX_SEQUENCE, POLISH_REQUEST_SEQUENCE, None, None)
+            .map_err(RuntimeError::engine)?;
+        let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
+        decode_prompt(ctx, &mut batch, tokens, resident.prefix.len()..tokens.len(), POLISH_REQUEST_SEQUENCE)?;
+        let mut sampler = polish_sampler(sampling);
+        generate_text(
+            &self.model,
+            ctx,
+            &mut sampler,
+            &mut batch,
+            tokens.len() as i32,
+            POLISH_REQUEST_SEQUENCE,
+            budget as usize,
+            stop,
+            &mut |_| {},
+        )
+    }
+
+    /// Generates the reply to `tokens` in a context made for this call alone.
+    fn generate_one_off(
+        &self,
+        tokens: &[LlamaToken],
+        budget: u32,
+        sampling: &Sampling,
+        stop: &AtomicBool,
+    ) -> Result<Generated, RuntimeError> {
+        let n_ctx = (tokens.len() as u32 + budget).max(1024);
+        let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
+        let params = LlamaContextParams::default()
+            .with_n_ctx(NonZeroU32::new(n_ctx))
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads);
+        let mut ctx = self.model.new_context(backend()?, params).map_err(RuntimeError::engine)?;
+        let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
+        decode_prompt(&mut ctx, &mut batch, tokens, 0..tokens.len(), ONLY_SEQUENCE)?;
+        let mut sampler = polish_sampler(sampling);
+        generate_text(
+            &self.model,
+            &mut ctx,
+            &mut sampler,
+            &mut batch,
+            tokens.len() as i32,
+            ONLY_SEQUENCE,
+            budget as usize,
+            stop,
+            &mut |_| {},
+        )
+    }
+
+    /// Generates a polish reply, in the resident context when the prompt's static prefix and size allow it.
+    fn generate_polish(
+        &self,
+        system: &str,
+        examples: &[Example],
+        tokens: &[LlamaToken],
+        sampling: &Sampling,
+        stop: &AtomicBool,
+    ) -> Result<Generated, RuntimeError> {
+        let budget = output_budget(tokens.len(), sampling.max_tokens);
+        // A template that cannot render an empty user turn only costs the reuse.
+        let prefix_len = self
+            .render_prompt(system, examples, "")
+            .map_or(0, |anchor| static_prefix_len(tokens, &self.tokenize_prompt(&anchor)));
+        let capacity = resident_capacity(prefix_len, sampling.max_tokens, self.model.n_ctx_train());
+        let (decision, kept) = {
+            let mut slot = self.polish.lock().map_err(|_| RuntimeError::LockPoisoned("polish context lock"))?;
+            let mut planner = self.polish_planner.lock().map_err(|_| RuntimeError::LockPoisoned("polish plan lock"))?;
+            let view = slot.value.as_ref().map(PolishResident::view);
+            let decision = planner.plan(view, tokens, prefix_len, budget, capacity);
+            // A one-off call leaves the resident context in its slot.
+            let kept = if decision == Plan::OneOff { None } else { slot.value.take() };
+            (decision, kept)
+        };
+        let mut resident = match (decision, kept) {
+            (Plan::OneOff, _) => return self.generate_one_off(tokens, budget, sampling, stop),
+            (Plan::Reuse, Some(resident)) => resident,
+            (_, stale) => {
+                // Freed first, so two resident contexts never hold memory at once.
+                drop(stale);
+                self.new_polish_resident(tokens, prefix_len, capacity, stop)?
+            }
+        };
+        let generated = self.generate_in_resident(&mut resident, tokens, budget, sampling, stop);
+        // The prefix sequence is untouched by a reply, also a stopped one; a failed decode may have left the context
+        // in any state, so it is dropped.
+        if matches!(generated, Ok(_) | Err(RuntimeError::Cancelled)) {
+            resident.used = Instant::now();
+            keep(&self.polish, resident);
+        }
+        generated
     }
 
     fn token_ids(&self, prompt: &str) -> Vec<i32> {
@@ -307,33 +509,13 @@ impl LlmRuntime for Chat {
         if stop.load(Ordering::Relaxed) {
             return Err(RuntimeError::Cancelled);
         }
-        let backend = backend()?;
+        backend()?;
         let prompt = self.render_prompt(system, examples, user)?;
         let tokens = self.tokenize_prompt(&prompt);
-        let budget = output_budget(tokens.len(), sampling.max_tokens);
-        let n_ctx = (tokens.len() as u32 + budget).max(1024);
-        let threads = std::thread::available_parallelism().map(|n| n.get() as i32).unwrap_or(4);
-        let params = LlamaContextParams::default()
-            .with_n_ctx(NonZeroU32::new(n_ctx))
-            .with_n_threads(threads)
-            .with_n_threads_batch(threads);
-        let mut ctx = self.model.new_context(backend, params).map_err(RuntimeError::engine)?;
-
-        let mut batch = LlamaBatch::new(PROMPT_BATCH, 1);
-        decode_prompt(&mut ctx, &mut batch, &tokens, 0..tokens.len(), 0)?;
-
-        let mut sampler = polish_sampler(sampling);
-        let prompt_len = tokens.len() as i32;
-        let generated = generate_text(
-            &self.model,
-            &mut ctx,
-            &mut sampler,
-            &mut batch,
-            prompt_len,
-            budget as usize,
-            stop,
-            &mut |_| {},
-        )?;
+        if tokens.is_empty() {
+            return Err(RuntimeError::engine("empty prompt"));
+        }
+        let generated = self.generate_polish(system, examples, &tokens, sampling, stop)?;
         // Cut-off text must not pass for a finished rewrite.
         if generated.truncated {
             return Err(RuntimeError::Truncated);
@@ -403,6 +585,7 @@ impl LlmRuntime for Chat {
             &mut sampler,
             &mut batch,
             prompt_len,
+            TURN_SEQUENCE,
             budget as usize,
             stop,
             &mut |piece| show(&filter.push(piece)),
@@ -483,8 +666,8 @@ struct Generated {
 }
 
 /// `stop` is checked before every token, so a cancel takes effect within one token's decode time. `batch` holds the
-/// tokens decoded last; an empty batch means the context's most recent output. `on_piece` gets each decoded piece
-/// of text, which may be empty while a character's bytes are still arriving.
+/// tokens decoded last; an empty batch means the context's most recent output. Generated tokens go to `sequence`.
+/// `on_piece` gets each decoded piece of text, which may be empty while a character's bytes are still arriving.
 #[allow(clippy::too_many_arguments)]
 fn generate_text(
     model: &LlamaModel,
@@ -492,6 +675,7 @@ fn generate_text(
     sampler: &mut LlamaSampler,
     batch: &mut LlamaBatch,
     first_position: i32,
+    sequence: i32,
     max_tokens: usize,
     stop: &AtomicBool,
     on_piece: &mut dyn FnMut(&str),
@@ -514,7 +698,7 @@ fn generate_text(
         out.push_str(&piece);
         on_piece(&piece);
         batch.clear();
-        batch.add(token, position, &[0], true).map_err(RuntimeError::engine)?;
+        batch.add(token, position, &[sequence], true).map_err(RuntimeError::engine)?;
         ctx.decode(batch).map_err(RuntimeError::engine)?;
     }
     Ok(Generated { text: out, truncated: true })
@@ -620,6 +804,7 @@ impl Asr {
             &mut sampler,
             &mut batch,
             n_past,
+            ONLY_SEQUENCE,
             max_out as usize,
             stop,
             &mut |_| {},
@@ -634,16 +819,6 @@ impl Asr {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_output_budget_follows_the_input_and_a_cap_only_lowers_it() {
-        use super::output_budget;
-        assert_eq!(output_budget(10, None), 256, "a short input gets the floor");
-        assert_eq!(output_budget(1000, None), 1500, "a rewrite runs about as long as the input, with headroom");
-        assert_eq!(output_budget(100_000, None), 4096, "a long input gets the ceiling");
-        assert_eq!(output_budget(1000, Some(300)), 300, "a cap lowers the budget");
-        assert_eq!(output_budget(1000, Some(9000)), 1500, "a cap never raises it");
-    }
-
     #[test]
     #[ignore = "requires DITO_POLISH_MODEL_DIR and a local Qwen3.5-4B GGUF"]
     fn polish_sampling_parameters_reach_the_sampler() {
@@ -780,6 +955,77 @@ mod tests {
             }
             assert!(!out.contains("reference_vocabulary"));
         }
+    }
+
+    /// Greedy polish from the resident prefix must read like a context of its own: the copied prefix sequence stands
+    /// for a full decode, and a stopped or cut-off reply leaves nothing behind in the request sequence.
+    #[test]
+    #[ignore = "requires DITO_POLISH_MODEL_DIR and a local Qwen3.5 GGUF (DITO_POLISH_MODEL_ID picks the catalog entry)"]
+    fn a_resident_prefix_polishes_like_a_one_off_context() {
+        use dito_core::i18n::Lang;
+        use dito_core::prompts::{AppTarget, PolishPrompt, PromptInput, Prompts, build_prompt};
+        use dito_local::{LlmRuntime, RuntimeError, Sampling};
+        use std::sync::atomic::AtomicBool;
+        let id = std::env::var("DITO_POLISH_MODEL_ID").unwrap_or_else(|_| "qwen3.5-4b-instruct".into());
+        let spec = dito_local::catalog::default_catalog().into_iter().find(|s| s.id == id).unwrap();
+        let dito_local::catalog::ModelFormat::Chat { model, disable_thinking, sampling } = spec.format else {
+            unreachable!()
+        };
+        let path = std::path::PathBuf::from(std::env::var("DITO_POLISH_MODEL_DIR").unwrap()).join(model);
+        let chat = super::Chat::load(&path, disable_thinking).unwrap();
+        let greedy = Sampling { temperature: 0.0, ..sampling };
+        let no_stop = AtomicBool::new(false);
+        let prompts = Prompts::default();
+        let build = |text: &str| {
+            build_prompt(&PromptInput {
+                prompts: &prompts,
+                target: AppTarget::General,
+                lang: Lang::Ja,
+                text,
+                wordbook: &[],
+            })
+        };
+        let tokens = |prompt: &PolishPrompt| {
+            chat.tokenize_prompt(&chat.render_prompt(&prompt.system, prompt.examples, &prompt.user).unwrap())
+        };
+        let polish = |prompt: &PolishPrompt, sampling: &Sampling| {
+            chat.generate(&prompt.system, prompt.examples, &prompt.user, sampling, &no_stop)
+        };
+        let resident = || chat.polish.lock().unwrap().value.is_some();
+
+        let first = build("えーと、明日の午後三時に、あの、会議をします。");
+        let first_tokens = tokens(&first);
+        let one_off = chat
+            .generate_one_off(
+                &first_tokens,
+                super::output_budget(first_tokens.len(), greedy.max_tokens),
+                &greedy,
+                &no_stop,
+            )
+            .unwrap();
+        let expected = super::strip_think(&one_off.text);
+        eprintln!("RESIDENT_PARITY one-off: {expected}");
+        assert!(!expected.is_empty());
+
+        assert_eq!(polish(&first, &greedy).unwrap(), expected, "a first sighting runs one-off");
+        assert!(!resident(), "a first sighting keeps no context");
+        assert_eq!(polish(&first, &greedy).unwrap(), expected, "the second sighting builds the prefix");
+        assert!(resident());
+        assert_eq!(polish(&first, &greedy).unwrap(), expected, "the resident prefix is reused");
+
+        // A stop after the transcript was decoded leaves it in the request sequence.
+        let second = build("あの、来週の金曜日まで、資料を、えー、送ってください。");
+        let stopped =
+            chat.generate_polish(&second.system, second.examples, &tokens(&second), &greedy, &AtomicBool::new(true));
+        assert!(matches!(stopped, Err(RuntimeError::Cancelled)), "{:?}", stopped.map(|g| g.text));
+        assert!(resident(), "a stop keeps the resident context");
+        assert_eq!(polish(&first, &greedy).unwrap(), expected, "a call after a stop starts from a clean copy");
+
+        // A cut-off reply leaves generated tokens there too, as a stop in the middle of a reply does.
+        let cut = Sampling { max_tokens: Some(3), ..greedy };
+        assert!(matches!(polish(&second, &cut), Err(RuntimeError::Truncated)));
+        assert!(resident(), "a cut-off reply keeps the resident context");
+        assert_eq!(polish(&first, &greedy).unwrap(), expected, "a call after a cut-off reply starts from a clean copy");
     }
 
     /// The embedded Qwen3.5 template must reproduce the hand-written ChatML prompt these models were tuned on.
