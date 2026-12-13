@@ -304,11 +304,21 @@ impl TextModel for Arc<SpyTextModel> {
     }
 }
 
-/// The engine warm-ups that were started, and those still running.
+/// The engine warm-ups that were started, of every engine or of text alone, and those still running.
 #[derive(Default)]
 struct WarmUps {
     started: AtomicUsize,
+    text_started: AtomicUsize,
     running: AtomicUsize,
+}
+
+impl WarmUps {
+    async fn run_until_dropped(self: Arc<Self>, started: &AtomicUsize) {
+        started.fetch_add(1, Ordering::SeqCst);
+        self.running.fetch_add(1, Ordering::SeqCst);
+        let _running = RunningWarmUp(self.clone());
+        std::future::pending::<()>().await;
+    }
 }
 
 struct RunningWarmUp(Arc<WarmUps>);
@@ -389,10 +399,11 @@ impl Engines for EndlessWarmUp {
     }
 
     async fn warm_up(&self, _: &Config) {
-        self.warm_ups.started.fetch_add(1, Ordering::SeqCst);
-        self.warm_ups.running.fetch_add(1, Ordering::SeqCst);
-        let _running = RunningWarmUp(self.warm_ups.clone());
-        std::future::pending::<()>().await;
+        self.warm_ups.clone().run_until_dropped(&self.warm_ups.started).await;
+    }
+
+    async fn warm_up_text(&self, _: &Config) {
+        self.warm_ups.clone().run_until_dropped(&self.warm_ups.text_started).await;
     }
 }
 
@@ -832,29 +843,66 @@ async fn cancelling_while_listening_keeps_the_audio_as_a_cancelled_entry() {
     assert_eq!(h[0].engines, EngineLabels::default(), "no engine had run, so there is nothing to name");
 }
 
+fn slow_asr_rig() -> Rig {
+    rig(
+        MockTranscriber::new("会議です").with_delay(Duration::from_secs(2)),
+        MockTextModel::default(),
+        RigOptions::default(),
+    )
+}
+
+fn count(counter: &AtomicUsize) -> usize {
+    counter.load(Ordering::SeqCst)
+}
+
 #[tokio::test(start_paused = true)]
-async fn the_engine_warm_up_skips_a_typing_chord_and_ends_with_its_recording() {
-    let r = simple_rig("会議です");
-    let warm_ups = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+async fn the_engine_warm_up_skips_a_typing_chord_and_runs_until_its_dictation_ends() {
+    let r = slow_asr_rig();
 
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
     r.h.send(Command::ChordAbort);
     wait_for(&r.h, |s| *s == HudState::Hidden).await;
     tokio::time::sleep(WARM_UP_DELAY * 2).await;
-    assert_eq!(warm_ups(&r.warm_ups.started), 0, "typing warms nothing up");
+    assert_eq!(count(&r.warm_ups.started) + count(&r.warm_ups.text_started), 0, "typing warms nothing up");
 
     for (end, ended) in [(Command::Cancel, HudState::Hidden), (Command::Finish, HudState::Inserted)] {
         r.h.send(Command::KeyDown);
         wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
         tokio::time::sleep(WARM_UP_DELAY * 2).await;
-        assert_eq!(warm_ups(&r.warm_ups.running), 1, "the warm-up runs while the user speaks");
+        assert_eq!(count(&r.warm_ups.running), 1, "the warm-up runs while the user speaks");
+        let finished = end == Command::Finish;
         r.h.send(end);
+        if finished {
+            wait_for(&r.h, |s| *s == HudState::Transcribing).await;
+            settle().await;
+            assert_eq!(count(&r.warm_ups.running), 1, "a connection still opening is left for the requests");
+        }
         wait_for(&r.h, |s| *s == ended).await;
         settle().await;
-        assert_eq!(warm_ups(&r.warm_ups.running), 0, "nothing is left running after {ended:?}");
+        assert_eq!(count(&r.warm_ups.running), 0, "nothing is left running after {ended:?}");
     }
-    assert_eq!(warm_ups(&r.warm_ups.started), 2);
+    assert_eq!(count(&r.warm_ups.started), 2);
+    assert_eq!(count(&r.warm_ups.text_started), 0);
+    assert_eq!(*r.sink.delivered.lock().unwrap(), ["会議です。"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dictation_shorter_than_the_warm_up_delay_warms_up_its_text_engine_at_once() {
+    let r = slow_asr_rig();
+
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Transcribing).await;
+    settle().await;
+    assert_eq!(count(&r.warm_ups.text_started), 1, "polish connects while speech is transcribed");
+    tokio::time::sleep(WARM_UP_DELAY * 2).await;
+    assert_eq!(count(&r.warm_ups.started), 0, "the speech request opens its own connection");
+
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    settle().await;
+    assert_eq!(count(&r.warm_ups.running), 0);
     assert_eq!(*r.sink.delivered.lock().unwrap(), ["会議です。"]);
 }
 

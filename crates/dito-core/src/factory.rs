@@ -1,6 +1,7 @@
 //! Turns the current [`Config`] into concrete engines.
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Instant;
 
 use async_trait::async_trait;
 
@@ -16,6 +17,7 @@ use crate::provider::mock::{MockRouter, MockTextModel, MockTranscriber};
 use crate::provider::openai::{Flavor, OpenAiEngine};
 use crate::provider::{Router, TextModel, Transcriber};
 use crate::secrets::SecretStore;
+use crate::trace_log;
 
 #[async_trait]
 pub trait LocalBackend: Send + Sync {
@@ -66,9 +68,11 @@ pub trait Engines: Send + Sync {
         Err(ProviderError::new(ErrorKind::Unavailable, "no secondary text model is available"))
     }
     /// Gets the cloud engines `cfg` selects ready for a run that will ask for them shortly: each one is built and its
-    /// connection opened. Local engines are left alone, because asking for one loads its model. Nothing is reported:
-    /// an engine that cannot be built fails the run that asks for it.
+    /// connection opened, speech and text at the same time. Local engines are left alone, because asking for one loads
+    /// its model. Nothing is reported: an engine that cannot be built fails the run that asks for it.
     async fn warm_up(&self, _cfg: &Config) {}
+    /// As `warm_up`, for the text engine alone: for a run whose speech request is already on its way.
+    async fn warm_up_text(&self, _cfg: &Config) {}
 }
 
 /// How many cloud engines of one kind stay built: the five contenders of a speech comparison fit beside the one
@@ -380,22 +384,69 @@ impl Engines for EngineFactory {
 
     async fn warm_up(&self, cfg: &Config) {
         let speech = async {
-            if cfg.asr.source == Source::Provider
-                && let Ok(engine) = self.transcriber_for(&cfg.asr).await
-            {
-                engine.preconnect().await;
+            if cfg.asr.source != Source::Provider {
+                return;
             }
+            let started = Instant::now();
+            let built = match self.transcriber_for(&cfg.asr).await {
+                Ok(engine) => {
+                    engine.preconnect().await;
+                    true
+                }
+                Err(_) => false,
+            };
+            trace_warm_up("speech", started, built);
         };
-        let text = async {
-            if cfg.polish.enabled
-                && cfg.text_model.source == Source::Provider
-                && let Ok(engine) = self.text_model_for(&cfg.text_model).await
-            {
-                engine.preconnect().await;
-            }
-        };
-        tokio::join!(speech, text);
+        tokio::join!(speech, self.warm_up_text(cfg));
     }
+
+    async fn warm_up_text(&self, cfg: &Config) {
+        if !cfg.polish.enabled {
+            return;
+        }
+        // Whether a dictation escalates is known only once its transcript is in, so a tiered polish target warms up
+        // beside the text model, also when the text model is local.
+        let secondary = async {
+            if let Some(engine) = escalation_to_warm(cfg) {
+                self.warm_up_text_engine("secondary text", &engine).await;
+            }
+        };
+        tokio::join!(self.warm_up_text_engine("text", &cfg.text_model), secondary);
+    }
+}
+
+impl EngineFactory {
+    /// Builds the cloud text engine `engine` selects and opens its connection. A local one is left alone.
+    async fn warm_up_text_engine(&self, stage: &'static str, engine: &EngineConfig) {
+        if engine.source != Source::Provider {
+            return;
+        }
+        let started = Instant::now();
+        let built = match self.text_model_for(engine).await {
+            Ok(engine) => {
+                engine.preconnect().await;
+                true
+            }
+            Err(_) => false,
+        };
+        trace_warm_up(stage, started, built);
+    }
+}
+
+/// The tiered polish target a dictation may escalate to, unless it is off or names the text model itself
+/// (`polish_tier::select_tier` keeps such a run on the text model).
+fn escalation_to_warm(cfg: &Config) -> Option<EngineConfig> {
+    let escalation = &cfg.polish.escalation;
+    let target = escalation.target.as_ref().filter(|target| escalation.enabled && target.is_set())?;
+    if cfg.primary_text_model().as_ref() == Some(target) {
+        return None;
+    }
+    cfg.escalation_engine()
+}
+
+/// Names the stage only: an engine's address or model can identify the user's account.
+fn trace_warm_up(stage: &'static str, started: Instant, built: bool) {
+    trace_log!(stage, ms = started.elapsed().as_millis() as u64, built, "engine warm-up ended");
 }
 
 pub struct FixedEngines {

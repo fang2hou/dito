@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{Instrument, Span};
 
@@ -37,6 +37,26 @@ pub const CHORD_HOLD: Duration = Duration::from_millis(150);
 /// The engine warm-up starts once that abort would have arrived, so typing does not reach a provider.
 const WARM_UP_DELAY: Duration = Duration::from_millis(450);
 
+/// The engine warm-up of one recording, which stops when this is dropped.
+struct WarmUp {
+    _stop: DropGuard,
+    /// Starts the text part at once, before [`WARM_UP_DELAY`] is over.
+    text_now: Option<oneshot::Sender<()>>,
+}
+
+impl WarmUp {
+    /// For a dictation whose recording ended without an abort, so it was not typing, and whose requests are about to
+    /// start. A warm-up still connecting goes on, so the requests find its connection when it is ready instead of
+    /// opening their own from nothing. One whose delay is not over warms up only the text engine, which has the whole
+    /// speech request to connect in, while the speech request connects by itself.
+    fn for_requests(mut self) -> Self {
+        if let Some(text_now) = self.text_now.take() {
+            let _ = text_now.send(());
+        }
+        self
+    }
+}
+
 struct Meta {
     app: AppInfo,
     target: AppTarget,
@@ -50,6 +70,8 @@ struct Recorded {
     command: Option<CommandRun>,
     /// The spans of a dictation recognized while recording.
     streamed: Option<Streamed>,
+    /// The recording's engine warm-up, which a dictation keeps through processing.
+    warm_up: Option<WarmUp>,
 }
 
 enum State {
@@ -64,8 +86,8 @@ enum State {
         pressed: Instant,
         /// Set while the capsule waits for a handover: the mode it shows once it appears.
         held_capsule: Option<RecordMode>,
-        /// Dropped with the recording, which stops the engine warm-up.
-        _warm_up: DropGuard,
+        /// Dropped with the recording, which stops the engine warm-up, unless a dictation takes it to processing.
+        warm_up: Option<WarmUp>,
         /// Recognizes the finished spans of a dictation while the user speaks. Dropped with the recording, or when
         /// the run becomes a command, which stops it.
         pre: Option<PreTranscriber>,
@@ -78,6 +100,8 @@ enum State {
         /// Labels of the engines in the settings snapshot this run uses. Every history row the run ends in records
         /// them; a retry takes a new snapshot and its own labels.
         labels: EngineLabels,
+        /// The recording's warm-up, stopped when the run ends.
+        _warm_up: Option<WarmUp>,
     },
     /// The text is being typed on the blocking pool and only `Msg::Delivered` leaves this state. Insertion cannot be
     /// cancelled, so commands are ignored except a key press, which waits for the outcome.
@@ -379,7 +403,8 @@ impl Actor {
         let command = command_selection.map(|selection| CommandRun::new(selection, &meta));
         let started = Instant::now();
         let held_capsule = hold_capsule.then_some(mode);
-        self.state = State::Listening { meta, mute, command, pressed: started, held_capsule, _warm_up: warm_up, pre };
+        self.state =
+            State::Listening { meta, mute, command, pressed: started, held_capsule, warm_up: Some(warm_up), pre };
         self.recording_started.send_replace(Some(started));
         if hold_capsule {
             // Whatever the HUD showed (an outcome, an error) gives way now, as it would to the capsule.
@@ -392,16 +417,19 @@ impl Actor {
     }
 
     /// Uses the time the user speaks to get the cloud engines of the run ready. The task sends the actor nothing, so
-    /// no epoch guards it; dropping the returned guard stops it.
-    fn warm_up_engines(&self) -> DropGuard {
+    /// no epoch guards it; dropping the returned warm-up stops it.
+    fn warm_up_engines(&self) -> WarmUp {
         let stop = CancellationToken::new();
+        let (text_now, text_now_rx) = oneshot::channel();
         let (engines, cfg, stopped) = (self.deps.engines.clone(), self.deps.config.get(), stop.clone());
         let warm_up = async move {
-            tokio::time::sleep(WARM_UP_DELAY).await;
-            engines.warm_up(&cfg).await;
+            tokio::select! {
+                () = tokio::time::sleep(WARM_UP_DELAY) => engines.warm_up(&cfg).await,
+                Ok(()) = text_now_rx => engines.warm_up_text(&cfg).await,
+            }
         };
         tokio::spawn(async move { stopped.run_until_cancelled(warm_up).await }.instrument(self.span.clone()));
-        stop.drop_guard()
+        WarmUp { _stop: stop.drop_guard(), text_now: Some(text_now) }
     }
 
     /// Starts once a typing chord or a handover to the command shortcut would have ended the recording, like the
@@ -455,7 +483,9 @@ impl Actor {
 
     /// Ends the recording. A dictation's spans recognized so far come with it, without waiting for one in progress.
     fn take_listening(&mut self) -> Option<Recorded> {
-        let State::Listening { meta, mute, command, pre, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+        let State::Listening { meta, mute, command, pre, warm_up, .. } =
+            std::mem::replace(&mut self.state, State::Idle)
+        else {
             return None;
         };
         let streamed = pre.and_then(PreTranscriber::finish);
@@ -469,7 +499,7 @@ impl Actor {
             silent = clip.is_effectively_silent(),
             "recording stopped"
         );
-        Some(Recorded { meta, clip, command, streamed })
+        Some(Recorded { meta, clip, command, streamed, warm_up })
     }
 
     fn cancel_listening(&mut self) {
@@ -484,10 +514,14 @@ impl Actor {
     }
 
     fn finish_listening(&mut self) {
-        let Some(Recorded { meta, clip, command, streamed }) = self.take_listening() else { return };
+        let Some(Recorded { meta, clip, command, streamed, warm_up }) = self.take_listening() else { return };
         match command {
             Some(run) => self.transcribe_instruction(clip, run),
-            None => self.process(meta, clip, streamed),
+            None => {
+                // A silent clip is turned away before any request, so it has nothing to warm up for.
+                let warm_up = warm_up.filter(|_| !clip.is_effectively_silent()).map(WarmUp::for_requests);
+                self.process(meta, clip, streamed, warm_up)
+            }
         }
     }
 
@@ -496,15 +530,16 @@ impl Actor {
         match clip {
             Some((clip, meta)) => {
                 trace_log!("retrying the dictation with the same recording");
-                self.process(meta, clip, None)
+                self.process(meta, clip, None, None)
             }
             None => self.go_idle(),
         }
     }
 
     /// `streamed`: the spans recognized while recording; only the rest of the clip is recognized now. History and a
-    /// retry always get the whole clip.
-    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>, streamed: Option<Streamed>) {
+    /// retry always get the whole clip. `warm_up`: the recording's engine warm-up, kept through processing so the
+    /// requests find its connections; a retry has none.
+    fn process(&mut self, meta: Meta, clip: Arc<AudioClip>, streamed: Option<Streamed>, warm_up: Option<WarmUp>) {
         self.epoch += 1;
         let cancel = CancellationToken::new();
         let epoch = self.epoch;
@@ -567,7 +602,7 @@ impl Actor {
             }
             .instrument(span),
         );
-        self.state = State::Processing { meta, clip, cancel, models, labels };
+        self.state = State::Processing { meta, clip, cancel, models, labels, _warm_up: warm_up };
     }
 
     fn done(&mut self, result: Result<Output, PipelineError>) {

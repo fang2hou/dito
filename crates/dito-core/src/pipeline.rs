@@ -548,7 +548,7 @@ pub(crate) async fn resolve_polish_model(
             }
             trace_log!(error = ?error.kind, engine_status = ?status, action = recovery.initial_action(), "polish retry started");
             if recovery == Recovery::Preconnect
-                && let Err(cancelled) = or_cancel(cancel, engines.warm_up(cfg)).await
+                && let Err(cancelled) = or_cancel(cancel, engines.warm_up_text(cfg)).await
             {
                 trace_polish_retry(false, None);
                 return Err(cancelled);

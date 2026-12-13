@@ -1,25 +1,32 @@
 //! Amazon Bedrock through the Converse API. Credentials come from the user's AWS profile.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use async_trait::async_trait;
 use aws_config::timeout::TimeoutConfig;
 use aws_config::{BehaviorVersion, Region};
 use aws_sdk_bedrockruntime::Client;
+use aws_sdk_bedrockruntime::config::interceptors::BeforeTransmitInterceptorContextMut;
+use aws_sdk_bedrockruntime::config::retry::RetryConfig;
+use aws_sdk_bedrockruntime::config::{ConfigBag, Intercept, RuntimeComponents};
 use aws_sdk_bedrockruntime::error::{ProvideErrorMetadata, SdkError};
 use aws_sdk_bedrockruntime::types::{
     ContentBlock, ContentBlockDelta, ConversationRole, ConverseStreamOutput, InferenceConfiguration, Message,
     StopReason, SystemContentBlock,
 };
+use aws_smithy_types::body::SdkBody;
 use aws_smithy_types::{Document, Number};
 use futures_util::{Stream, StreamExt, stream};
 use serde_json::Value;
 
 use super::{
-    ChatCancel, ChatDelta, ChatRequest, ChatRole, TextModel, TextRequest, Thinking, default_timeout, next_stream_item,
+    ChatCancel, ChatDelta, ChatRequest, ChatRole, PRECONNECT_TIMEOUT, TextModel, TextRequest, Thinking,
+    default_timeout, host_root, next_stream_item,
 };
 use crate::config::CloudTextParams;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
+use crate::trace_log;
 
 #[derive(Clone)]
 pub struct BedrockEngine {
@@ -64,6 +71,18 @@ fn classify<E: ProvideErrorMetadata + std::fmt::Debug, R>(e: SdkError<E, R>) -> 
     }
 }
 
+/// What went wrong, without the SDK's detail, which can quote the request.
+fn error_kind<E, R>(error: &SdkError<E, R>) -> &'static str {
+    match error {
+        SdkError::ConstructionFailure(_) => "construction failure",
+        SdkError::TimeoutError(_) => "timeout",
+        SdkError::DispatchFailure(_) => "dispatch failure",
+        SdkError::ResponseError(_) => "response error",
+        SdkError::ServiceError(_) => "service error",
+        _ => "other",
+    }
+}
+
 /// Claude's reasoning effort is `output_config.effort` next to adaptive thinking, not `reasoning_effort`.
 /// <https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html>
 fn adaptive_thinking(model_id: &str, params: &CloudTextParams) -> bool {
@@ -86,6 +105,36 @@ fn inference_config(model_id: &str, params: &CloudTextParams) -> Option<Inferenc
             .set_max_tokens(max_tokens)
             .build(),
     )
+}
+
+/// Sends `HEAD /` in place of the signed request it is given, with no header and no body, so neither the signature nor
+/// the model leaves the Mac. It runs after signing, which resolves the AWS credentials into the client's cache for the
+/// request that follows.
+#[derive(Debug)]
+struct HeadRootOnly;
+
+impl Intercept for HeadRootOnly {
+    fn name(&self) -> &'static str {
+        "HeadRootOnly"
+    }
+
+    fn modify_before_transmit(
+        &self,
+        context: &mut BeforeTransmitInterceptorContextMut<'_>,
+        _: &RuntimeComponents,
+        _: &mut ConfigBag,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let request = context.request_mut();
+        let root = host_root(request.uri()).ok_or("the endpoint has no host")?;
+        request.set_method("HEAD")?;
+        request.set_uri(root)?;
+        let names: Vec<String> = request.headers().iter().map(|(name, _)| name.to_owned()).collect();
+        for name in names {
+            request.headers_mut().remove(name);
+        }
+        *request.body_mut() = SdkBody::empty();
+        Ok(())
+    }
 }
 
 /// Retrying would spend the same budget on the same cutoff.
@@ -301,6 +350,29 @@ impl TextModel for BedrockEngine {
         }
         turns.push((ConversationRole::User, req.text));
         self.converse(Some(req.system), &turns).await
+    }
+
+    /// As [`super::preconnect`], through the SDK's own connection pool, which a request of another client cannot fill.
+    /// The answer, an error the SDK cannot read, is ignored and never retried.
+    async fn preconnect(&self) {
+        let started = Instant::now();
+        let probe = self
+            .client
+            .converse()
+            .model_id(&self.model_id)
+            .customize()
+            .interceptor(HeadRootOnly)
+            .config_override(aws_sdk_bedrockruntime::Config::builder().retry_config(RetryConfig::disabled()))
+            .send();
+        let answer = tokio::time::timeout(PRECONNECT_TIMEOUT, probe).await;
+        let ms = started.elapsed().as_millis() as u64;
+        match answer {
+            Ok(Err(SdkError::ServiceError(_) | SdkError::ResponseError(_))) | Ok(Ok(_)) => {
+                trace_log!(ms, "connection opened ahead of the request")
+            }
+            Ok(Err(error)) => trace_log!(ms, error = %error_kind(&error), "no connection opened ahead of the request"),
+            Err(_) => trace_log!(ms, "no connection opened ahead of the request in time"),
+        }
     }
 
     /// Streams through ConverseStream. A reply that stops at the token limit is returned as it stands, since its text
