@@ -36,6 +36,13 @@ fn spec(id: &str, url: &str, data: &[u8], good_hash: bool) -> ModelSpec {
         memory_mb: 1,
         format: ModelFormat::SenseVoice { model: "f", tokens: "f" },
         language_focus: None,
+        provenance: dito_local::catalog::ModelProvenance {
+            publisher: "test",
+            license: "MIT",
+            source_url: "https://example.com/model",
+            license_url: "https://example.com/license",
+            notice: None,
+        },
     }
 }
 

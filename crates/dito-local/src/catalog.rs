@@ -84,6 +84,20 @@ pub struct ModelSpec {
     pub format: ModelFormat,
     /// A display hint, never a restriction on input language.
     pub language_focus: Option<dito_core::i18n::Lang>,
+    pub provenance: ModelProvenance,
+}
+
+/// Who published the original weights and under which terms, as the upstream model card states them.
+/// `source_url` is the original model's page; the file URLs name the conversion Dito downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelProvenance {
+    pub publisher: &'static str,
+    /// The SPDX identifier when SPDX lists the license, otherwise the name the license gives itself.
+    pub license: &'static str,
+    pub source_url: &'static str,
+    pub license_url: &'static str,
+    /// Terms beyond a standard permissive license, or a disagreement between the upstream and conversion cards.
+    pub notice: Option<&'static str>,
 }
 
 /// How the shipped weights were compressed from the original model's precision.
@@ -260,6 +274,18 @@ struct Entry {
     name: &'static str,
     parameters_m: u32,
     memory_mb: u32,
+    provenance: ModelProvenance,
+}
+
+const APACHE_2_0_URL: &str = "https://spdx.org/licenses/Apache-2.0.html";
+const MIT_URL: &str = "https://spdx.org/licenses/MIT.html";
+
+const fn qwen(source_url: &'static str, license_url: &'static str) -> ModelProvenance {
+    ModelProvenance { publisher: "Alibaba Cloud (Qwen)", license: "Apache-2.0", source_url, license_url, notice: None }
+}
+
+const fn openai(source_url: &'static str, license: &'static str, license_url: &'static str) -> ModelProvenance {
+    ModelProvenance { publisher: "OpenAI", license, source_url, license_url, notice: None }
 }
 
 fn qwen_asr(entry: Entry, repo: HfRepo, model: PinnedFile, projector: PinnedFile) -> ModelSpec {
@@ -274,6 +300,7 @@ fn qwen_asr(entry: Entry, repo: HfRepo, model: PinnedFile, projector: PinnedFile
         memory_mb: entry.memory_mb,
         format: ModelFormat::QwenAsr { model: model.0, projector: projector.0 },
         language_focus: None,
+        provenance: entry.provenance,
     }
 }
 
@@ -290,6 +317,7 @@ fn transcribe_cpp(entry: Entry, quantization: Quantization, repo: HfRepo, model:
         memory_mb: entry.memory_mb,
         format: ModelFormat::TranscribeCpp { model: model.0, hotwords: true },
         language_focus: None,
+        provenance: entry.provenance,
     }
 }
 
@@ -311,6 +339,7 @@ fn qwen_chat(
         memory_mb: entry.memory_mb,
         format: ModelFormat::Chat { model: model.0, disable_thinking: true, sampling: Sampling::POLISH },
         language_focus: None,
+        provenance: entry.provenance,
     }
 }
 
@@ -334,6 +363,13 @@ fn sensevoice_small() -> ModelSpec {
         memory_mb: 1200,
         format: ModelFormat::SenseVoice { model, tokens },
         language_focus: None,
+        provenance: ModelProvenance {
+            publisher: "FunAudioLLM",
+            license: "FunASR Model Open Source License Agreement v1.1",
+            source_url: "https://huggingface.co/FunAudioLLM/SenseVoiceSmall",
+            license_url: "https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE",
+            notice: Some("Requires attributing the source and author and keeping the model name."),
+        },
     }
 }
 
@@ -365,6 +401,13 @@ fn haas_ja() -> ModelSpec {
         memory_mb: 1450,
         format: ModelFormat::NemoTdt { encoder, decoder, joiner, tokens, feature_dim: 128 },
         language_focus: Some(dito_core::i18n::Lang::Ja),
+        provenance: ModelProvenance {
+            publisher: "Third Intelligence",
+            license: "Apache-2.0",
+            source_url: "https://huggingface.co/third-intelligence/Haas-ja-v1.0",
+            license_url: APACHE_2_0_URL,
+            notice: None,
+        },
     }
 }
 
@@ -387,6 +430,13 @@ fn silero_vad() -> ModelSpec {
         memory_mb: 20,
         format: ModelFormat::SileroVad { model },
         language_focus: None,
+        provenance: ModelProvenance {
+            publisher: "Silero Team",
+            license: "MIT",
+            source_url: "https://github.com/snakers4/silero-vad",
+            license_url: "https://github.com/snakers4/silero-vad/blob/master/LICENSE",
+            notice: None,
+        },
     }
 }
 
@@ -415,6 +465,15 @@ fn nemotron_transcribe() -> ModelSpec {
         memory_mb: 20000,
         format: ModelFormat::NemoSpeech { model, encoder, archive },
         language_focus: None,
+        provenance: ModelProvenance {
+            publisher: "NVIDIA",
+            license: "OpenMDW-1.1",
+            source_url: "https://huggingface.co/nvidia/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B",
+            license_url: "https://openmdw.ai/license/1-1/",
+            notice: Some(
+                "The upstream repository also ships THIRD_PARTY_NOTICES.md and the Qwen3-ASR and vLLM licenses.",
+            ),
+        },
     }
 }
 
@@ -443,15 +502,36 @@ fn ternary_bonsai_2_5_27b() -> ModelSpec {
         memory_mb: 10000,
         format: ModelFormat::PrismChat { model, archive, sampling: Sampling::POLISH },
         language_focus: None,
+        provenance: ModelProvenance {
+            publisher: "Prism ML",
+            license: "Apache-2.0",
+            source_url: "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+            license_url: "https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF/blob/main/LICENSE",
+            notice: Some(
+                "Built from Qwen3.8-27B (Apache-2.0). Prism ML asks public deployments and redistributions to \
+                 credit it, for example: Created using Bonsai by Prism ML.",
+            ),
+        },
     }
 }
 
 pub fn default_catalog() -> Vec<ModelSpec> {
+    catalog_for(cfg!(target_arch = "aarch64"))
+}
+
+/// Tests read the Apple Silicon catalog on every host, so the arm-only entries are checked everywhere.
+pub(crate) fn catalog_for(apple_silicon: bool) -> Vec<ModelSpec> {
     let mut catalog = vec![
         // Measured on M4 Pro (bench, 2026-11): 0.4-0.6 s per clip, the most accurate tier and
         // the default; same hotword/context path as the 0.6B. Official repo ships Q8_0 only (no Q4).
         qwen_asr(
-            Entry { id: "qwen3-asr-1.7b", name: "Qwen3-ASR-1.7B", parameters_m: 2349, memory_mb: 3100 },
+            Entry {
+                id: "qwen3-asr-1.7b",
+                name: "Qwen3-ASR-1.7B",
+                parameters_m: 2349,
+                memory_mb: 3100,
+                provenance: qwen("https://huggingface.co/Qwen/Qwen3-ASR-1.7B", APACHE_2_0_URL),
+            },
             hf("ggml-org/Qwen3-ASR-1.7B-GGUF", "36a678687ba7d07a74ca70ccb0e36902e005fb80"),
             (
                 "Qwen3-ASR-1.7B-Q8_0.gguf",
@@ -468,7 +548,13 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         // hotword (context) support. The long-audio defect (llama.cpp #21847, pre-2026-05) is fixed
         // in the vendored llama.cpp: a 336.7 s clip transcribes in full (CER 0.003, 9.6 s).
         qwen_asr(
-            Entry { id: "qwen3-asr-0.6b", name: "Qwen3-ASR-0.6B", parameters_m: 938, memory_mb: 1250 },
+            Entry {
+                id: "qwen3-asr-0.6b",
+                name: "Qwen3-ASR-0.6B",
+                parameters_m: 938,
+                memory_mb: 1250,
+                provenance: qwen("https://huggingface.co/Qwen/Qwen3-ASR-0.6B", APACHE_2_0_URL),
+            },
             hf("ggml-org/Qwen3-ASR-0.6B-GGUF", "928ab958557df9aa2ef1c93e0e83c7ad0933fae2"),
             (
                 "Qwen3-ASR-0.6B-Q8_0.gguf",
@@ -486,7 +572,22 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         // The vendor's own GGUF of a Qwen3-ASR fine-tune, so it shares the 1.7B prompt and hotword path.
         // NetEase Youdao model license, not Apache-2.0.
         qwen_asr(
-            Entry { id: "confucius4-r2t2", name: "Confucius4-R2T2", parameters_m: 2038, memory_mb: 3100 },
+            Entry {
+                id: "confucius4-r2t2",
+                name: "Confucius4-R2T2",
+                parameters_m: 2038,
+                memory_mb: 3100,
+                provenance: ModelProvenance {
+                    publisher: "NetEase Youdao",
+                    license: "NetEase Youdao Model Use License Agreement",
+                    source_url: "https://huggingface.co/netease-youdao/Confucius4-R2T2",
+                    license_url: "https://raw.githubusercontent.com/netease-youdao/Confucius4-R2T2/refs/heads/master/MODEL_LICENSE",
+                    notice: Some(
+                        "Products above 100 million monthly active users or RMB 1 billion annual revenue need a \
+                         separate license from NetEase Youdao. Copies keep the copyright notices and the agreement.",
+                    ),
+                },
+            },
             hf("netease-youdao/Confucius4-R2T2-GGUF", "86ff0251cb9f456b63aeef5f80137f104e22869a"),
             (
                 "Confucius4-R2T2-Q8_0.gguf",
@@ -501,7 +602,13 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         ),
         // The transcribe.cpp project's GGUF of openai/whisper-large-v3 (Apache-2.0).
         transcribe_cpp(
-            Entry { id: "whisper-large-v3", name: "whisper-large-v3", parameters_m: 1543, memory_mb: 2000 },
+            Entry {
+                id: "whisper-large-v3",
+                name: "whisper-large-v3",
+                parameters_m: 1543,
+                memory_mb: 2000,
+                provenance: openai("https://huggingface.co/openai/whisper-large-v3", "Apache-2.0", APACHE_2_0_URL),
+            },
             Quantization::Q5_K_M,
             hf("handy-computer/whisper-large-v3-gguf", "274ad1d1cf680b7ee53cc70f78461394cd3a344b"),
             (
@@ -512,7 +619,21 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         ),
         // GGUF of FunAudioLLM/Fun-ASR-MLT-Nano-2512: a SenseVoice encoder in front of Qwen3-0.6B.
         transcribe_cpp(
-            Entry { id: "fun-asr-mlt-nano-2512", name: "Fun-ASR-MLT-Nano-2512", parameters_m: 800, memory_mb: 1500 },
+            Entry {
+                id: "fun-asr-mlt-nano-2512",
+                name: "Fun-ASR-MLT-Nano-2512",
+                parameters_m: 800,
+                memory_mb: 1500,
+                provenance: ModelProvenance {
+                    publisher: "FunAudioLLM",
+                    license: "Apache-2.0",
+                    source_url: "https://huggingface.co/FunAudioLLM/Fun-ASR-MLT-Nano-2512",
+                    license_url: APACHE_2_0_URL,
+                    notice: Some(
+                        "The GGUF conversion's card names the FunASR Model Open Source License Agreement v1.1 instead.",
+                    ),
+                },
+            },
             Quantization::Q8_0,
             hf("xix3r/voxix-Fun-ASR-MLT-Nano-2512-gguf", "38f895a0884f6e2ceb037277d22bc003a5a67f87"),
             (
@@ -524,7 +645,13 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         // The transcribe.cpp project's GGUF of openai/whisper-large-v3-turbo (MIT): the large-v3 encoder
         // with a four-layer decoder.
         transcribe_cpp(
-            Entry { id: "whisper-large-v3-turbo", name: "whisper-large-v3-turbo", parameters_m: 809, memory_mb: 1200 },
+            Entry {
+                id: "whisper-large-v3-turbo",
+                name: "whisper-large-v3-turbo",
+                parameters_m: 809,
+                memory_mb: 1200,
+                provenance: openai("https://huggingface.co/openai/whisper-large-v3-turbo", "MIT", MIT_URL),
+            },
             Quantization::Q5_K_M,
             hf("handy-computer/whisper-large-v3-turbo-gguf", "18ada752005f5fddef499256f9a458d0b37a203a"),
             (
@@ -534,7 +661,16 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             ),
         ),
         qwen_chat(
-            Entry { id: "qwen3.5-2b-instruct", name: "Qwen3.5-2B-Instruct", parameters_m: 2000, memory_mb: 1600 },
+            Entry {
+                id: "qwen3.5-2b-instruct",
+                name: "Qwen3.5-2B-Instruct",
+                parameters_m: 2000,
+                memory_mb: 1600,
+                provenance: qwen(
+                    "https://huggingface.co/Qwen/Qwen3.5-2B",
+                    "https://huggingface.co/Qwen/Qwen3.5-2B/blob/main/LICENSE",
+                ),
+            },
             QWEN35_TEXT_CAPABILITIES,
             Quantization::Q4_K_M,
             hf("unsloth/Qwen3.5-2B-GGUF", "f6d5376be1edb4d416d56da11e5397a961aca8ae"),
@@ -545,7 +681,16 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             ),
         ),
         qwen_chat(
-            Entry { id: "qwen3.5-4b-instruct", name: "Qwen3.5-4B-Instruct", parameters_m: 4000, memory_mb: 3400 },
+            Entry {
+                id: "qwen3.5-4b-instruct",
+                name: "Qwen3.5-4B-Instruct",
+                parameters_m: 4000,
+                memory_mb: 3400,
+                provenance: qwen(
+                    "https://huggingface.co/Qwen/Qwen3.5-4B",
+                    "https://huggingface.co/Qwen/Qwen3.5-4B/blob/main/LICENSE",
+                ),
+            },
             QWEN35_TEXT_CAPABILITIES,
             Quantization::Q4_K_M,
             hf("unsloth/Qwen3.5-4B-GGUF", "e87f176479d0855a907a41277aca2f8ee7a09523"),
@@ -559,7 +704,16 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         // polish-wordbook injection stays stable (4B drops entries); 2B keeps English
         // terms at 0.25–0.32 s latency.
         qwen_chat(
-            Entry { id: "qwen3.5-9b-instruct", name: "Qwen3.5-9B-Instruct", parameters_m: 9000, memory_mb: 7000 },
+            Entry {
+                id: "qwen3.5-9b-instruct",
+                name: "Qwen3.5-9B-Instruct",
+                parameters_m: 9000,
+                memory_mb: 7000,
+                provenance: qwen(
+                    "https://huggingface.co/Qwen/Qwen3.5-9B",
+                    "https://huggingface.co/Qwen/Qwen3.5-9B/blob/main/LICENSE",
+                ),
+            },
             QWEN35_TEXT_CAPABILITIES,
             Quantization::Q4_K_M,
             hf("unsloth/Qwen3.5-9B-GGUF", "3885219b6810b007914f3a7950a8d1b469d598a5"),
@@ -570,7 +724,16 @@ pub fn default_catalog() -> Vec<ModelSpec> {
             ),
         ),
         qwen_chat(
-            Entry { id: "qwen3.8-27b-instruct", name: "Qwen3.8-27B", parameters_m: 27000, memory_mb: 20000 },
+            Entry {
+                id: "qwen3.8-27b-instruct",
+                name: "Qwen3.8-27B",
+                parameters_m: 27000,
+                memory_mb: 20000,
+                provenance: qwen(
+                    "https://huggingface.co/Qwen/Qwen3.8-27B",
+                    "https://huggingface.co/Qwen/Qwen3.8-27B/blob/main/LICENSE",
+                ),
+            },
             QWEN38_TEXT_CAPABILITIES,
             Quantization { label: "UD-Q4_K_M", source_bits: 16, bits: (3, 8) },
             hf("unsloth/Qwen3.8-27B-GGUF", "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"),
@@ -582,7 +745,7 @@ pub fn default_catalog() -> Vec<ModelSpec> {
         ),
         silero_vad(),
     ];
-    if cfg!(target_arch = "aarch64") {
+    if apple_silicon {
         catalog.push(nemotron_transcribe());
         catalog.push(ternary_bonsai_2_5_27b());
     }
@@ -604,18 +767,62 @@ mod tests {
 
     #[test]
     fn ids_are_unique_and_defaults_exist() {
-        let c = default_catalog();
-        let mut ids: Vec<_> = c.iter().map(|m| m.id.as_str()).collect();
-        ids.sort();
-        ids.dedup();
-        assert_eq!(ids.len(), c.len());
-        assert!(c.iter().any(|m| m.id == dito_core::config::DEFAULT_ASR_LOCAL));
-        assert!(c.iter().any(|m| m.id == dito_core::config::DEFAULT_TEXT_LOCAL));
+        for c in [default_catalog(), catalog_for(true)] {
+            let mut ids: Vec<_> = c.iter().map(|m| m.id.as_str()).collect();
+            ids.sort();
+            ids.dedup();
+            assert_eq!(ids.len(), c.len());
+            assert!(c.iter().any(|m| m.id == dito_core::config::DEFAULT_ASR_LOCAL));
+            assert!(c.iter().any(|m| m.id == dito_core::config::DEFAULT_TEXT_LOCAL));
+        }
+    }
+
+    #[test]
+    fn file_names_are_unique_and_end_every_url() {
+        for spec in catalog_for(true) {
+            let mut names: Vec<_> = spec.files.iter().map(|f| f.name.as_str()).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), spec.files.len(), "{}: duplicate file name", spec.id);
+            for file in &spec.files {
+                assert!(
+                    file.url.ends_with(&format!("/{}", file.name)),
+                    "{}: {} is not {}",
+                    spec.id,
+                    file.url,
+                    file.name
+                );
+            }
+        }
+    }
+
+    const FORBIDDEN_SEPARATORS: [char; 4] = ['\u{00b7}', '|', '\u{ff5c}', '\u{30fb}'];
+
+    fn is_https_url(url: &str) -> bool {
+        url.strip_prefix("https://").is_some_and(|rest| {
+            !rest.is_empty() && !rest.starts_with('/') && !rest.chars().any(|c| c.is_whitespace() || c.is_control())
+        })
+    }
+
+    #[test]
+    fn every_model_states_its_provenance() {
+        for spec in catalog_for(true) {
+            let ModelProvenance { publisher, license, source_url, license_url, notice } = spec.provenance;
+            let id = &spec.id;
+            assert!(!publisher.trim().is_empty(), "{id}: empty publisher");
+            assert!(!license.trim().is_empty(), "{id}: empty license");
+            assert!(is_https_url(source_url), "{id}: source URL must be HTTPS: {source_url}");
+            assert!(is_https_url(license_url), "{id}: license URL must be HTTPS: {license_url}");
+            assert!(notice.is_none_or(|n| !n.trim().is_empty()), "{id}: a notice must say something");
+            for text in [publisher, license, source_url, license_url].into_iter().chain(notice) {
+                assert!(!text.contains(FORBIDDEN_SEPARATORS), "{id}: separator character in {text:?}");
+            }
+        }
     }
 
     #[test]
     fn every_large_file_has_a_checksum() {
-        let unverified: Vec<_> = default_catalog()
+        let unverified: Vec<_> = catalog_for(true)
             .iter()
             .flat_map(|m| m.files.iter())
             .filter(|f| f.size >= 1_000_000 && f.sha256.as_deref().is_none_or(|h| h.len() != 64))
@@ -626,7 +833,7 @@ mod tests {
 
     #[test]
     fn every_huggingface_url_is_pinned_to_a_commit() {
-        let unpinned: Vec<_> = default_catalog()
+        let unpinned: Vec<_> = catalog_for(true)
             .iter()
             .flat_map(|m| m.files.iter())
             .filter(|f| !crate::manifest::is_pinned_hf_or_non_hf_url(&f.url))
@@ -634,6 +841,7 @@ mod tests {
             .collect();
         assert!(unpinned.is_empty(), "Hugging Face URLs must pin a 40-char commit SHA: {unpinned:?}");
     }
+
     #[test]
     fn user_parameters_replace_the_recommended_sampling_field_by_field() {
         let recommended = Sampling { temperature: 0.2, top_p: Some(0.9), top_k: None, max_tokens: None };
@@ -645,7 +853,7 @@ mod tests {
 
     #[test]
     fn catalog_layouts_reference_declared_files_and_match_the_task() {
-        for spec in default_catalog() {
+        for spec in catalog_for(true) {
             assert_eq!(spec.text_capabilities.is_some(), spec.kind == ModelKind::Text);
             for name in spec.format.files() {
                 assert!(spec.files.iter().any(|f| f.name == name), "{}: missing {name}", spec.id);
