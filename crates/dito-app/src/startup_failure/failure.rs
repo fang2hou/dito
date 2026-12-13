@@ -49,7 +49,7 @@ impl Failure {
             StoreError::SchemaTooNew { found, supported } => {
                 Some(Self::NewerData { path: absolute(&database_path(opts)), found: *found, supported: *supported })
             }
-            StoreError::Database(_) | StoreError::Io(_) => None,
+            StoreError::Database(_) | StoreError::Io(_) | StoreError::MalformedMeetingNotes { .. } => None,
         }
     }
 

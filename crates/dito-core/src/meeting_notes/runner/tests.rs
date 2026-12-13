@@ -160,7 +160,13 @@ impl Rig {
     fn start_with(local: bool, seed: Option<Notes>) -> Self {
         let store = Arc::new(Store::open_in_memory().unwrap());
         let id = store.create_transcript(0, Sources::default()).unwrap();
-        let (status, rx) = watch::channel(recording(id, false, 0));
+        Self::start_on(store, id, local, seed)
+    }
+
+    /// Starts the notes on a meeting the store already holds, recording again with its paragraphs closed.
+    fn start_on(store: Arc<Store>, id: i64, local: bool, seed: Option<Notes>) -> Self {
+        let said = store.get_transcript(id).unwrap().unwrap().paragraphs.len();
+        let (status, rx) = watch::channel(recording(id, false, said));
         let model = Arc::new(Scripted::default());
         let handle = spawn(
             NotesDeps {
@@ -176,7 +182,31 @@ impl Rig {
             id,
             seed,
         );
-        Self { store, id, status, model, handle, said: 0 }
+        Self { store, id, status, model, handle, said }
+    }
+
+    /// A second panel on the same meeting, as the page opens after the first one closed.
+    fn reopen(&mut self) {
+        let model = Arc::new(Scripted::default());
+        self.handle = spawn(
+            NotesDeps {
+                store: self.store.clone(),
+                status: self.status.subscribe(),
+                source: Arc::new(Source { model: model.clone(), local: true }),
+                me: "自分".into(),
+                others: "相手".into(),
+                prior: None,
+                offset_secs: 0,
+                cadence: CADENCE,
+            },
+            self.id,
+            None,
+        );
+        self.model = model;
+    }
+
+    fn saved(&self) -> Option<crate::store::PersistedMeetingNotes> {
+        self.store.load_meeting_notes(self.id).unwrap()
     }
 
     fn say(&mut self, start_ms: u64, text: &str) {
@@ -699,4 +729,110 @@ fn a_chunk_never_leaves_an_utterance_behind_its_watermark() {
     assert_eq!(next.iter().map(|u| u.text.as_str()).collect::<Vec<_>>(), ["same-end one", "same-end two"]);
     batch.consumed += next.len();
     assert_eq!(batch.chunk(24)[0].text, "overlapping");
+}
+
+fn saved_memo(decided: &str, covered_ms: u64) -> crate::store::PersistedMeetingNotes {
+    use crate::store::{PersistedMemo, PersistedMemoLine};
+    crate::store::PersistedMeetingNotes {
+        memo: PersistedMemo {
+            decided: vec![PersistedMemoLine { at: None, text: decided.into() }],
+            todo: Vec::new(),
+            open: Vec::new(),
+            flow: Vec::new(),
+        },
+        span_ms: Some((0, covered_ms)),
+        covered_ms,
+        lang: Some(Lang::Ja),
+        updated_ts: 0,
+    }
+}
+
+#[tokio::test]
+async fn a_saved_memo_shows_at_once_and_only_later_speech_is_written_on() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let id = store.create_transcript(500, Sources::default()).unwrap();
+    for (start_ms, text) in [(0, "保存済みの発言です。"), (60_000, "これも保存済みです。")] {
+        let p = store.add_paragraph(id, Speaker::Others, start_ms, start_ms + 2_000, text).unwrap();
+        store.finish_paragraph(p, text, None).unwrap();
+    }
+    store.save_meeting_notes(id, &saved_memo("保存した決定", 62_000)).unwrap();
+
+    let mut rig = Rig::start_on(store, id, true, None);
+    rig.until("the saved memo", |r| r.handle.view().notes.is_some()).await;
+    let view = rig.handle.view();
+    assert_eq!(view.phase, NotesPhase::Ready);
+    let notes = view.notes.unwrap();
+    assert_eq!((notes.memo.decided[0].text.as_str(), notes.memo.covered_ms), ("保存した決定", 62_000));
+    assert_eq!((notes.lang, notes.started_ts), (Some(Lang::Ja), 500));
+    rig.wait(3 * HINT_INTERVAL.as_millis() as u64).await;
+    assert_eq!((rig.model.hints(), rig.model.memos()), (0, 0), "speech the saved memo covers is not written again");
+
+    rig.say(400_000, "新しい議題の発言です。");
+    rig.until("the memo on the new speech", |r| r.handle.view().notes.is_some_and(|n| n.memo.covered_ms == 402_000))
+        .await;
+    {
+        let requests = rig.model.requests.lock().unwrap();
+        let memo = requests.iter().find(|r| r.messages[0].content.contains(MEMO)).unwrap();
+        let user = last_user(memo);
+        assert!(user.contains("新しい議題") && user.contains("保存した決定"), "{user}");
+        assert!(!user.contains("保存済みの発言") && !user.contains("これも保存済み"), "{user}");
+    }
+    let saved = rig.saved().unwrap();
+    assert_eq!((saved.covered_ms, saved.span_ms), (402_000, Some((0, 402_000))));
+    assert_eq!(saved.memo.decided[0].text, "金曜に決めた");
+}
+
+#[tokio::test]
+async fn every_memo_chunk_and_the_final_memo_are_saved_and_a_reopened_panel_shows_them() {
+    let mut rig = Rig::start(true);
+    rig.model.memo_delay_ms.store(120, Ordering::SeqCst);
+    let paragraph = "あ".repeat(3_100);
+    for i in 0..3 {
+        rig.say(i * 120_000, &paragraph);
+    }
+    rig.end();
+    rig.until("the first chunk", |r| r.handle.view().notes.is_some_and(|n| n.memo.covered_ms == 2_000)).await;
+    rig.until("the first chunk saved", |r| r.saved().is_some()).await;
+    assert!(rig.saved().unwrap().covered_ms < 242_000, "each chunk is saved as it lands");
+    rig.wait_for_actor_end().await;
+    let shown = rig.handle.view().notes.unwrap();
+    let saved = rig.saved().unwrap();
+    assert_eq!((saved.covered_ms, saved.lang), (242_000, shown.lang));
+    assert_eq!(saved::restored(saved, shown.started_ts), Notes { now: None, trail: Vec::new(), ..shown.clone() });
+
+    rig.reopen();
+    rig.until("the saved memo", |r| r.handle.view().notes.is_some()).await;
+    assert_eq!(rig.handle.view().notes.unwrap().memo, shown.memo);
+    rig.wait_for_actor_end().await;
+    assert_eq!((rig.model.hints(), rig.model.memos()), (0, 0), "an ended meeting with a saved memo asks nothing");
+}
+
+#[tokio::test]
+async fn topic_hints_are_never_saved() {
+    let mut rig = Rig::start(true);
+    rig.say(1_000, "金曜に再テストします。");
+    rig.until("the hint", |r| r.handle.view().notes.is_some_and(|n| n.now.is_some())).await;
+    rig.wait(60).await;
+    assert_eq!(rig.saved(), None);
+}
+
+#[tokio::test]
+async fn a_memo_that_cannot_be_saved_still_shows_and_the_notes_go_on() {
+    let mut rig = Rig::start(true);
+    rig.wait(30).await;
+    rig.store.execute_for_test("DROP TABLE meeting_notes");
+    let minute = 60_000;
+    for i in 0..11 {
+        rig.say(i * minute, &format!("{i}分目の発言です。"));
+    }
+    rig.until("the memo", |r| r.handle.view().notes.is_some_and(|n| !n.memo.is_empty())).await;
+    let covered = rig.handle.view().notes.unwrap().memo.covered_ms;
+    assert_eq!(covered, 10 * minute + 2_000);
+    assert!(rig.store.load_meeting_notes(rig.id).is_err(), "the save failed");
+
+    rig.say(11 * minute, "続きの発言です。");
+    rig.until("a later hint", |r| r.model.hints() == 2).await;
+    let view = rig.handle.view();
+    assert_eq!((view.phase, view.stale), (NotesPhase::Ready, Stale::default()));
+    assert_eq!(view.notes.unwrap().memo.covered_ms, covered, "the memo stays shown");
 }

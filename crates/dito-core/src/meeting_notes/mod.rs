@@ -8,11 +8,14 @@
 //! memo retires the hints it covers. Pausing allows only the first hint, and ending allows one final memo.
 //! `lang` chooses the meeting language, `prompt` builds the two requests and reads their replies (ADR-0012),
 //! and the runner reads the transcript through [`MeetingContext`](crate::transcription::MeetingContext).
-//! Notes live in memory only and go to the chat model in use, local or cloud (ADR-0008).
+//! The memo and its watermark are saved with the meeting's transcript, so a panel opened later shows it and writes on
+//! from where it ended; the topic hints live in memory only. The notes go to the chat model in use, local or cloud
+//! (ADR-0008).
 
 mod lang;
 mod prompt;
 mod runner;
+mod saved;
 mod schedule;
 
 pub use lang::{Judge, LangChoice, MeetingLang, classify, language_sample, meeting_lang};

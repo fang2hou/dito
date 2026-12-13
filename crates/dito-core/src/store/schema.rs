@@ -119,6 +119,18 @@ pub(super) const MIGRATIONS: &[&str] = &[
        INSERT INTO history_fts (rowid, raw, polished, source) VALUES (new.id, new.raw, new.polished, new.source);
      END;
      INSERT INTO history_fts (history_fts) VALUES ('rebuild');",
+    // 10: the memo of a meeting's live notes, one row per transcript and gone with it. `memo` is its groups as JSON;
+    // `covered_ms` is the end of the last speech it read, so a later session writes on from there. The topic hints
+    // are not kept.
+    "CREATE TABLE meeting_notes (
+       transcript_id INTEGER PRIMARY KEY REFERENCES transcripts(id) ON DELETE CASCADE,
+       memo TEXT NOT NULL,
+       span_from_ms INTEGER,
+       span_until_ms INTEGER,
+       covered_ms INTEGER NOT NULL,
+       lang TEXT,
+       updated_ts INTEGER NOT NULL
+     );",
 ];
 
 pub(super) const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;

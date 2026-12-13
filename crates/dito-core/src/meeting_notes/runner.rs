@@ -15,6 +15,7 @@ use super::prompt::{
     Budget, Frame, Hint, MAX_TRAIL, Memo, Notes, ReplyError, hint_request, hint_window, memo_request, read_hint,
     read_memo,
 };
+use super::saved;
 use super::schedule::{self, Job, Outcome, Poll, Scheduler};
 use crate::chat::Limits;
 use crate::error::ProviderError;
@@ -138,7 +139,8 @@ impl NotesHandle {
 }
 
 /// Needs a Tokio runtime. `seed` is the notes an earlier panel of the same meeting left, so the memo is not written
-/// again and the meeting keeps its language.
+/// again and the meeting keeps its language. Without one, the memo saved with the meeting is read first and shown.
+/// Every memo chunk that succeeds is saved with the meeting; the topic hints are not.
 pub fn spawn(deps: NotesDeps, meeting: i64, seed: Option<Notes>) -> NotesHandle {
     let ended = deps.status.borrow().state.transcript_id() != Some(meeting);
     let phase = if seed.is_some() { NotesPhase::Ready } else { NotesPhase::Waiting };
@@ -163,6 +165,22 @@ async fn actor(
     view: watch::Sender<NotesView>,
     cancel: CancellationToken,
 ) {
+    let seed = match seed {
+        Some(seed) => Some(seed),
+        None => {
+            let loaded = tokio::select! {
+                loaded = saved::load(&deps.store, meeting) => loaded,
+                () = cancel.cancelled() => return,
+            };
+            if let Some(notes) = &loaded {
+                publish(&view, |v| {
+                    v.phase = NotesPhase::Ready;
+                    v.notes = Some(notes.clone());
+                });
+            }
+            loaded
+        }
+    };
     let begun = Instant::now();
     let mut run = Run::new(seed, deps.cadence);
     let mut status = deps.status.clone();
@@ -217,7 +235,11 @@ async fn actor(
                         result = run.write(input, &deps, &view, &chat_cancel) => result,
                         () = mark_ended(&mut status, meeting, &view) => unreachable!("the status watcher never completes"),
                     };
+                    let memo_written = matches!(job, Job::Memo { .. }) && result.is_ok();
                     run.finish(job, begun.elapsed(), fingerprint, result, &view);
+                    if memo_written {
+                        saved::save(&deps.store, meeting, &run.notes).await;
+                    }
                     continue;
                 }
                 if ending && !run.scheduler.final_pending(&poll) {
