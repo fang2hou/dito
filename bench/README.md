@@ -62,7 +62,7 @@ Packages come from `https://pypi.flatt.tech/simple/`, which `uv.toml` sets as th
 ## Test data
 
 - `data/clips.json`: clips and their reference text. Clips with `hotwords` also run as a second case with those hotwords for models that support them.
-- `data/polish_cases.json`: dirty dictation text for the polish models. Optional `wordbook` terms are passed as the reference vocabulary.
+- `data/polish_cases.json`: dirty dictation text for the polish models. Optional `wordbook` terms are passed as the reference vocabulary. Cases carry a `group`; `polish run` and `polish report` take `--group` to work on one group, such as `think-dictation` (see [POLISH_PROMPT.md](POLISH_PROMPT.md)).
 - `data/intent/test.json`: the frozen intent test set, 600 spoken command instructions (200 per language) with gold intents and an instruction card. The cards give the rewrite and translate arguments.
 - `data/intent/train/*.json`: the intent training set; cases that repeat or nearly repeat a test case are dropped at load time.
 - `data/intent/GUIDE.md`: the one guide for both intent sets: intents, rules, fields, counts and quality bar.

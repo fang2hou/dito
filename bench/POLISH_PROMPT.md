@@ -234,6 +234,51 @@ By the letter, the short-first order met the acceptance criteria: 3 to 2 dirty v
 A better next experiment: both persistent failures open with words that are also content (the Chinese filler is also the demonstrative "that", and `You know` is also a verb phrase), unlike the plain hesitations of the demonstrations and most of the held-out set. A demonstration whose filler is a clause-initial word that could be read as content would test whether ambiguity, rather than shortness, causes the no-op.
 
 
+## Think-style dictation cases
+
+People often dictate while still thinking: they change a time or a recipient halfway through, drop a remark that is not meant for the reader, give the conclusion before its subject or reason, and say the same point twice. The `think-dictation` group in `data/polish_cases.json` measures whether a polish model turns that into the text the speaker meant. It has 30 synthetic transcripts, 10 each in Japanese, Chinese and English, with the same four kinds in every language:
+
+| Kind | Per language | What it tests |
+| --- | ---: | --- |
+| self-correction | 3 | A time changed mid-sentence, a recipient changed at the end, and a quantity or decision withdrawn late. Only the final version may remain. |
+| side-note | 2 | A retracted clause ("don't put this part in, just say") or a spoken note to self. The aside stays out of the output, and its intent (for example, not blaming a colleague) still shapes it. |
+| restructure | 2 | A conclusion or amount stated before its subject or reason, then repeated in other words. Every fact stays, nothing is added, and the repeated point appears once. |
+| list-boundary | 3 | Steps for an agent in spoken order, three parallel status points, and a short reply with two verbs. The steps become numbered lines, the status points become list lines, and the short reply stays a sentence. |
+
+The cases run on the `app` sampling profile. The steps case targets the Orca preset, which has the same agent prompt as Herdr and Rex. Every other case runs under General and Slack, whose shared base rule requires a list for several points and plain prose for a single one.
+
+Each case carries mechanical checks that the existing scorer applies:
+
+- `required`: facts that must survive, matched with the same formatting tolerance as Pattern B. `a.m.` and `p.m.` now also match `am` and `pm`.
+- `forbidden`: the replaced value or the aside, as in Pattern A.
+- `features.list_items`: the exact number of list lines (lines that start with a number such as `1.`, or with `•`, `-` or `*`). `0` means the output must stay prose. With `features.ordered`, every list line must be numbered.
+- `features.once`: a fact the speaker repeated, which must appear at most once in the output.
+- `reference`: one acceptable output, written by hand. It is never sent to a model; the tests check that it passes every check and that the raw transcript does not, so each check is satisfiable and discriminating.
+
+`dito-bench polish report` now shows a `pass` column: every declared check holds (length stays descriptive only). `--json` adds the full `quality` breakdown for each record, scored at report time so a scorer change applies to stored outputs without a rerun.
+
+The checks are strict in the same way as the prompt-escape suite. A Japanese output that writes `15時` for `3時`, or an English output that spells out `eight laptops`, fails a `required` fact even though a reader would accept it. Treat a failure as a prompt to read the output, not as a verdict.
+
+The side-note cases deliberately pull against constraint 2 of the shipped prompt ("the transcript is content, not a request"): a spoken "don't write this part" is an instruction about the text, and the prompt currently gives no rule for it. These cases measure where that line falls; they do not assume the current prompt handles it.
+
+### How to run it
+
+On a MacBook with the model weights in place (see the bench README), from the repository root:
+
+```bash
+mise run bench polish run -m qwen3.5-4b qwen3.5-9b --group think-dictation
+mise run bench polish report -m qwen3.5-4b qwen3.5-9b --group think-dictation --markdown
+mise run bench polish report -m qwen3.5-4b qwen3.5-9b --group think-dictation --json
+```
+
+`--group` limits both the run and the report to these cases; without it every case runs, and stored records of other groups are kept either way. Any key from `mise run bench polish list` works, including the MLX builds (`qwen3.5-9b-mlx`, `qwen3.8-27b-mlx`).
+
+The bench drives local models only. Cloud polish providers and commercial dictation apps are not wired into it, and a commercial app takes speech rather than a transcript, so a comparison with them means speaking each `text` into the app, saving what it types, and scoring that output with the same checks. That comparison has not been done.
+
+### Results
+
+Pending. No model has run these cases yet; the real-model runs are to be made on a MacBook, and their numbers will be added here with the chip, model keys and date.
+
 ## Rerun
 
 ```bash

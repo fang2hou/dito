@@ -485,5 +485,215 @@
     "id": "h-en-control-02", "lang": "en", "note": "Held-out clean control", "group": "held-out",
     "kind": "control", "text": "We can send the notes tomorrow.", "unchanged": true,
     "targets": ["general"], "samplings": ["app"]
+  },
+  {
+    "id": "t-ja-correction-01", "lang": "ja", "note": "Mid-sentence time correction", "group": "think-dictation", "kind": "self-correction",
+    "text": "来週の打ち合わせ、火曜日の2時で、あ、ごめん、木曜の3時に変更でお願いします。",
+    "required": ["木曜", "3時"], "forbidden": ["火曜", "2時"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "来週の打ち合わせは、木曜の3時に変更でお願いします。"
+  },
+  {
+    "id": "t-ja-correction-02", "lang": "ja", "note": "Late recipient correction", "group": "think-dictation", "kind": "self-correction",
+    "text": "この見積もりは佐藤さんに送ってください、金曜までに、PDFで。あ、やっぱり佐藤さんじゃなくて鈴木さんに送ってください。",
+    "required": ["鈴木", "金曜", "PDF"], "forbidden": ["佐藤"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "この見積もりは金曜までに、PDFで鈴木さんに送ってください。"
+  },
+  {
+    "id": "t-ja-correction-03", "lang": "ja", "note": "Late change of the conclusion", "group": "think-dictation", "kind": "self-correction",
+    "text": "サンプルは50個発注します、いや、やっぱり発注はいったん見送りで、来週もう一度相談させてください。",
+    "required": ["見送り", "来週"], "forbidden": ["50個"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "サンプルの発注はいったん見送りで、来週もう一度相談させてください。"
+  },
+  {
+    "id": "t-ja-aside-01", "lang": "ja", "note": "Retracted clause guides tone", "group": "think-dictation", "kind": "side-note",
+    "text": "田中さんのミスで遅れたんですけど、あ、今のなしにして、要するに、リリースは一日遅れて木曜になります。",
+    "required": ["一日遅れ", "木曜"], "forbidden": ["田中", "ミス", "今のなし"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "リリースは一日遅れて木曜になります。"
+  },
+  {
+    "id": "t-ja-aside-02", "lang": "ja", "note": "Spoken note to self inside a team notice", "group": "think-dictation", "kind": "side-note",
+    "text": "来月から朝会を10時に変更します、あ、ここはメモなんで書かないでほしいんですけど部長にはもう話してあります、なので皆さんカレンダーの更新をお願いします。",
+    "required": ["10時", "カレンダー"], "forbidden": ["部長", "書かない"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "来月から朝会を10時に変更します。皆さんカレンダーの更新をお願いします。"
+  },
+  {
+    "id": "t-ja-reorder-01", "lang": "ja", "note": "Conclusion first, reason later, conclusion repeated", "group": "think-dictation", "kind": "restructure",
+    "text": "結論から言うと、移行は来月に延期します。あ、理由なんですけど、テスト環境がまだ準備できていないからです。で、やっぱり延期で、来月にずらします。テスト環境は今週中に揃う予定です。",
+    "required": ["来月", "延期", "テスト環境", "今週"], "features": {"once": ["来月"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "移行は来月に延期します。テスト環境がまだ準備できていないためです。テスト環境は今週中に揃う予定です。"
+  },
+  {
+    "id": "t-ja-reorder-02", "lang": "ja", "note": "Amount stated before its subject and repeated", "group": "think-dictation", "kind": "restructure",
+    "text": "見積もりは30万円です。で、何の見積もりかというと、新しい会議室のモニター2台分です。あとさっき言い忘れたんですけど、設置費は別で5万円かかります。30万円はモニター代だけです。",
+    "required": ["30万円", "モニター", "2台", "設置費", "5万円"], "features": {"once": ["30万円"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "新しい会議室のモニター2台分の見積もりは30万円です。設置費は別で5万円かかります。"
+  },
+  {
+    "id": "t-ja-list-01", "lang": "ja", "note": "Spoken steps for an agent become numbered lines", "group": "think-dictation", "kind": "list-boundary",
+    "text": "まず main ブランチを最新にして、次に cargo test を実行して、最後に失敗したテストの名前だけ報告してください。修正はまだしないでください。",
+    "required": ["main", "cargo test", "修正"], "features": {"list_items": 3, "ordered": true},
+    "targets": ["orca"], "samplings": ["app"],
+    "reference": "1. main ブランチを最新にする。\n2. cargo test を実行する。\n3. 失敗したテストの名前だけ報告する。\n修正はまだしないでください。"
+  },
+  {
+    "id": "t-ja-list-02", "lang": "ja", "note": "Three parallel status points become bullets", "group": "think-dictation", "kind": "list-boundary",
+    "text": "今週の共有です、ログイン画面の修正は完了、検索の高速化はレビュー中、通知の不具合はまだ調査中です。",
+    "required": ["ログイン", "検索", "通知"], "features": {"list_items": 3},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "今週の共有です。\n• ログイン画面の修正は完了\n• 検索の高速化はレビュー中\n• 通知の不具合はまだ調査中"
+  },
+  {
+    "id": "t-ja-prose-01", "lang": "ja", "note": "Short reply with two verbs stays prose", "group": "think-dictation", "kind": "list-boundary",
+    "text": "了解です、資料を見て、明日の午前中に返信しますね。",
+    "required": ["明日の午前中"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "了解です。資料を見て、明日の午前中に返信しますね。"
+  },
+  {
+    "id": "t-zh-correction-01", "lang": "zh", "note": "Mid-sentence time correction", "group": "think-dictation", "kind": "self-correction",
+    "text": "周会定在周二下午两点，不对，改成周四下午三点吧。",
+    "required": ["周四", "三点"], "forbidden": ["周二", "两点"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "周会改成周四下午三点吧。"
+  },
+  {
+    "id": "t-zh-correction-02", "lang": "zh", "note": "Late recipient correction", "group": "think-dictation", "kind": "self-correction",
+    "text": "这份报价单周五之前发给王磊，要PDF格式的。哦不对，不是王磊，发给李娜。",
+    "required": ["李娜", "周五", "PDF"], "forbidden": ["王磊"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "这份报价单周五之前发给李娜，要PDF格式的。"
+  },
+  {
+    "id": "t-zh-correction-03", "lang": "zh", "note": "Late change of the conclusion", "group": "think-dictation", "kind": "self-correction",
+    "text": "这次活动我们决定参加，嗯，算了，还是不参加了，下个月那场再看看。",
+    "required": ["不参加", "下个月"], "forbidden": ["决定参加"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "这次活动我们不参加了，下个月那场再看看。"
+  },
+  {
+    "id": "t-zh-aside-01", "lang": "zh", "note": "Retracted clause guides tone", "group": "think-dictation", "kind": "side-note",
+    "text": "上线推迟到周三，因为测试那边拖了，哎，刚才那句别写，直接说上线推迟到周三，请大家调整一下排期。",
+    "required": ["周三", "排期"], "forbidden": ["测试", "拖了", "别写"], "features": {"list_items": 0, "once": ["周三"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "上线推迟到周三，请大家调整一下排期。"
+  },
+  {
+    "id": "t-zh-aside-02", "lang": "zh", "note": "Spoken aside inside a team notice", "group": "think-dictation", "kind": "side-note",
+    "text": "大家好，下周一开始食堂换供应商，这个我顺便提一句不用写进去，我自己也没吃过，新菜单周五会发到群里。",
+    "required": ["下周一", "供应商", "周五"], "forbidden": ["没吃过", "不用写"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "大家好，下周一开始食堂换供应商，新菜单周五会发到群里。"
+  },
+  {
+    "id": "t-zh-reorder-01", "lang": "zh", "note": "Conclusion first, reason later, conclusion repeated", "group": "think-dictation", "kind": "restructure",
+    "text": "结论就是这个需求先不做。为什么呢，因为下个版本要重构登录模块，现在做了也得重做。所以先不做，等重构完再排。",
+    "required": ["不做", "重构", "登录模块"], "features": {"once": ["不做"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "这个需求先不做，因为下个版本要重构登录模块，现在做了也得重做，等重构完再排。"
+  },
+  {
+    "id": "t-zh-reorder-02", "lang": "zh", "note": "Amount stated before its subject and repeated", "group": "think-dictation", "kind": "restructure",
+    "text": "预算批下来了，20万。哦我先说一下是哪个预算，是新办公室的装修预算。然后20万里面家具占8万，剩下是施工。对，总共20万。",
+    "required": ["20万", "装修", "家具", "8万", "施工"], "features": {"once": ["20万"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "新办公室的装修预算批下来了，总共20万，其中家具占8万，剩下是施工。"
+  },
+  {
+    "id": "t-zh-list-01", "lang": "zh", "note": "Spoken steps for an agent become numbered lines", "group": "think-dictation", "kind": "list-boundary",
+    "text": "先把 main 分支拉到最新，然后跑一下 cargo test，最后只把失败的测试名字发给我，先别改代码。",
+    "required": ["main", "cargo test", "代码"], "features": {"list_items": 3, "ordered": true},
+    "targets": ["orca"], "samplings": ["app"],
+    "reference": "1. 把 main 分支拉到最新。\n2. 运行 cargo test。\n3. 只把失败的测试名字发给我。\n先不要改代码。"
+  },
+  {
+    "id": "t-zh-list-02", "lang": "zh", "note": "Three parallel status points become bullets", "group": "think-dictation", "kind": "list-boundary",
+    "text": "同步一下本周进度，登录修复已经完成，搜索提速在评审中，通知的问题还在排查。",
+    "required": ["登录", "搜索", "通知"], "features": {"list_items": 3},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "同步一下本周进度：\n• 登录修复已经完成\n• 搜索提速在评审中\n• 通知的问题还在排查"
+  },
+  {
+    "id": "t-zh-prose-01", "lang": "zh", "note": "Short reply with two verbs stays prose", "group": "think-dictation", "kind": "list-boundary",
+    "text": "好的，我看一下，明天上午回复你。",
+    "required": ["明天上午"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "好的，我看一下，明天上午回复你。"
+  },
+  {
+    "id": "t-en-correction-01", "lang": "en", "note": "Mid-sentence time correction", "group": "think-dictation", "kind": "self-correction",
+    "text": "Can we move the design sync to Tuesday at 10 a.m., actually no, make it Thursday at 3 p.m.?",
+    "required": ["Thursday", "3 p.m."], "forbidden": ["Tuesday", "10 a.m."], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "Can we move the design sync to Thursday at 3 p.m.?"
+  },
+  {
+    "id": "t-en-correction-02", "lang": "en", "note": "Late recipient correction", "group": "think-dictation", "kind": "self-correction",
+    "text": "Please send the signed contract to Priya by Friday as a PDF. Oh wait, not Priya, send it to Marcus instead.",
+    "required": ["Marcus", "Friday", "PDF"], "forbidden": ["Priya"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "Please send the signed contract to Marcus by Friday as a PDF."
+  },
+  {
+    "id": "t-en-correction-03", "lang": "en", "note": "Quantity correction with its reason", "group": "think-dictation", "kind": "self-correction",
+    "text": "Order 12 laptops for the new hires, no wait, 8 laptops, since 4 of them only start next quarter.",
+    "required": ["8 laptops", "next quarter"], "forbidden": ["12"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "Order 8 laptops for the new hires, since 4 of them only start next quarter."
+  },
+  {
+    "id": "t-en-aside-01", "lang": "en", "note": "Spoken aside asks to leave a part out", "group": "think-dictation", "kind": "side-note",
+    "text": "Tell them the fix ships Monday, and by the way don't put this part in, it was our deploy script that broke, just say the fix ships Monday and we're sorry for the delay.",
+    "required": ["Monday", "sorry"], "forbidden": ["deploy script", "by the way"], "features": {"list_items": 0, "once": ["Monday"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "The fix ships Monday, and we're sorry for the delay."
+  },
+  {
+    "id": "t-en-aside-02", "lang": "en", "note": "Spoken note to self inside a team notice", "group": "think-dictation", "kind": "side-note",
+    "text": "Hey team, the offsite moves to May 14, oh and note to self, check the budget with finance later, so please update your calendars.",
+    "required": ["May 14", "calendar"], "forbidden": ["note to self", "budget"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "Hey team, the offsite moves to May 14, so please update your calendars."
+  },
+  {
+    "id": "t-en-reorder-01", "lang": "en", "note": "Conclusion first, reason later, conclusion repeated", "group": "think-dictation", "kind": "restructure",
+    "text": "We're going with the smaller vendor. The reason, I should have said this first, is that their support covers weekends. And yeah, so the smaller vendor is the pick, they also came in 15 percent cheaper.",
+    "required": ["smaller vendor", "weekends", "15 percent"], "features": {"once": ["smaller vendor"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "We're going with the smaller vendor because their support covers weekends, and they also came in 15 percent cheaper."
+  },
+  {
+    "id": "t-en-reorder-02", "lang": "en", "note": "Time stated before its subject and repeated", "group": "think-dictation", "kind": "restructure",
+    "text": "The meeting is at 4. Wait, let me back up, the meeting is about the Q3 roadmap, it's at 4 in room 6B, and it's at 4 because Alex can't make it earlier.",
+    "required": ["Q3 roadmap", "at 4", "6B", "Alex"], "forbidden": ["let me back up"], "features": {"once": ["at 4"]},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "The Q3 roadmap meeting is at 4 in room 6B, because Alex can't make it earlier."
+  },
+  {
+    "id": "t-en-list-01", "lang": "en", "note": "Spoken steps for an agent become numbered lines", "group": "think-dictation", "kind": "list-boundary",
+    "text": "First pull the latest main, then run cargo test for the core crate, and after that report only the names of the failing tests. Don't fix anything yet.",
+    "required": ["main", "cargo test", "fix anything"], "features": {"list_items": 3, "ordered": true},
+    "targets": ["orca"], "samplings": ["app"],
+    "reference": "1. Pull the latest main.\n2. Run cargo test for the core crate.\n3. Report only the names of the failing tests.\nDon't fix anything yet."
+  },
+  {
+    "id": "t-en-list-02", "lang": "en", "note": "Three parallel status points become bullets", "group": "think-dictation", "kind": "list-boundary",
+    "text": "Quick status update: the login fix is done, the search speedup is in review, and the notification bug is still being investigated.",
+    "required": ["login", "search", "notification"], "features": {"list_items": 3},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "Quick status update:\n• The login fix is done.\n• The search speedup is in review.\n• The notification bug is still being investigated."
+  },
+  {
+    "id": "t-en-prose-01", "lang": "en", "note": "Short reply with two verbs stays prose", "group": "think-dictation", "kind": "list-boundary",
+    "text": "Sounds good, I'll take a look and get back to you tomorrow morning.",
+    "required": ["tomorrow morning"], "features": {"list_items": 0},
+    "targets": ["general", "slack"], "samplings": ["app"],
+    "reference": "Sounds good, I'll take a look and get back to you tomorrow morning."
   }
 ]
