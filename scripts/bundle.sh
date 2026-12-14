@@ -2,15 +2,18 @@
 # Build target/bundle/Dito.app and its application resources.
 # Signed with CODESIGN_IDENTITY when set (passed to codesign as is, "-" for ad-hoc), otherwise with the
 # local identity DITO_CODESIGN_IDENTITY names or pins by SHA-1 (default dito-dev), otherwise ad-hoc.
+# A Developer ID Application identity (by name or SHA-1), or DITO_HARDENED_RUNTIME=1, signs for notarization:
+# hardened runtime, assets/entitlements.plist and a secure timestamp.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# shellcheck source=scripts/signing-identity.sh
+source scripts/signing-identity.sh
 
 # Stable local signing identity keeps TCC permissions (mic / accessibility / input
 # monitoring) across rebuilds; set up once via scripts/certs.sh. Resolved before the build,
 # so a duplicate name or an unknown SHA-1 fails at once.
 if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
-  # shellcheck source=scripts/signing-identity.sh
-  source scripts/signing-identity.sh
   local_identity="${DITO_CODESIGN_IDENTITY:-dito-dev}"
   lookup=0
   resolved=$(signing_resolve "$local_identity") || lookup=$?
@@ -28,6 +31,21 @@ if [[ -z "${CODESIGN_IDENTITY:-}" ]]; then
       ;;
     *) exit 1 ;;
   esac
+fi
+
+# A SHA-1 says nothing about the certificate, so look its name up; one that resolves to nothing is left to codesign.
+is_developer_id() {
+  local spec=$1 resolved
+  if signing_is_sha1 "$spec"; then
+    resolved=$(signing_resolve "$spec" 2>/dev/null) || return 1
+    spec=${resolved#* }
+  fi
+  [[ "$spec" == "Developer ID Application:"* ]]
+}
+
+hardened=false
+if [[ "${DITO_HARDENED_RUNTIME:-}" == 1 ]] || is_developer_id "$CODESIGN_IDENTITY"; then
+  hardened=true
 fi
 
 profile="${DITO_BUILD_PROFILE:-release}"
@@ -79,5 +97,29 @@ if [[ ! -s "$app/Contents/Resources/Assets.car" ]]; then
   /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist"
 fi
 
-codesign --force --deep --sign "$CODESIGN_IDENTITY" "$app"
+if ! "$hardened"; then
+  codesign --force --deep --sign "$CODESIGN_IDENTITY" "$app"
+  echo "$app"
+  exit 0
+fi
+
+# The bundle ships no libraries, so the binary may link only what every Mac has (a Homebrew libomp would not be).
+foreign=$(otool -L "$app/Contents/MacOS/dito" | tail -n +2 | awk '{print $1}' | grep -vE '^/(System/Library|usr/lib)/' || true)
+if [[ -n "$foreign" ]]; then
+  echo "error: Contents/MacOS/dito links libraries outside the system, which the bundle does not ship:" >&2
+  printf '  %s\n' "$foreign" >&2
+  exit 1
+fi
+
+# Apple's notarization guidance: sign nested code first, then the bundle, never with --deep.
+sign=(codesign --force --options runtime --sign "$CODESIGN_IDENTITY")
+[[ "$CODESIGN_IDENTITY" == - ]] || sign+=(--timestamp)
+while IFS= read -r -d '' file; do
+  [[ "$file" != "$app/Contents/MacOS/dito" ]] || continue
+  if [[ $(file -b "$file") == Mach-O* ]]; then
+    "${sign[@]}" "$file"
+  fi
+done < <(find "$app/Contents" -type f -print0)
+"${sign[@]}" --entitlements assets/entitlements.plist "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
 echo "$app"

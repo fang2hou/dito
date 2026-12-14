@@ -2,8 +2,9 @@
 # Build the release bundle and pack it into target/dist/Dito-v<version>-macos-<arch>.dmg
 # for distribution outside the App Store. The app is ad-hoc signed by default: recipients
 # clear Gatekeeper once via System Settings > Privacy & Security > Open Anyway. Set
-# CODESIGN_IDENTITY to a Developer ID application certificate for a prompt-free install
-# (notarization still has to happen separately before the certificate helps anyone).
+# CODESIGN_IDENTITY to a Developer ID Application certificate (name or SHA-1) for a
+# hardened-runtime app and a timestamped DMG, then run scripts/notarize.sh on the DMG
+# for a prompt-free install.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -17,6 +18,9 @@ fi
 # machine, so it would not help recipients and just stamps a misleading signer.
 identity="${CODESIGN_IDENTITY:--}"
 CODESIGN_IDENTITY="$identity" scripts/bundle.sh
+if [[ "$identity" != - ]]; then
+  codesign --verify --deep --strict --verbose=2 target/bundle/Dito.app
+fi
 
 dmg="target/dist/Dito-v$version-macos-$(uname -m).dmg"
 mkdir -p target/dist
@@ -75,7 +79,11 @@ mounted=false
 
 output="$work/${dmg##*/}"
 create_image --format UDZO "$writable" "$output"
-codesign --sign "$identity" "$output"
+if [[ "$identity" == - ]]; then
+  codesign --sign - "$output"
+else
+  codesign --force --timestamp --sign "$identity" "$output"
+fi
 hdiutil verify "$output" >/dev/null
 mv -f "$output" "$dmg"
 echo "$dmg"
