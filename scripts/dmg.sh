@@ -70,6 +70,7 @@ create_image() {
 
 writable="$work/Dito.asif"
 create_image --format ASIF --volumeName Dito "$staging" "$writable"
+mkdir -p "$mount"
 diskutil image attach --nobrowse --mountPoint "$mount" "$writable" >/dev/null
 mounted=true
 # Creating an image from a folder filters out .DS_Store.
