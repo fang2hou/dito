@@ -51,6 +51,11 @@ security find-identity -v -p codesigning   # exactly one "dito-dev", with its SH
   the variable is unset and no `dito-dev` exists, as on a CI runner, it signs ad-hoc with
   one stderr note; when the variable is set to a name no valid identity has, it stops
   before building.
+- A `Developer ID Application` identity in `CODESIGN_IDENTITY`, by name or SHA-1, or
+  `DITO_HARDENED_RUNTIME=1` switches `scripts/bundle.sh` to notarization signing: hardened
+  runtime, `assets/entitlements.plist` and a secure timestamp. `dito-dev` and ad-hoc builds
+  keep the plain `--deep` signature and need no network. The release CI and its secrets
+  are described in `docs/IMPLEMENTATION.md`.
 - Every script resolves the identity through `scripts/signing-identity.sh` to the SHA-1 of
   exactly one valid identity (`security find-identity -v -p codesigning`) and signs by that
   SHA-1, so `codesign` never meets a name it finds ambiguous. `DITO_CODESIGN_IDENTITY`
@@ -254,10 +259,10 @@ Compare SHA-1 fingerprints, never names. Two different certificates can both be 
   SHA-1 there; prefer `DITO_CODESIGN_IDENTITY` for the local identity, which gets the
   duplicate and missing checks.
 - Without a valid identity the dev wrapper runs unsigned and `scripts/bundle.sh` signs
-  ad-hoc, as the CI release bundle always is. Their requirement is a cdhash, so every
-  rebuild needs new grants. A SHA-1 pin that matches nothing is an error, never a fallback,
-  and so is, for `scripts/bundle.sh`, a name set in `DITO_CODESIGN_IDENTITY` that matches
-  nothing; only the unset default falls back to ad-hoc.
+  ad-hoc. Their requirement is a cdhash, so every rebuild needs new grants. A SHA-1 pin
+  that matches nothing is an error, never a fallback, and so is, for `scripts/bundle.sh`,
+  a name set in `DITO_CODESIGN_IDENTITY` that matches nothing; only the unset default
+  falls back to ad-hoc.
 
 ## Notes and troubleshooting
 

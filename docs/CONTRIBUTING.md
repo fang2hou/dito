@@ -26,7 +26,7 @@ Releasing:
 
 1. Branch `chore/release-<version>` from `main`, set the workspace version in `Cargo.toml`, run `mise run check:full` and `mise run bundle` locally, and open a pull request into `main`.
 2. Merge it, then tag the merge commit `v<version>` on `main` and push the tag.
-3. The Release workflow verifies the tag, builds the app bundle and creates a draft GitHub release with the zipped app. The bundle is ad-hoc signed, so macOS will ask for Microphone and Accessibility again; use `mise run release:install` for a build signed with your own `dito-dev` identity.
+3. The Release workflow verifies the tag, builds a Developer ID signed, notarized and stapled DMG, and creates a draft GitHub release with the DMG and `SHA256SUMS.txt` (see [IMPLEMENTATION.md](IMPLEMENTATION.md) for the secrets it needs and the manual dry run). Its signature differs from your own `dito-dev` builds, so macOS asks for Microphone and Accessibility again when you switch between them.
 4. Review the draft and publish it.
 
 ## Change Workflow
@@ -60,7 +60,7 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Pull request rules | every pull request, including title edits | Conventional Commit title, branch flow |
 | Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, design reference checks, fast Rust tests, CI clippy |
 | Pages | pushes to `main` touching `pages/**` or manual dispatch | publishes `pages/` (including `models/v1.json`) to GitHub Pages |
-| Release | tags `v*.*.*` | tag matches the workspace version and is on `main`, then a draft release with the zipped app |
+| Release | tags `v*.*.*`, or manual dispatch as a dry run | tag matches the workspace version and is on `main`, then a signed, notarized and stapled DMG in a draft release (a 7-day workflow artifact for a manual run) |
 
 ## Pull Request Descriptions
 
