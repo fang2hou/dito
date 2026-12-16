@@ -78,35 +78,39 @@ tag v1.0.0-beta.1
 commit
 expect "after beta cut 1.0.0-beta.1" "v1.0.1-alpha.$(count)" next alpha
 expect "after beta cut, hand-pushed old-core alpha" "refused" check-new "v1.0.0-alpha.$(count)"
-expect "second beta cut" "v1.0.1-beta.1" next beta
-expect "beta core override below the Alpha core" "refused" next beta 1.0.0
-expect "beta core override 1.1.0" "v1.1.0-beta.1" next beta 1.1.0
+tag "v1.0.1-alpha.$(count)"
+commit
+expect "beta.1, alpha, then beta.2 on the open cycle" "v1.0.0-beta.2" next beta
+expect "beta core override below the open cycle" "refused" next beta 0.9.0
+expect "beta core override equal to the open cycle" "v1.0.0-beta.2" next beta 1.0.0
+expect "newer-core beta while a cycle is open" "v1.1.0-beta.1" next beta 1.1.0
 expect "beta core override malformed" "refused" next beta 1.1
-expect "stable after beta 1.0.0-beta.1" "v1.0.0" next stable
+expect "stable with an open cycle" "v1.0.0" next stable
 
+tag v1.0.0-beta.2
 commit
-tag v1.0.1-beta.1
-commit
-tag v1.0.1-beta.2
-commit
-expect "multiple betas, hand-pushed beta.2" "v1.0.2-alpha.$(count)" next alpha
-expect "multiple betas, next beta moves to the Alpha core" "v1.0.2-beta.1" next beta
-expect "stable after multiple betas" "v1.0.1" next stable
+expect "open cycle after beta.2" "v1.0.1-alpha.$(count)" next alpha
+expect "open cycle after beta.2" "v1.0.0-beta.3" next beta
+expect "stable after beta.2 on the same core" "v1.0.0" next stable
 
-tag v1.0.1
+tag v1.0.0
 commit
-expect "after stable 1.0.1" "v1.0.2-alpha.$(count)" next alpha
-expect "after stable 1.0.1" "v1.0.2-beta.1" next beta
-expect "stable with no newer beta" "v1.0.2" next stable
-expect "stable core override equal to last stable" "refused" next stable 1.0.1
+expect "after stable 1.0.0" "v1.0.1-alpha.$(count)" next alpha
+expect "after stable 1.0.0, no open cycle" "v1.0.1-beta.1" next beta
+expect "stable with no open cycle" "v1.0.1" next stable
+expect "stable core override equal to last stable" "refused" next stable 1.0.0
 expect "stable core override 2.0.0" "v2.0.0" next stable 2.0.0
-expect "pushed stable older than last stable" "refused" check v1.0.0
+expect "stable older than last stable" "refused" check-new v0.9.0
 
 reset_tags
-tag v1.0.0-alpha.1 v1.0.0-beta.1 v1.0.0-beta.2
-expect "beta override to an existing beta core" "refused" next beta 1.0.0
-git tag -d v1.0.0-beta.1 v1.0.0-beta.2 > /dev/null
-tag v1.0.0-beta.1
+tag v1.0.0-beta.1 v1.0.0-beta.2 v1.1.0-beta.1
+expect "newer-core beta opened, cycle moves to it" "v1.1.0-beta.2" next beta
+expect "newer-core beta opened" "v1.1.0" next stable
+expect "newer-core beta opened" "v1.1.1-alpha.$(count)" next alpha
+expect "old cycle beta after a newer beta" "refused" next beta 1.0.0
+
+reset_tags
+tag v1.0.0-alpha.1 v1.0.0-beta.1
 expect "pushed beta after an alpha of the same core" "" check v1.0.0-beta.1
 
 reset_tags

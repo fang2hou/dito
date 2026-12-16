@@ -4,7 +4,7 @@
 #
 # Usage:
 #   scripts/release-version.sh next alpha            print the Alpha tag for RELEASE_COMMIT
-#   scripts/release-version.sh next beta [<core>]    print the next Beta tag (core defaults to the Alpha core)
+#   scripts/release-version.sh next beta [<core>]    print the next Beta tag (open cycle core, else the Alpha core)
 #   scripts/release-version.sh next stable [<core>] print the next Stable tag
 #   scripts/release-version.sh check <tag>           validate a tag that was pushed by hand
 #   scripts/release-version.sh check-new <tag>       validate a tag about to be created at RELEASE_COMMIT
@@ -156,12 +156,24 @@ next_alpha() {
   printf 'v%s-alpha.%s' "$(alpha_core)" "$(git rev-list --count "$commit")"
 }
 
+# The core of an open beta cycle: the highest Beta core when no Stable of that core or newer
+# exists yet, or nothing.
+open_cycle_core() {
+  local beta stable
+  beta=$(highest_core beta)
+  stable=$(highest_core stable)
+  if [[ -n $beta && (-z $stable || $(core_key "$beta") > $(core_key "$stable")) ]]; then
+    printf '%s' "$beta"
+  fi
+}
+
 next_beta() {
   local floor core k=0 tag
-  floor=$(alpha_core)
+  floor=$(open_cycle_core)
+  [[ -n $floor ]] || floor=$(alpha_core)
   core=${1:-$floor}
   valid_core "$core" || fail "core $core is not MAJOR.MINOR.PATCH"
-  [[ $(core_key "$core") < $(core_key "$floor") ]] && fail "core $core is older than the current Alpha core $floor"
+  [[ $(core_key "$core") < $(core_key "$floor") ]] && fail "core $core is older than the default Beta core $floor"
   for tag in "${channel_tags[@]+"${channel_tags[@]}"}"; do
     parse_tag "$tag"
     [[ $tag_channel == beta && $tag_core == "$core" && $tag_n -gt $k ]] && k=$tag_n
@@ -170,24 +182,14 @@ next_beta() {
 }
 
 next_stable() {
-  local last_stable core beta_key="" beta_core="" tag key
+  local last_stable core
   last_stable=$(highest_core stable)
-  for tag in "${channel_tags[@]+"${channel_tags[@]}"}"; do
-    parse_tag "$tag"
-    [[ $tag_channel == beta ]] || continue
-    key=$(tag_key "$tag")
-    if [[ -z $beta_key || $key > $beta_key ]]; then
-      beta_key=$key
-      beta_core=$tag_core
-    fi
-  done
   if [[ -n ${1:-} ]]; then
     core=$1
     valid_core "$core" || fail "core $core is not MAJOR.MINOR.PATCH"
-  elif [[ -n $beta_core && (-z $last_stable || $(core_key "$beta_core") > $(core_key "$last_stable")) ]]; then
-    core=$beta_core
   else
-    core=$(alpha_core)
+    core=$(open_cycle_core)
+    [[ -n $core ]] || core=$(alpha_core)
   fi
   if [[ -n $last_stable && ! $(core_key "$core") > $(core_key "$last_stable") ]]; then
     fail "core $core is not newer than the last Stable $last_stable"
