@@ -16,6 +16,7 @@ mod page_query;
 mod prompts;
 mod query_state;
 pub(crate) mod role;
+pub(crate) mod saved_key;
 mod shell;
 mod stats;
 mod status;

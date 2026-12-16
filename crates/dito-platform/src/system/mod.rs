@@ -26,7 +26,7 @@ pub use hud_window::{
 pub use intro_video::{IntroVideo, bundle_resources};
 pub use keychain::KeychainSecrets;
 pub use locale::system_language;
-pub use login_item::{launch_at_login_enabled, set_launch_at_login};
+pub use login_item::{launch_at_login_enabled, migrate_legacy_launch_agent, set_launch_at_login};
 pub use nap_guard::NapGuard;
 pub use player::Player;
 pub use process::spawn_and_reap;

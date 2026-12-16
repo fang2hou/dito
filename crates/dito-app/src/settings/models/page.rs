@@ -21,7 +21,7 @@ use crate::assets::Ic;
 use crate::services;
 use crate::settings::asr_editor::{self, AsrEditor};
 use crate::settings::configuration_panel::ConfigurationPanel;
-use crate::settings::{self, Ctx, Page, global_state, page, role};
+use crate::settings::{self, Ctx, Page, global_state, page, role, saved_key};
 use crate::state::AppState;
 use crate::ui::{self, BtnKind, Cb, InputEvent, TestState, cbk, cbk_idx, text};
 
@@ -45,7 +45,7 @@ impl CloudTextPanel {
                 &form[field],
                 window,
                 move |this: &mut ModelsPage, _, ev: &InputEvent, window, cx| match ev {
-                    InputEvent::Change => this.cloud_text_edited(field, cx),
+                    InputEvent::Change => this.cloud_text_edited(field, window, cx),
                     InputEvent::Blur if field == CloudTextField::Name => this.settle_cloud_text_name(window, cx),
                     _ => {}
                 },
@@ -162,33 +162,18 @@ impl ModelsPage {
         }
     }
 
-    /// Reads on the runtime which configurations have a key; only that fact is kept, never the keys themselves.
+    /// Looks up on the runtime which cloud speech configurations have a key, for the readiness of the comparison. Only
+    /// that fact is kept, and no key is read.
     pub(super) fn refresh_keyed_accounts(&mut self, cx: &mut Context<Self>) {
         if !self.models_active {
             return;
         }
-        let cfg = self.st.cfg.get();
-        let lang = cfg.general.lang();
-        let mut accounts = HashSet::new();
-        if let Some(list) = &cfg.asr.cloud_asr {
-            accounts.extend(list.items.iter().map(|configuration| configuration.account()));
-        }
-        accounts
-            .extend(cfg.text_model.text_configurations(lang).items.iter().map(|configuration| configuration.account()));
-        let accounts: Vec<String> = accounts.into_iter().collect();
+        let accounts = cloud_asr_accounts(&self.st.cfg.get());
         let ticket = self.secret_requests.begin();
         let rt = self.st.rt.clone();
         let secrets = self.st.secrets.clone();
         cx.spawn(async move |this, cx| {
-            let answer = rt
-                .spawn_blocking(move || {
-                    accounts
-                        .into_iter()
-                        .filter(|account| secrets.get(account).is_some_and(|key| !key.trim().is_empty()))
-                        .collect::<HashSet<_>>()
-                })
-                .await
-                .unwrap_or_default();
+            let answer = rt.spawn_blocking(move || saved_key::keyed(&*secrets, accounts)).await.unwrap_or_default();
             let _ = this.update(cx, |page, cx| {
                 if page.secret_requests.is_current(ticket) {
                     page.keyed_accounts = answer;
@@ -199,13 +184,13 @@ impl ModelsPage {
         .detach();
     }
 
-    /// The Key field's value comes from the Keychain on the runtime; it goes straight into the field and is not kept
-    /// anywhere else on the page.
+    /// The Key field shows the [mask](saved_key::MASK) when the Keychain has a key for the configuration; the key
+    /// itself is not read. The lookup runs on the runtime.
     fn read_shown_key(&mut self, ticket: u64, account: String, window: &mut Window, cx: &mut Context<Self>) {
         let rt = self.st.rt.clone();
         let secrets = self.st.secrets.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let key = rt.spawn_blocking(move || secrets.get(&account)).await.ok().flatten().unwrap_or_default();
+            let key = rt.spawn_blocking(move || saved_key::shown(&*secrets, &account)).await.unwrap_or_default();
             let _ = this.update_in(cx, |page, window, cx| page.cloud_text.form.fill_key(ticket, key, window, cx));
         })
         .detach();
@@ -279,12 +264,18 @@ impl ModelsPage {
 
     /// The key goes into the Keychain account of the configuration the form shows, the rest into the settings. Text the
     /// setting cannot take is not saved, so the last valid value stays in use.
-    pub(super) fn cloud_text_edited(&mut self, field: CloudTextField, cx: &mut Context<Self>) {
+    /// A key typed over the [mask](saved_key::MASK) replaces the stored one.
+    pub(super) fn cloud_text_edited(&mut self, field: CloudTextField, window: &mut Window, cx: &mut Context<Self>) {
+        let mut text = self.cloud_text.form.text(field, cx);
         if field == CloudTextField::Key {
             self.cloud_text.form.key_edited();
+            let typed = saved_key::typed(&text).into_owned();
+            if typed != text {
+                self.cloud_text.form[field].update(cx, |input, cx| input.set_value(typed.clone(), window, cx));
+                text = typed;
+            }
         }
         let Some(id) = self.cloud_text.form.shown().map(str::to_owned) else { return };
-        let text = self.cloud_text.form.text(field, cx);
         if !field.accepts(&text) {
             cx.notify();
             return;
@@ -681,5 +672,43 @@ impl ModelsPage {
         }
         let separator = if matches!(c.lang, Lang::Ja | Lang::Zh | Lang::ZhHant) { "、" } else { ", " };
         Some(ui::muted12(&c.p, format!("{}{}", c.t(Tr::ModelsDownloadingBg), elsewhere.join(separator))))
+    }
+}
+
+fn cloud_asr_accounts(cfg: &dito_core::config::Config) -> Vec<String> {
+    cfg.asr.cloud_asr.iter().flat_map(|list| &list.items).map(|configuration| configuration.account()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use dito_core::config::Config;
+    use dito_core::i18n::Lang;
+    use dito_core::provider::configured_asr::CloudAsrConfigurations;
+    use dito_core::secrets::SecretStore;
+
+    use super::cloud_asr_accounts;
+    use crate::settings::saved_key::{self, MASK, tests::RecordingSecrets};
+
+    #[test]
+    fn refreshing_models_and_showing_cloud_keys_only_calls_has_never_get() {
+        let mut cfg = Config::default();
+        cfg.asr.cloud_asr = Some(CloudAsrConfigurations::default());
+        let active_asr = cfg.asr.cloud_asr.as_ref().unwrap().active().unwrap().clone();
+        let active_text = cfg.text_model.text_configurations(Lang::Ja).active().unwrap().clone();
+        let secrets = RecordingSecrets::default();
+        secrets.set("asr.qwen_asr", "sk-asr").unwrap();
+        secrets.set(&active_text.account(), "sk-text").unwrap();
+
+        let keyed = saved_key::keyed(&secrets, cloud_asr_accounts(&cfg));
+        assert_eq!(keyed, HashSet::from(["asr.qwen_asr".to_owned()]));
+
+        assert_eq!(saved_key::shown(&secrets, &active_asr.account()), "");
+        assert_eq!(saved_key::shown(&secrets, "asr.qwen_asr"), MASK);
+        assert_eq!(saved_key::shown(&secrets, &active_text.account()), MASK);
+
+        assert_eq!(secrets.gets(), 0, "Models and ASR editor lookups never read key data");
+        assert!(secrets.hases() >= 5, "existence checks run through SecretStore::has");
     }
 }

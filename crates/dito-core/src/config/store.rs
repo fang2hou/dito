@@ -468,6 +468,9 @@ reasoning_effort = "minimal"
             fn get(&self, _: &str) -> Option<String> {
                 None
             }
+            fn has(&self, _: &str) -> bool {
+                false
+            }
             fn set(&self, _: &str, _: &str) -> std::result::Result<(), SecretError> {
                 Err(SecretError::Backend("locked".into()))
             }

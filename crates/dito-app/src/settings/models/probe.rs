@@ -123,7 +123,7 @@ impl ModelsPage {
                 self.delete_cloud_text(&id, window, cx);
                 self.cloud_text.form[CloudTextField::Key]
                     .update(cx, |input, cx| input.set_value(text.to_owned(), window, cx));
-                self.cloud_text_edited(CloudTextField::Key, cx);
+                self.cloud_text_edited(CloudTextField::Key, window, cx);
             }
             "local-states" => {
                 let specs: Vec<_> = self

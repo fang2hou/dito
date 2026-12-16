@@ -46,7 +46,7 @@ impl CloudTextForm {
     }
 
     /// Setting a value is not an edit, so nothing is saved by this. The key is not read here: when another
-    /// configuration is shown, its Key field starts empty and the returned ticket and Keychain account name the read
+    /// configuration is shown, its Key field starts empty and the returned ticket and Keychain account name the lookup
     /// that may [fill](Self::fill_key) it.
     pub(super) fn follow(
         &mut self,
@@ -87,8 +87,8 @@ impl CloudTextForm {
         key_read
     }
 
-    /// Puts a key read from the Keychain into the Key field, unless another configuration has been shown or the user
-    /// has typed a key since the read began.
+    /// Puts the mask over a stored key into the Key field, unless another configuration has been shown or the user
+    /// has typed a key since the lookup began.
     pub(super) fn fill_key(&self, ticket: u64, key: String, window: &mut Window, cx: &mut Context<ModelsPage>) {
         if self.key_reads.is_current(ticket) {
             self[CloudTextField::Key].update(cx, |input, cx| input.set_value(key, window, cx));

@@ -152,12 +152,12 @@ impl GeneralPage {
             p,
             self.st.cfg.get().general.launch_at_login,
             Rc::new(move |on, _, _| {
+                services::save_config(&st, move |c| c.general.launch_at_login = on);
                 if !st.opts.mock
                     && let Err(e) = system::set_launch_at_login(on)
                 {
                     tracing::warn!("login item: {e}");
                 }
-                services::save_config(&st, move |c| c.general.launch_at_login = on)
             }),
         )
     }
