@@ -88,9 +88,9 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-version=$(scripts/workspace-version.sh)
-plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
-plutil -replace CFBundleShortVersionString -string "$version" "$app/Contents/Info.plist"
+bundle_version=$(scripts/workspace-version.sh --bundle)
+plutil -replace CFBundleVersion -string "$bundle_version" "$app/Contents/Info.plist"
+plutil -replace CFBundleShortVersionString -string "$bundle_version" "$app/Contents/Info.plist"
 
 # without Assets.car, CFBundleIconName would name a missing icon
 if [[ ! -s "$app/Contents/Resources/Assets.car" ]]; then

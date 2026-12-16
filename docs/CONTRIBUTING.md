@@ -26,7 +26,7 @@ Releasing:
 
 1. Branch `chore/release-<version>` from `main`, set the workspace version in `Cargo.toml`, run `mise run check:full` and `mise run bundle` locally, and open a pull request into `main`.
 2. Merge it, then tag the merge commit `v<version>` on `main` and push the tag.
-3. The Release workflow verifies the tag, builds a Developer ID signed, notarized and stapled DMG, and creates a draft GitHub release with the DMG and `SHA256SUMS.txt` (see [IMPLEMENTATION.md](IMPLEMENTATION.md) for the secrets it needs and the manual dry run). Its signature differs from your own `dito-dev` builds, so macOS asks for Microphone and Accessibility again when you switch between them.
+3. The Release workflow verifies the tag, builds a Developer ID signed, notarized and stapled DMG, and creates a draft GitHub release with the DMG and `SHA256SUMS.txt` (see [IMPLEMENTATION.md](IMPLEMENTATION.md) for the secrets it needs and the manual dry run). A SemVer prerelease tag, with a hyphen before any `+` build metadata (for example `v1.0.0-alpha.1`), marks the release as a prerelease. The app's `Info.plist` carries only the numeric core (`1.0.0`), since macOS accepts nothing else there; the tag, release title and DMG name keep the full version. Its signature differs from your own `dito-dev` builds, so macOS asks for Microphone and Accessibility again when you switch between them.
 4. Review the draft and publish it.
 
 ## Change Workflow
@@ -60,7 +60,7 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Pull request rules | every pull request, including title edits | Conventional Commit title, branch flow |
 | Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, design reference checks, fast Rust tests, CI clippy |
 | Pages | pushes to `main` touching `pages/**` or manual dispatch | publishes `pages/` (including `models/v1.json`) to GitHub Pages |
-| Release | tags `v*.*.*`, or manual dispatch as a dry run | tag matches the workspace version and is on `main`, then a signed, notarized and stapled DMG in a draft release (a 7-day workflow artifact for a manual run) |
+| Release | tags `v*.*.*`, or manual dispatch as a dry run | tag matches the workspace version and is on `main`, then a signed, notarized and stapled DMG in a draft release, a prerelease for SemVer prerelease tags such as `v1.0.0-alpha.1` (a 7-day workflow artifact for a manual run) |
 
 ## Pull Request Descriptions
 

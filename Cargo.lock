@@ -2277,7 +2277,7 @@ dependencies = [
 
 [[package]]
 name = "dito-app"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "dito-audio",
@@ -2303,7 +2303,7 @@ dependencies = [
 
 [[package]]
 name = "dito-audio"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "cpal",
  "dito-core",
@@ -2314,7 +2314,7 @@ dependencies = [
 
 [[package]]
 name = "dito-core"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "dito-local"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "async-trait",
  "dito-core",
@@ -2363,7 +2363,7 @@ dependencies = [
 
 [[package]]
 name = "dito-platform"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "block2 0.6.2",
  "core-foundation 0.10.1",
@@ -2384,7 +2384,7 @@ dependencies = [
 
 [[package]]
 name = "dito-runtimes"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
  "dito-audio",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "dito-testkit"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2417,7 +2417,7 @@ dependencies = [
 
 [[package]]
 name = "dito-ui"
-version = "0.1.0"
+version = "1.0.0-alpha.1"
 dependencies = [
  "gpui-kit",
  "tokio",
