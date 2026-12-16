@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Print the workspace version from Cargo.toml, the one place a release sets it.
+# Print the workspace version from Cargo.toml (a release build sets it with set-workspace-version.sh).
 # With --bundle, print the Info.plist form instead: the SemVer core without the prerelease
 # or build metadata, because CFBundleVersion and CFBundleShortVersionString accept only one
 # to three period-separated integers (1.0.0-alpha.1 becomes 1.0.0).

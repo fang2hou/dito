@@ -128,8 +128,12 @@ description = "Check that PR_TITLE follows Conventional Commits"
 run = 'cog verify "$PR_TITLE"'
 
 [tasks."ci:release-tag"]
-description = "Check that TAG matches the workspace version and is on main"
+description = "Check that a hand-pushed TAG follows the release channel rules and is on main"
 run = "scripts/check-release-tag.sh"
+
+[tasks."test:release-version"]
+description = "Test the release version rules against a temporary repository"
+run = "scripts/release-version-test.sh"
 
 [tasks."bench:sync"]
 description = "Install the bench Python environment with every runtime extra"

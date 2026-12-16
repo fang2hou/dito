@@ -2,15 +2,27 @@ name: Release
 
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
+    paths-ignore:
+      - "docs/**"
+      - "design/**"
+      - "bench/**"
+      - "**/*.md"
   workflow_dispatch:
+    inputs:
+      channel:
+        description: "dry-run builds an artifact only; beta and stable tag and publish"
+        type: choice
+        options: [dry-run, beta, stable]
+        default: dry-run
+      core:
+        description: "Optional MAJOR.MINOR.PATCH for beta or stable (empty uses the default rule)"
+        type: string
+        required: false
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
 
 env:
   MISE_TASK_RUN_AUTO_INSTALL: "false"
@@ -20,13 +32,18 @@ defaults:
     shell: bash
 
 jobs:
-  verify:
-    name: Verify the release tag
-    if: github.event_name == 'push'
+  version:
+    name: Compute the release version
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      sha: ${{ steps.version.outputs.sha }}
+      pushed: ${{ steps.version.outputs.pushed }}
     steps:
-      - name: Check out the repository with full history
+      - name: Check out the repository with full history and tags
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -34,18 +51,50 @@ jobs:
         uses: jdx/mise-action@v5
         with:
           install: false
-      - name: Check the tag matches the version and is on main
+      - name: Compute or check the tag
+        id: version
         env:
-          TAG: ${{ github.ref_name }}
-        run: mise run ci:release-tag
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          CHANNEL: ${{ inputs.channel }}
+          CORE: ${{ inputs.core }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          pushed=false
+          if [[ $EVENT == push && $REF_TYPE == tag ]]; then
+            TAG=$REF_NAME mise run ci:release-tag
+            tag=$REF_NAME
+            pushed=true
+          elif [[ $EVENT == push ]]; then
+            tag=$(scripts/release-version.sh next alpha)
+          elif [[ $CHANNEL == dry-run ]]; then
+            tag=""
+          else
+            [[ $GITHUB_REF == refs/heads/main ]] || { echo "::error::run a $CHANNEL release from main"; exit 1; }
+            tag=$(scripts/release-version.sh next "$CHANNEL" ${CORE:+"$CORE"})
+          fi
+          if [[ -n $tag ]]; then
+            channel=$(scripts/release-version.sh channel "$tag")
+            echo "::notice::$channel release $tag at $sha"
+          else
+            channel=dry-run
+          fi
+          {
+            echo "channel=$channel"
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "sha=$sha"
+            echo "pushed=$pushed"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build, sign and notarize the DMG
-    needs: verify
-    if: >-
-      !cancelled() && (needs.verify.result == 'success' ||
-      (github.event_name == 'workflow_dispatch' && needs.verify.result == 'skipped'))
+    needs: version
     runs-on: macos-26
+    concurrency:
+      group: release-build-${{ github.event_name == 'push' && github.ref_type == 'branch' && 'alpha' || github.run_id }}
+      cancel-in-progress: false
     timeout-minutes: 120
     steps:
       - name: Name the temporary signing files
@@ -73,12 +122,19 @@ jobs:
             fi
           done
           exit "$missing"
-      - name: Check out the repository
+      - name: Check out the release commit
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - name: Install the Rust toolchain (mise)
         uses: jdx/mise-action@v5
         with:
           install_args: rust
+      - name: Set the workspace version to the release version
+        if: needs.version.outputs.version != ''
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/set-workspace-version.sh "$VERSION"
       - name: Install the Xcode Metal toolchain when needed
         run: mise run setup:macos
       - name: Install figcraft-cli for the DMG background
@@ -177,29 +233,52 @@ jobs:
           rm -f "$KEYCHAIN" "$CERT_P12" "$APPLE_NOTARY_KEY_PATH"
 
   publish:
-    name: Publish the draft release
-    needs: build
-    if: github.event_name == 'push'
+    name: Tag and publish the release
+    needs: [version, build]
+    if: needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
+      actions: write
     steps:
+      - name: Check out the repository with full history and tags
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Download the DMG
         uses: actions/download-artifact@v8
         with:
           name: dito-dmg
           path: dist
-      - name: Create the draft release
+      - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.version.outputs.tag }}
+          SHA: ${{ needs.version.outputs.sha }}
+          CHANNEL: ${{ needs.version.outputs.channel }}
+          PUSHED: ${{ needs.version.outputs.pushed }}
         run: |
-          cd dist
-          shasum -a 256 -c SHA256SUMS.txt
-          release_flags=(--draft --verify-tag --generate-notes --title "$TAG")
-          tag_without_build="${TAG%%+*}"
-          if [[ "$tag_without_build" == *-* ]]; then
-            release_flags+=(--prerelease)
+          (cd dist && shasum -a 256 -c SHA256SUMS.txt)
+          release_flags=(--title "$TAG" --generate-notes --verify-tag)
+          case $CHANNEL in
+            alpha | beta) release_flags+=(--prerelease) ;;
+            stable) release_flags+=(--draft) ;;
+            *) echo "::error::unknown channel $CHANNEL"; exit 1 ;;
+          esac
+          created=false
+          if [[ $PUSHED != true ]]; then
+            RELEASE_COMMIT=$SHA scripts/release-version.sh check-new "$TAG"
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" > /dev/null
+            created=true
           fi
-          gh release create "$TAG" ./*.dmg SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" "${release_flags[@]}"
+          if ! gh release create "$TAG" dist/*.dmg dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" "${release_flags[@]}"; then
+            if [[ $created == true ]]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" || true
+            fi
+            exit 1
+          fi
+      - name: Refresh the release manifest on GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"

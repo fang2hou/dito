@@ -63,6 +63,15 @@ pass_filenames = false
 priority = "static"
 
 [[repos.hooks]]
+id = "release-version"
+name = "Test the release version rules"
+language = "system"
+entry = "mise run test:release-version"
+files = '^scripts/release-version(-test)?\.sh$'
+pass_filenames = false
+priority = "static"
+
+[[repos.hooks]]
 id = "rust-check"
 name = "Rust format and tests"
 language = "system"

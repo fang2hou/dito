@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "pages/**"
+      - "scripts/release-manifest.sh"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -19,7 +20,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build model manifest artifact
+    name: Build the site with the model and release manifests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -27,14 +28,22 @@ jobs:
         uses: actions/checkout@v7
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v6
+      - name: Assemble the site and generate the release manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/site/releases"
+          cp -R pages/. "$RUNNER_TEMP/site/"
+          scripts/release-manifest.sh "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/site/releases/v1.json"
+          jq -c '.channels | map_values(if . then .tag else null end)' "$RUNNER_TEMP/site/releases/v1.json"
       - name: Upload the static site artifact
         uses: actions/upload-pages-artifact@v5
         with:
-          path: pages
+          path: ${{ runner.temp }}/site
           include-hidden-files: true
 
   deploy:
-    name: Deploy model manifest to GitHub Pages
+    name: Deploy the site to GitHub Pages
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
