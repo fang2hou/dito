@@ -58,10 +58,31 @@ pub fn row_described(
     control: impl IntoElement,
     last: bool,
 ) -> Div {
+    described(p, title, description, control, last).h(px(CONTROL_H + 28.))
+}
+
+/// [`row_described`] for an explanation that may wrap: the row grows with it, keeping the fixed row's padding for one
+/// line.
+pub fn row_described_wrapping(
+    p: &Palette,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    control: impl IntoElement,
+    last: bool,
+) -> Div {
+    described(p, title, description, control, last).py(px(14.))
+}
+
+fn described(
+    p: &Palette,
+    title: impl Into<SharedString>,
+    description: impl Into<SharedString>,
+    control: impl IntoElement,
+    last: bool,
+) -> Div {
     let mut r = div()
         .w_full()
         .px(px(24.))
-        .h(px(CONTROL_H + 28.))
         .flex()
         .items_center()
         .justify_between()
@@ -135,6 +156,10 @@ pub enum StatusTone {
     Warning,
     Danger,
     Neutral,
+    /// The Alpha channel badge of `design:settings/updater`.
+    WarningSolid,
+    /// The Beta channel badge of `design:settings/updater`.
+    Info,
 }
 
 pub fn status_chip(p: &Palette, label: impl Into<SharedString>, tone: StatusTone) -> Div {
@@ -143,6 +168,8 @@ pub fn status_chip(p: &Palette, label: impl Into<SharedString>, tone: StatusTone
         StatusTone::Warning => (p.warning_text, p.warning_soft),
         StatusTone::Danger => (p.danger, white()),
         StatusTone::Neutral => (p.muted, p.card),
+        StatusTone::WarningSolid => (p.warning_text, p.on_primary),
+        StatusTone::Info => (p.blue_text, p.on_primary),
     };
     div()
         .h(px(24.))

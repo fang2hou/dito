@@ -1,12 +1,11 @@
-//! The last release list and its ETag, so a repeated check can be a conditional request that GitHub does not count
-//! against the rate limit. Kept apart from `config.toml`: it is disposable, and a corrupt file reads as no cache.
+//! The last release manifest and its ETag, so a repeated check can be a conditional request answered with `304`. Kept apart from `config.toml`: it is disposable, and a corrupt file reads as no cache.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::types::GitHubRelease;
+use super::types::ReleaseManifest;
 
 pub const CACHE_FILE_NAME: &str = "updater_cache.json";
 
@@ -14,7 +13,7 @@ pub const CACHE_FILE_NAME: &str = "updater_cache.json";
 pub struct UpdateCache {
     pub etag: Option<String>,
     pub feed_url: String,
-    pub releases: Vec<GitHubRelease>,
+    pub manifest: ReleaseManifest,
     pub checked_at_unix: i64,
 }
 
@@ -50,6 +49,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::updater::types::ManifestChannels;
 
     #[test]
     fn a_stored_cache_reads_back_and_a_corrupt_one_reads_as_none() {
@@ -58,8 +58,8 @@ mod tests {
         assert_eq!(load(&path), None);
         let cache = UpdateCache {
             etag: Some("W/\"abc\"".into()),
-            feed_url: "https://example.com/releases".into(),
-            releases: Vec::new(),
+            feed_url: "https://example.com/releases/v1.json".into(),
+            manifest: ReleaseManifest { schema: 1, generated_at: None, channels: ManifestChannels::default() },
             checked_at_unix: 7,
         };
         store(&path, &cache).unwrap();

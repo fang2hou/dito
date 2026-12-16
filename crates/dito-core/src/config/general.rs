@@ -146,9 +146,37 @@ pub struct General {
     /// Looks for a newer release on launch and periodically; off means Dito only checks when asked (ADR-0008).
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
-    /// Absent follows the running build: a prerelease build is offered prereleases, a stable build is not.
+    /// Absent follows the running build (see [`UpdateChannel::of_version`]) until the user picks one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub include_prereleases: Option<bool>,
+    pub update_channel: Option<UpdateChannel>,
+}
+
+/// Which releases the update check offers. Channels are cumulative: each one also accepts every more stable one, so
+/// the declaration order (most stable first) is the acceptance order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    Stable,
+    Beta,
+    Alpha,
+}
+
+impl UpdateChannel {
+    pub const ALL: [Self; 3] = [Self::Stable, Self::Beta, Self::Alpha];
+
+    /// The channel a version belongs to by its prerelease label: `alpha` is Alpha, no label is Stable, and any other
+    /// label (`beta`, `rc`) is Beta.
+    pub fn of_version(version: &semver::Version) -> Self {
+        match version.pre.split('.').next() {
+            Some("") | None => Self::Stable,
+            Some("alpha") => Self::Alpha,
+            Some(_) => Self::Beta,
+        }
+    }
+
+    pub fn accepts(self, release: Self) -> bool {
+        release <= self
+    }
 }
 
 fn default_auto_check_updates() -> bool {
@@ -173,8 +201,8 @@ impl General {
         self.display_language.resolve()
     }
 
-    pub fn effective_include_prereleases(&self, current_version: &str) -> bool {
-        self.include_prereleases.unwrap_or_else(|| crate::updater::is_prerelease_version(current_version))
+    pub fn effective_update_channel(&self, current_version: &semver::Version) -> UpdateChannel {
+        self.update_channel.unwrap_or_else(|| UpdateChannel::of_version(current_version))
     }
 }
 
@@ -203,14 +231,14 @@ impl Default for General {
             hud_height_level: None,
             display_language: DisplayLanguage::System,
             auto_check_updates: default_auto_check_updates(),
-            include_prereleases: None,
+            update_channel: None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{General, PreferredLanguage};
+    use super::{General, PreferredLanguage, UpdateChannel};
 
     #[test]
     fn legacy_configs_keep_all_shortcuts_and_an_empty_selection_stays_empty() {
@@ -242,17 +270,33 @@ mod tests {
 
     #[test]
     fn update_settings_default_to_checking_and_following_the_build() {
+        let v = |text| semver::Version::parse(text).unwrap();
         let fresh: General = toml::from_str("shortcut = 'Fn'").unwrap();
         assert!(fresh.auto_check_updates);
-        assert_eq!(fresh.include_prereleases, None);
-        assert!(fresh.effective_include_prereleases("1.0.0-alpha.1"));
-        assert!(!fresh.effective_include_prereleases("1.0.0"));
-        let stable_only: General = toml::from_str("include_prereleases = false").unwrap();
-        assert!(!stable_only.effective_include_prereleases("1.0.0-alpha.1"));
-        let opted_in: General = toml::from_str("include_prereleases = true\nauto_check_updates = false").unwrap();
-        assert!(opted_in.effective_include_prereleases("1.0.0") && !opted_in.auto_check_updates);
-        let saved: General = toml::from_str(&toml::to_string(&opted_in).unwrap()).unwrap();
-        assert_eq!(saved, opted_in);
+        assert_eq!(fresh.update_channel, None);
+        for (build, channel) in [
+            ("1.0.0-alpha.1", UpdateChannel::Alpha),
+            ("1.0.1-beta.3", UpdateChannel::Beta),
+            ("2.0.0-rc.1", UpdateChannel::Beta),
+            ("1.0.0", UpdateChannel::Stable),
+        ] {
+            assert_eq!(fresh.effective_update_channel(&v(build)), channel, "{build}");
+        }
+        let chosen: General = toml::from_str("update_channel = 'stable'\nauto_check_updates = false").unwrap();
+        assert_eq!(chosen.effective_update_channel(&v("1.0.0-alpha.1")), UpdateChannel::Stable);
+        assert!(!chosen.auto_check_updates);
+        let saved: General = toml::from_str(&toml::to_string(&chosen).unwrap()).unwrap();
+        assert_eq!(saved, chosen);
+        assert!(toml::from_str::<General>("update_channel = 'nightly'").is_err());
+    }
+
+    #[test]
+    fn channels_accept_themselves_and_every_more_stable_channel() {
+        use UpdateChannel::{Alpha, Beta, Stable};
+        let accepted = |channel: UpdateChannel| UpdateChannel::ALL.into_iter().filter(move |&r| channel.accepts(r));
+        assert!(accepted(Stable).eq([Stable]));
+        assert!(accepted(Beta).eq([Stable, Beta]));
+        assert!(accepted(Alpha).eq([Stable, Beta, Alpha]));
     }
 
     #[test]

@@ -207,7 +207,7 @@ mod tests {
             release: dito_core::updater::AvailableRelease {
                 version: "1.0.0-alpha.2".into(),
                 tag: "v1.0.0-alpha.2".into(),
-                prerelease: true,
+                channel: dito_core::config::UpdateChannel::Alpha,
                 html_url: "https://github.com/fang2hou/dito/releases/tag/v1.0.0-alpha.2".into(),
                 published_at: None,
                 notes: vec!["Faster startup".into()],

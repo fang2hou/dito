@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 21;
+pub const SCHEMA_VERSION: u32 = 22;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -40,6 +40,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     mouse_button_shortcuts,
     polish_escalation,
     update_checks,
+    update_channels,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -474,10 +475,22 @@ fn polish_escalation(_table: &mut Table) {}
 /// the choices.
 fn update_checks(_table: &mut Table) {}
 
+/// 21 to 22: `general.include_prereleases` becomes `general.update_channel`: on is Alpha (every release), off is Stable,
+/// and absent stays absent so the channel keeps following the running build.
+fn update_channels(table: &mut Table) {
+    let Some(general) = table.get_mut("general").and_then(Value::as_table_mut) else { return };
+    let channel = match general.remove("include_prereleases") {
+        Some(Value::Boolean(true)) => "alpha",
+        Some(Value::Boolean(false)) => "stable",
+        _ => return,
+    };
+    general.insert("update_channel".into(), channel.into());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, PolishEscalation, TextModelRef};
+    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, PolishEscalation, TextModelRef, UpdateChannel};
 
     #[test]
     fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
@@ -490,11 +503,36 @@ mod tests {
         assert!(upgraded.onboarded);
         assert_eq!(upgraded.general.shortcut, "Fn", "the rest of the table is untouched");
         assert!(upgraded.general.auto_check_updates);
-        assert_eq!(upgraded.general.include_prereleases, None);
+        assert_eq!(upgraded.general.update_channel, None);
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v20.bak")).unwrap(), original);
         let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.starts_with("schema_version = 21\n"), "{written}");
+        assert!(written.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")), "{written}");
         assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
+    }
+
+    #[test]
+    fn version_twenty_one_turns_the_prerelease_switch_into_a_channel() {
+        for (general, channel) in [
+            ("include_prereleases = true\n", Some(UpdateChannel::Alpha)),
+            ("include_prereleases = false\n", Some(UpdateChannel::Stable)),
+            ("", None),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("config.toml");
+            let original =
+                format!("schema_version = 21\n[general]\nshortcut = 'Fn'\nauto_check_updates = false\n{general}");
+            std::fs::write(&path, &original).unwrap();
+
+            let upgraded = ConfigStore::open(&path).unwrap().get();
+            assert_eq!(upgraded.general.update_channel, channel, "{general}");
+            assert!(!upgraded.general.auto_check_updates && upgraded.general.shortcut == "Fn");
+            assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v21.bak")).unwrap(), original);
+            let written = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                written.starts_with("schema_version = 22\n") && !written.contains("include_prereleases"),
+                "{written}"
+            );
+        }
     }
 
     #[test]

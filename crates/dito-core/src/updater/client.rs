@@ -1,4 +1,5 @@
-//! The read-only release check (ADR-0008): one GET of the public release list, conditional on the cached ETag.
+//! The read-only release check (ADR-0008): one GET of the release manifest on GitHub Pages, conditional on the cached
+//! ETag.
 
 use std::path::Path;
 use std::time::Duration;
@@ -9,10 +10,11 @@ use semver::Version;
 use tokio_util::sync::CancellationToken;
 
 use super::cache::{self, UpdateCache};
-use super::types::{AvailableRelease, GitHubRelease, UpdateCheckOutcome, UpdateError};
+use super::types::{AvailableRelease, MANIFEST_SCHEMA, ReleaseManifest, UpdateCheckOutcome, UpdateError};
 use super::version::{is_sha256_hex, select_latest_update};
+use crate::config::UpdateChannel;
 
-pub const DEFAULT_UPDATE_FEED_URL: &str = "https://api.github.com/repos/fang2hou/dito/releases?per_page=20";
+pub const DEFAULT_UPDATE_FEED_URL: &str = "https://fang2hou.github.io/dito/releases/v1.json";
 pub const UPDATE_FEED_URL_ENV: &str = "DITO_UPDATE_FEED_URL";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -99,34 +101,31 @@ pub async fn check_for_update(
     feed_url: Option<&str>,
     cache_path: &Path,
     current: &Version,
-    include_prereleases: bool,
+    channel: UpdateChannel,
     cancel: &CancellationToken,
 ) -> Result<UpdateCheckOutcome, UpdateError> {
-    let releases = fetch_releases(client, feed_url, cache_path, cancel).await?;
-    Ok(match select_latest_update(current, &releases, include_prereleases) {
+    let manifest = fetch_manifest(client, feed_url, cache_path, cancel).await?;
+    Ok(match select_latest_update(current, &manifest, channel) {
         Some(release) => UpdateCheckOutcome::Available(Box::new(release)),
         None => UpdateCheckOutcome::UpToDate,
     })
 }
 
-/// A `304 Not Modified` answer reuses the cached list. Failures leave the cache as it was.
-pub async fn fetch_releases(
+/// A `304 Not Modified` answer reuses the cached manifest. Failures, including a manifest of another schema, leave the
+/// cache as it was.
+pub async fn fetch_manifest(
     client: &reqwest::Client,
     feed_url: Option<&str>,
     cache_path: &Path,
     cancel: &CancellationToken,
-) -> Result<Vec<GitHubRelease>, UpdateError> {
+) -> Result<ReleaseManifest, UpdateError> {
     let Some(feed_url) = feed_url else { return Err(UpdateError::Disabled) };
     if !is_allowed_url(feed_url) {
         return Err(UpdateError::Network(format!("refused feed URL {feed_url}")));
     }
     let cached = cache::load(cache_path).filter(|cached| cached.feed_url == feed_url);
-    let mut request = client
-        .get(feed_url)
-        .timeout(FETCH_TIMEOUT)
-        .header(USER_AGENT, user_agent())
-        .header(ACCEPT, "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
+    let mut request =
+        client.get(feed_url).timeout(FETCH_TIMEOUT).header(USER_AGENT, user_agent()).header(ACCEPT, "application/json");
     if let Some(etag) = cached.as_ref().and_then(|cached| cached.etag.as_deref()) {
         request = request.header(IF_NONE_MATCH, etag);
     }
@@ -134,23 +133,36 @@ pub async fn fetch_releases(
     let status = response.status().as_u16();
     if status == 304 {
         let Some(mut cached) = cached else {
-            return Err(UpdateError::Network("304 without a cached release list".into()));
+            return Err(UpdateError::Network("304 without a cached release manifest".into()));
         };
         cached.checked_at_unix = crate::unix_seconds();
         let _ = cache::store(cache_path, &cached);
-        return Ok(cached.releases);
+        return Ok(cached.manifest);
     }
     check_status(&response)?;
     let etag = response.headers().get(ETAG).and_then(|value| value.to_str().ok()).map(str::to_owned);
     let body = read_capped(response, MAX_FEED_BYTES, cancel).await?;
-    let releases: Vec<GitHubRelease> =
-        serde_json::from_slice(&body).map_err(|e| UpdateError::Network(format!("malformed release list: {e}")))?;
-    let fresh = UpdateCache { etag, feed_url: feed_url.to_owned(), releases, checked_at_unix: crate::unix_seconds() };
+    let manifest = parse_manifest(&body)?;
+    let fresh = UpdateCache { etag, feed_url: feed_url.to_owned(), manifest, checked_at_unix: crate::unix_seconds() };
     let _ = cache::store(cache_path, &fresh);
-    Ok(fresh.releases)
+    Ok(fresh.manifest)
 }
 
-/// The asset digest when GitHub published one, else the line for the asset in the release's `SHA256SUMS.txt`.
+/// The schema is read on its own first, so a later schema is reported as such even when its shape no longer parses.
+fn parse_manifest(body: &[u8]) -> Result<ReleaseManifest, UpdateError> {
+    #[derive(serde::Deserialize)]
+    struct Schema {
+        schema: u32,
+    }
+    let malformed = |e: serde_json::Error| UpdateError::Network(format!("malformed release manifest: {e}"));
+    let Schema { schema } = serde_json::from_slice(body).map_err(malformed)?;
+    if schema != MANIFEST_SCHEMA {
+        return Err(UpdateError::Network(format!("unsupported release manifest schema {schema}")));
+    }
+    serde_json::from_slice(body).map_err(malformed)
+}
+
+/// The asset digest from the manifest, else the line for the asset in the release's `SHA256SUMS.txt`.
 pub async fn resolve_sha256(
     client: &reqwest::Client,
     release: &AvailableRelease,

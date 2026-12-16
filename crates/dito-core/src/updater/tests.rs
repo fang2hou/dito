@@ -1,4 +1,4 @@
-//! Release check and download against a loopback server that answers like the GitHub releases API.
+//! Release check and download against a loopback server that serves the release manifest and its assets.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -14,9 +14,9 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::config::{Appearance, DisplayLanguage};
+use crate::config::{Appearance, DisplayLanguage, UpdateChannel};
 
-const ETAG_VALUE: &str = "\"releases-v1\"";
+const ETAG_VALUE: &str = "\"manifest-v1\"";
 
 #[derive(Default)]
 struct Feed {
@@ -40,7 +40,7 @@ impl Fixture {
         let dmg: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
         let feed = Arc::new(Feed { status: Mutex::new(200), dmg, ..Feed::default() });
         let app = Router::new()
-            .route("/releases", get(releases))
+            .route("/releases/v1.json", get(manifest))
             .route("/Dito-v9.0.0-macos-arm64.dmg", get(disk_image))
             .route("/SHA256SUMS.txt", get(checksums))
             .route("/redirect-ok", get(redirect_ok))
@@ -52,12 +52,12 @@ impl Fixture {
         let url = format!("http://{}", listener.local_addr().unwrap());
         *feed.base_url.lock().unwrap() = url.clone();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        *feed.body.lock().unwrap() = release_list(&url);
+        *feed.body.lock().unwrap() = manifest_json(&url);
         Self { url, feed, dir: tempfile::tempdir().unwrap(), client: updater_http_client().unwrap() }
     }
 
     fn feed_url(&self) -> String {
-        format!("{}/releases", self.url)
+        format!("{}/releases/v1.json", self.url)
     }
 
     fn cache(&self) -> PathBuf {
@@ -71,30 +71,54 @@ impl Fixture {
     async fn check(&self) -> Result<UpdateCheckOutcome, UpdateError> {
         let current = Version::parse("1.0.0").unwrap();
         let url = self.feed_url();
-        check_for_update(&self.client, Some(&url), &self.cache(), &current, false, &CancellationToken::new()).await
+        check_for_update(
+            &self.client,
+            Some(&url),
+            &self.cache(),
+            &current,
+            UpdateChannel::Stable,
+            &CancellationToken::new(),
+        )
+        .await
     }
 }
 
-fn release_list(base: &str) -> String {
-    serde_json::json!([
-        {
-            "tag_name": "v9.0.0",
-            "draft": false,
-            "prerelease": false,
-            "body": "- Faster\n- Smaller",
-            "html_url": "https://github.com/fang2hou/dito/releases/tag/v9.0.0",
-            "unknown_field": { "ignored": true },
-            "assets": [
-                { "name": "Dito-v9.0.0-macos-arm64.dmg", "browser_download_url": format!("{base}/Dito-v9.0.0-macos-arm64.dmg"), "size": 300000 },
-                { "name": "SHA256SUMS.txt", "browser_download_url": format!("{base}/SHA256SUMS.txt"), "size": 100 }
-            ]
-        },
-        { "tag_name": "v10.0.0-beta.1", "prerelease": true, "html_url": "", "assets": [] }
-    ])
+fn manifest_json(base: &str) -> String {
+    serde_json::json!({
+        "schema": 1,
+        "generated_at": "2026-12-16T03:10:00Z",
+        "unknown_field": { "ignored": true },
+        "channels": {
+            "stable": {
+                "version": "9.0.0",
+                "tag": "v9.0.0",
+                "published_at": "2026-12-16T03:05:44Z",
+                "html_url": "https://github.com/fang2hou/dito/releases/tag/v9.0.0",
+                "notes": "- Faster\n- Smaller",
+                "asset": {
+                    "name": "Dito-v9.0.0-macos-arm64.dmg",
+                    "url": format!("{base}/Dito-v9.0.0-macos-arm64.dmg"),
+                    "size": 300000,
+                    "sha256": null
+                },
+                "checksums_url": format!("{base}/SHA256SUMS.txt")
+            },
+            "beta": {
+                "version": "10.0.0-beta.1",
+                "tag": "v10.0.0-beta.1",
+                "published_at": null,
+                "html_url": "",
+                "notes": "",
+                "asset": { "name": "Dito-v10.0.0-beta.1-macos-arm64.dmg", "url": format!("{base}/beta.dmg"), "size": 1, "sha256": null },
+                "checksums_url": null
+            },
+            "alpha": null
+        }
+    })
     .to_string()
 }
 
-async fn releases(State(feed): State<Arc<Feed>>, headers: HeaderMap) -> Response {
+async fn manifest(State(feed): State<Arc<Feed>>, headers: HeaderMap) -> Response {
     feed.feed_requests.lock().unwrap().push(headers.clone());
     let status = *feed.status.lock().unwrap();
     match status {
@@ -155,7 +179,7 @@ fn available(outcome: UpdateCheckOutcome) -> AvailableRelease {
 }
 
 #[tokio::test]
-async fn a_repeated_check_is_conditional_and_reuses_the_cached_list() {
+async fn a_repeated_check_is_conditional_and_reuses_the_cached_manifest() {
     let f = Fixture::start().await;
     let first = available(f.check().await.unwrap());
     assert_eq!((first.version.as_str(), first.notes.len()), ("9.0.0", 2), "the stable channel skips the beta");
@@ -167,8 +191,7 @@ async fn a_repeated_check_is_conditional_and_reuses_the_cached_list() {
     let requests = f.feed.feed_requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0].get(header::USER_AGENT).unwrap(), &format!("Dito/{}", env!("CARGO_PKG_VERSION")));
-    assert_eq!(requests[0].get(header::ACCEPT).unwrap(), "application/vnd.github+json");
-    assert_eq!(requests[0].get("x-github-api-version").unwrap(), "2022-11-28");
+    assert_eq!(requests[0].get(header::ACCEPT).unwrap(), "application/json");
     assert!(requests[0].get(header::IF_NONE_MATCH).is_none());
     assert_eq!(requests[1].get(header::IF_NONE_MATCH).unwrap(), ETAG_VALUE);
 }
@@ -179,7 +202,7 @@ async fn a_cache_for_another_feed_sends_no_etag() {
     f.check().await.unwrap();
     let mut other = cache::load(&f.cache()).unwrap();
     other.feed_url = "https://example.com/elsewhere".into();
-    other.releases.clear();
+    other.manifest.channels = ManifestChannels::default();
     cache::store(&f.cache(), &other).unwrap();
     available(f.check().await.unwrap());
     let requests = f.feed.feed_requests.lock().unwrap().clone();
@@ -201,17 +224,50 @@ async fn rate_limits_are_reported_and_leave_the_cache_alone() {
 }
 
 #[tokio::test]
+async fn the_beta_channel_is_offered_the_beta_over_the_stable_release() {
+    let f = Fixture::start().await;
+    let url = f.feed_url();
+    let current = Version::parse("1.0.0").unwrap();
+    let outcome =
+        check_for_update(&f.client, Some(&url), &f.cache(), &current, UpdateChannel::Beta, &CancellationToken::new())
+            .await
+            .unwrap();
+    let release = available(outcome);
+    assert_eq!((release.version.as_str(), release.channel), ("10.0.0-beta.1", UpdateChannel::Beta));
+}
+
+#[tokio::test]
+async fn an_unknown_or_malformed_manifest_fails_the_check_and_leaves_the_cache_alone() {
+    let f = Fixture::start().await;
+    f.check().await.unwrap();
+    let before = std::fs::read(f.cache()).unwrap();
+    for body in [r#"{"schema": 2, "releases": []}"#, r#"{"schema": 1}"#, "[]", "not json"] {
+        *f.feed.body.lock().unwrap() = body.into();
+        std::fs::remove_file(f.cache()).unwrap();
+        let result = f.check().await;
+        assert!(matches!(&result, Err(UpdateError::Network(_))), "{body}: {result:?}");
+        assert!(!f.cache().exists(), "{body}");
+        std::fs::write(f.cache(), &before).unwrap();
+    }
+    *f.feed.body.lock().unwrap() = r#"{"schema": 2}"#.into();
+    std::fs::remove_file(f.cache()).unwrap();
+    let Err(UpdateError::Network(message)) = f.check().await else { panic!("expected a failed check") };
+    assert!(message.contains("schema 2"), "{message}");
+}
+
+#[tokio::test]
 async fn disabled_refused_and_cancelled_checks_send_nothing() {
     let f = Fixture::start().await;
     let current = Version::parse("1.0.0").unwrap();
     let cancel = CancellationToken::new();
-    let disabled = check_for_update(&f.client, None, &f.cache(), &current, true, &cancel).await;
+    let alpha = UpdateChannel::Alpha;
+    let disabled = check_for_update(&f.client, None, &f.cache(), &current, alpha, &cancel).await;
     assert_eq!(disabled, Err(UpdateError::Disabled));
-    let plain = check_for_update(&f.client, Some("http://example.com/r"), &f.cache(), &current, true, &cancel).await;
+    let plain = check_for_update(&f.client, Some("http://example.com/r"), &f.cache(), &current, alpha, &cancel).await;
     assert!(matches!(plain, Err(UpdateError::Network(_))));
     cancel.cancel();
     let url = f.feed_url();
-    let cancelled = check_for_update(&f.client, Some(&url), &f.cache(), &current, true, &cancel).await;
+    let cancelled = check_for_update(&f.client, Some(&url), &f.cache(), &current, alpha, &cancel).await;
     assert_eq!(cancelled, Err(UpdateError::Cancelled));
     assert!(f.feed.feed_requests.lock().unwrap().is_empty());
 }
@@ -305,11 +361,11 @@ async fn redirects_are_validated_by_the_policy_and_response_guard() {
     assert!(matches!(refused, Err(UpdateError::Network(_))), "{refused:?}");
     assert!(!bad_dest.exists() && !part_path(&bad_dest).exists());
 
-    let feed_refused = fetch_releases(&f.client, Some(&bad_url), &f.cache(), &cancel).await;
+    let feed_refused = fetch_manifest(&f.client, Some(&bad_url), &f.cache(), &cancel).await;
     assert!(matches!(feed_refused, Err(UpdateError::Network(_))), "{feed_refused:?}");
 
     let loop_url = format!("{}/redirect-loop", f.url);
-    let loop_refused = fetch_releases(&f.client, Some(&loop_url), &f.cache(), &cancel).await;
+    let loop_refused = fetch_manifest(&f.client, Some(&loop_url), &f.cache(), &cancel).await;
     assert!(matches!(loop_refused, Err(UpdateError::Network(_))), "{loop_refused:?}");
 
     let plain_client = reqwest::Client::new();
@@ -349,8 +405,8 @@ fn the_launch_payload_survives_json() {
     let payload = UpdaterLaunchPayload {
         release: select_latest_update(
             &Version::parse("1.0.0").unwrap(),
-            &serde_json::from_str::<Vec<GitHubRelease>>(&release_list("https://example.com")).unwrap(),
-            false,
+            &serde_json::from_str::<ReleaseManifest>(&manifest_json("https://example.com")).unwrap(),
+            UpdateChannel::Beta,
         )
         .unwrap(),
         target_app: "/Applications/Dito.app".into(),

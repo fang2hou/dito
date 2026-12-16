@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use dito_core::config::Appearance;
+use dito_core::config::{Appearance, UpdateChannel};
 use dito_core::i18n::{Lang, Tr};
 use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url};
 use dito_platform::system::HudNativeWindow;
@@ -374,8 +374,13 @@ impl UpdaterView {
             .child(text(current, 13., FontWeight::NORMAL, p.muted).line_height(px(18.)))
             .child(text("→", 13., FontWeight::NORMAL, p.muted).line_height(px(18.)))
             .child(text(target, 13., FontWeight::SEMIBOLD, p.text).line_height(px(18.)));
-        if self.payload.release.prerelease {
-            version_row = version_row.child(status_chip(p, self.t(Tr::UpdaterPrerelease), StatusTone::Neutral));
+        let badge = match self.payload.release.channel {
+            UpdateChannel::Stable => None,
+            UpdateChannel::Beta => Some((Tr::UpdaterChannelBeta, StatusTone::Info)),
+            UpdateChannel::Alpha => Some((Tr::UpdaterChannelAlpha, StatusTone::WarningSolid)),
+        };
+        if let Some((label, tone)) = badge {
+            version_row = version_row.child(status_chip(p, self.t(label), tone));
         }
 
         let header = self.header_band(
