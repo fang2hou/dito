@@ -418,3 +418,22 @@ fn the_launch_payload_survives_json() {
     };
     assert_eq!(UpdaterLaunchPayload::from_json(&payload.to_json()).unwrap(), payload);
 }
+
+#[test]
+fn the_current_offer_round_trips_and_a_missing_file_reads_as_unknown() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = offer_path(&dir.path().join("updater"));
+    assert_eq!(read_current_offer(&path), None);
+    let release = select_latest_update(
+        &Version::parse("1.0.0").unwrap(),
+        &serde_json::from_str::<ReleaseManifest>(&manifest_json("https://example.com")).unwrap(),
+        UpdateChannel::Beta,
+    )
+    .unwrap();
+    write_current_offer(&path, Some(&release)).unwrap();
+    assert_eq!(read_current_offer(&path), Some(Some(release)));
+    write_current_offer(&path, None).unwrap();
+    assert_eq!(read_current_offer(&path), Some(None));
+    std::fs::write(&path, b"{ torn").unwrap();
+    assert_eq!(read_current_offer(&path), None);
+}

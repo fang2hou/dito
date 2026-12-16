@@ -5,11 +5,10 @@ use std::time::Duration;
 
 use dito_core::config::{Appearance, UpdateChannel};
 use dito_core::i18n::{Lang, Tr};
-use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url};
+use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url, offer_path, read_current_offer};
 use dito_platform::system::HudNativeWindow;
 use dito_platform::updater::{
-    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, claim_offer, is_main_app_busy,
-    offer_claim_path,
+    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy,
 };
 use dito_ui::{
     BannerTone, BtnKind, BtnSize, Ic, MotionScope, Palette, StatusTone, button, cbk, disabled_button, drag_area, hex,
@@ -23,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runner::{DownloadEvent, InstallEvent, spawn_download_and_verify, spawn_install};
 use crate::state::{
-    InstallStep, RetryTarget, UpdaterState, download_fraction, download_percent, error_message_key, format_mb,
-    manual_reason_key,
+    InstallStep, OfferFollow, RetryTarget, UpdaterState, download_fraction, download_percent, error_message_key,
+    follow_offer, format_mb, manual_reason_key,
 };
 
 pub const WINDOW_W: f32 = 500.0;
@@ -42,10 +41,10 @@ pub struct UpdaterView {
     quit_after_cancel: bool,
     motion: MotionScope,
     close_enabled: bool,
-    offer_claimed: bool,
     _busy_poll: Option<Task<()>>,
     _worker: Option<Task<()>>,
     _appearance: Subscription,
+    _activation: Subscription,
 }
 
 impl UpdaterView {
@@ -60,6 +59,11 @@ impl UpdaterView {
         let installability = preflight_target(&payload);
         let state = UpdaterState::initial(installability);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+        let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() {
+                this.follow_current_offer(cx);
+            }
+        });
         Self {
             payload,
             work_dir,
@@ -70,10 +74,10 @@ impl UpdaterView {
             quit_after_cancel: false,
             motion: MotionScope::new(),
             close_enabled: true,
-            offer_claimed: false,
             _busy_poll: None,
             _worker: None,
             _appearance: appearance,
+            _activation: activation,
         }
     }
 
@@ -124,19 +128,27 @@ impl UpdaterView {
         }
     }
 
-    /// False when Dito already withdrew this offer because the selected release changed; Dito then closes this window.
-    fn claim_offer(&mut self) -> bool {
-        if self.offer_claimed {
-            return true;
-        }
-        match claim_offer(&offer_claim_path(&self.work_dir, std::process::id())) {
-            Ok(claimed) => self.offer_claimed = claimed,
-            Err(error) => {
-                tracing::warn!("could not claim the update offer, starting anyway: {error}");
-                self.offer_claimed = true;
+    /// Re-reads the offer Dito selects now and follows it while nothing has started. Returns whether the release shown
+    /// still stands.
+    fn follow_current_offer(&mut self, cx: &mut Context<Self>) -> bool {
+        let current = read_current_offer(&offer_path(&self.work_dir));
+        match follow_offer(&self.state, &self.payload.release, current) {
+            OfferFollow::Keep => true,
+            OfferFollow::Show(release) => {
+                tracing::info!(version = %release.version, "following the update Dito now offers");
+                self.payload.release = *release;
+                if matches!(self.state, UpdaterState::Error { .. }) {
+                    self.state = UpdaterState::Available;
+                }
+                cx.notify();
+                false
+            }
+            OfferFollow::Close => {
+                tracing::info!("Dito no longer offers an update; closing");
+                cx.quit();
+                false
             }
         }
-        self.offer_claimed
     }
 
     fn start_download(&mut self, cx: &mut Context<Self>) {
@@ -144,8 +156,7 @@ impl UpdaterView {
         if self._worker.is_some() {
             return;
         }
-        if !self.claim_offer() {
-            cx.quit();
+        if !self.follow_current_offer(cx) {
             return;
         }
         self._busy_poll = None;
@@ -200,6 +211,7 @@ impl UpdaterView {
                             cx.quit();
                             return false;
                         }
+                        view.follow_current_offer(cx);
                         cx.notify();
                         false
                     }
@@ -230,6 +242,7 @@ impl UpdaterView {
                     cx.quit();
                 } else if matches!(view.state, UpdaterState::Downloading { cancelling: true, .. }) {
                     view.state = UpdaterState::Available;
+                    view.follow_current_offer(cx);
                     cx.notify();
                 }
             });

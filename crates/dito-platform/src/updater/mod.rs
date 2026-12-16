@@ -2,7 +2,6 @@
 //! image, and the swap once Dito has quit. The release check and download are in `dito-core::updater`.
 
 pub mod busy;
-pub mod offer;
 pub mod preflight;
 pub mod staging;
 pub mod swap;
@@ -11,7 +10,6 @@ pub use busy::{
     BUSY_FILE_NAME, BUSY_STALE_AFTER, BusyState, busy_path, clear_busy_state, is_main_app_busy, is_pid_alive,
     read_busy_state, write_busy_state,
 };
-pub use offer::{claim_offer, offer_claim_path, terminate_pid};
 pub use preflight::{
     Installability, UnsupportedReason, assess_current_app, assess_installability, bundle_identifier_at,
     current_app_bundle_path,

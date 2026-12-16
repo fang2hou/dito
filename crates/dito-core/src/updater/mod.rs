@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod client;
 pub mod download;
+pub mod offer;
 pub mod types;
 pub mod version;
 
@@ -16,6 +17,7 @@ pub use client::{
     is_https_browser_url, redirect_policy, resolve_sha256, updater_http_client,
 };
 pub use download::{DownloadRequest, download_verified, download_verified_with_phase, part_path};
+pub use offer::{OFFER_FILE_NAME, offer_path, read_current_offer, write_current_offer};
 pub use types::{
     AvailableRelease, DownloadProgress, MANIFEST_SCHEMA, ManifestAsset, ManifestChannels, ManifestRelease,
     ReleaseManifest, UpdateCheckOutcome, UpdateError, UpdaterLaunchPayload,
