@@ -112,6 +112,20 @@ fn main() {
         .map(|dir| dir.join("updater"))
         .unwrap_or_else(|| default_data_dir().join("updater"));
 
+    // Held until the process exits: one helper at a time owns the staging directory and the swap.
+    let _instance =
+        match dito_platform::updater::acquire_helper_lock(&dito_platform::updater::helper_lock_path(&work_dir)) {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
+                tracing::info!("another updater is already open");
+                std::process::exit(0);
+            }
+            Err(error) => {
+                tracing::error!("could not take the updater lock: {error}");
+                std::process::exit(1);
+            }
+        };
+
     dito_core::i18n::set_system_language(dito_platform::system::system_language());
     let lang = payload.language.resolve();
     set_ui_language(lang);

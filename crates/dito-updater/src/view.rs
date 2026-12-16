@@ -121,6 +121,13 @@ impl UpdaterView {
         SharedString::new_static(self.lang.tr(key))
     }
 
+    /// The manual fallback follows the current offer first, so a stale window never opens an obsolete release.
+    fn open_manual_download(&mut self, cx: &mut Context<Self>) {
+        if self.follow_current_offer(cx) {
+            self.open_release_page(cx);
+        }
+    }
+
     fn open_release_page(&self, cx: &mut App) {
         let url = &self.payload.release.html_url;
         if is_https_browser_url(url) {
@@ -817,7 +824,7 @@ impl UpdaterView {
                 &self.t(Tr::UpdaterDownloadOnGithub),
                 BtnKind::Primary,
                 None,
-                cbk(cx, |this: &mut Self, _, cx| this.open_release_page(cx)),
+                cbk(cx, |this: &mut Self, _, cx| this.open_manual_download(cx)),
             ));
 
         self.shell(p, header, self.body_pane(notice, footer))
@@ -852,7 +859,7 @@ impl UpdaterView {
                 &self.t(Tr::UpdaterManualDownload),
                 BtnKind::Secondary,
                 None,
-                cbk(cx, |this: &mut Self, _, cx| this.open_release_page(cx)),
+                cbk(cx, |this: &mut Self, _, cx| this.open_manual_download(cx)),
             ))
             .child(
                 div()
