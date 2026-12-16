@@ -60,6 +60,10 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
     follow_shortcuts(&st);
     open_tools_on_press(&st, cx);
     crate::services::serve_own_window_inserts(&st, cx);
+    st.updater.start_busy_tracker(&st.dictation, &st.transcription);
+    if !st.opts.mock && st.cfg.get().general.auto_check_updates {
+        st.updater.check_on_launch();
+    }
     hud::run(st.clone(), cx);
     menubar::run(st.clone(), cx);
     open_first_window(&st, cx);
@@ -67,7 +71,9 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
 
 fn unload_local_models_on_quit(st: &AppState, cx: &mut App) {
     let local = st.local.clone();
+    let updater = st.updater.clone();
     cx.on_app_quit(move |_| {
+        updater.clear_busy_marker();
         local.unload_all();
         async {}
     })

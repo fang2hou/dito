@@ -2296,6 +2296,7 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
  "tray-icon",
@@ -2429,6 +2430,24 @@ dependencies = [
  "tokio",
  "tracing",
  "ttf-parser",
+]
+
+[[package]]
+name = "dito-updater"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dito-core",
+ "dito-platform",
+ "dito-ui",
+ "gpui-kit",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

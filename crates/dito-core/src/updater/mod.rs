@@ -12,10 +12,10 @@ mod tests;
 
 pub use cache::{CACHE_FILE_NAME, UpdateCache, cache_path, write_atomically};
 pub use client::{
-    DEFAULT_UPDATE_FEED_URL, UPDATE_FEED_URL_ENV, check_for_update, default_feed_url, fetch_releases, redirect_policy,
-    resolve_sha256, updater_http_client,
+    DEFAULT_UPDATE_FEED_URL, UPDATE_FEED_URL_ENV, check_for_update, default_feed_url, fetch_releases,
+    is_https_browser_url, redirect_policy, resolve_sha256, updater_http_client,
 };
-pub use download::{DownloadRequest, download_verified, part_path};
+pub use download::{DownloadRequest, download_verified, download_verified_with_phase, part_path};
 pub use types::{
     AvailableRelease, DownloadProgress, GitHubAsset, GitHubRelease, UpdateCheckOutcome, UpdateError,
     UpdaterLaunchPayload,

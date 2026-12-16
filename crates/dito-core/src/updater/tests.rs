@@ -321,6 +321,29 @@ async fn redirects_are_validated_by_the_policy_and_response_guard() {
     assert!(!userinfo_dest.exists() && !part_path(&userinfo_dest).exists());
 }
 
+#[tokio::test]
+async fn verifying_phase_fires_before_sha256_check() {
+    let f = Fixture::start().await;
+    let url = format!("{}/Dito-v9.0.0-macos-arm64.dmg", f.url);
+    let dest = f.dir.path().join("phase/Dito.dmg");
+    let wrong = "0".repeat(64);
+    let request = DownloadRequest { url: &url, sha256: &wrong, size: Some(f.feed.dmg.len() as u64) };
+    let events = Mutex::new(Vec::new());
+    let result = download_verified_with_phase(
+        &f.client,
+        &request,
+        &dest,
+        &CancellationToken::new(),
+        &mut |_| events.lock().unwrap().push("progress"),
+        &mut || events.lock().unwrap().push("verifying"),
+    )
+    .await;
+    assert!(matches!(result, Err(UpdateError::VerificationFailed(_))));
+    let events = events.into_inner().unwrap();
+    assert_eq!(events.last().copied(), Some("verifying"), "verifying fires before SHA-256 fails");
+    assert_eq!(events.iter().filter(|&&e| e == "verifying").count(), 1);
+}
+
 #[test]
 fn the_launch_payload_survives_json() {
     let payload = UpdaterLaunchPayload {

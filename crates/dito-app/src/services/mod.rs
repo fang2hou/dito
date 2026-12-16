@@ -12,6 +12,7 @@ mod own_window_sink;
 mod queries;
 mod save_config;
 mod store_secret;
+mod updater;
 mod watch_config;
 
 pub use chat_model::{
@@ -30,4 +31,5 @@ pub use queries::{
 };
 pub use save_config::{save_config, try_save_config};
 pub use store_secret::{store_secret, try_store_secret};
+pub use updater::{UpdateSnapshot, UpdaterService};
 pub use watch_config::watch_config;

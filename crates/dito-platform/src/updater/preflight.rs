@@ -5,7 +5,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use objc2_foundation::NSBundle;
+use objc2_foundation::{NSBundle, NSString};
 
 pub const DEV_BUNDLE_ID: &str = "com.fang2hou.dito-dev";
 
@@ -36,6 +36,16 @@ pub fn current_app_bundle_path() -> Option<PathBuf> {
 
 fn current_bundle_id() -> Option<String> {
     crate::with_autorelease_pool(|| NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()))
+}
+
+/// Reads `CFBundleIdentifier` from an `.app` bundle on disk, so the standalone helper can check the target app rather
+/// than its own helper binary.
+pub fn bundle_identifier_at(app_path: &Path) -> Option<String> {
+    let path = app_path.to_str()?;
+    crate::with_autorelease_pool(|| {
+        let bundle = NSBundle::bundleWithPath(&NSString::from_str(path))?;
+        bundle.bundleIdentifier().map(|id| id.to_string())
+    })
 }
 
 pub fn assess_current_app() -> Installability {

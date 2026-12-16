@@ -1,0 +1,585 @@
+//! Background release checks, standalone helper launching, and the live busy marker that keeps `dito-updater` from
+//! quitting Dito mid-recording (ADR-0008, ADR-0010, ADR-0014).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dito_core::config::ConfigStore;
+use dito_core::controller::{DictationHandle, HudState};
+use dito_core::transcription::{SessionState, TranscriptionHandle, TranscriptionStatus};
+use dito_core::updater::{
+    AvailableRelease, GitHubRelease, UpdateError, UpdaterLaunchPayload, cache, cache_path, current_version,
+    default_feed_url, fetch_releases, select_latest_update, updater_http_client, write_atomically,
+};
+use dito_platform::updater::{
+    activate_app, busy_path, clear_busy_state, current_app_bundle_path, is_pid_alive, spawn_detached_updater,
+    write_busy_state,
+};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+/// Refresh cadence while recording or transcribing, well below `BUSY_STALE_AFTER` (60 s).
+const BUSY_HEARTBEAT: Duration = Duration::from_secs(20);
+const HELPER_NAME: &str = "dito-updater";
+const DEV_BIN_DIR_ENV: &str = "DITO_DEV_BIN_DIR";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum UpdateSnapshot {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(Box<AvailableRelease>),
+    Error(UpdateError),
+}
+
+impl UpdateSnapshot {
+    pub fn available(&self) -> Option<&AvailableRelease> {
+        match self {
+            Self::Available(release) => Some(release),
+            Self::Idle | Self::Checking | Self::UpToDate | Self::Error(_) => None,
+        }
+    }
+
+    pub fn is_available(&self) -> bool {
+        self.available().is_some()
+    }
+}
+
+#[derive(Default)]
+struct UpdaterInner {
+    next_check_id: u64,
+    in_flight: Option<(u64, CancellationToken)>,
+    last_releases: Option<Vec<GitHubRelease>>,
+}
+
+pub struct UpdaterService {
+    data_dir: PathBuf,
+    cfg: Arc<ConfigStore>,
+    rt: tokio::runtime::Handle,
+    tx: watch::Sender<UpdateSnapshot>,
+    /// Single synchronization boundary shared by check starts, check commits, and preference refreshes so
+    /// `include_prereleases` is always read and published atomically with `in_flight` and `last_releases`.
+    state: Mutex<UpdaterInner>,
+    helper_pid: Mutex<Option<u32>>,
+    busy_stop: CancellationToken,
+    /// Serializes busy-file writes with quit cleanup (`true` once stopped) so a late write can never recreate the file.
+    busy_stopped: Arc<Mutex<bool>>,
+}
+
+impl UpdaterService {
+    pub fn new(data_dir: PathBuf, cfg: Arc<ConfigStore>, rt: tokio::runtime::Handle) -> Arc<Self> {
+        let (tx, _) = watch::channel(UpdateSnapshot::Idle);
+        Arc::new(Self {
+            data_dir,
+            cfg,
+            rt,
+            tx,
+            state: Mutex::new(UpdaterInner::default()),
+            helper_pid: Mutex::new(None),
+            busy_stop: CancellationToken::new(),
+            busy_stopped: Arc::new(Mutex::new(false)),
+        })
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<UpdateSnapshot> {
+        self.tx.subscribe()
+    }
+
+    pub fn snapshot(&self) -> UpdateSnapshot {
+        self.tx.borrow().clone()
+    }
+
+    pub fn busy_path(&self) -> PathBuf {
+        busy_path(&self.data_dir)
+    }
+
+    /// Stops the busy tracker and removes `updater_busy.json` under the write gate so no in-flight task recreates it.
+    pub fn clear_busy_marker(&self) {
+        self.busy_stop.cancel();
+        let mut stopped = self.busy_stopped.lock().unwrap_or_else(|e| e.into_inner());
+        *stopped = true;
+        clear_busy_state(&self.busy_path());
+    }
+
+    /// Silent background check at launch (ADR-0014): never opens a window and keeps transient network failures quiet.
+    pub fn check_on_launch(self: &Arc<Self>) {
+        if default_feed_url().is_none() {
+            return;
+        }
+        self.run_check(true);
+    }
+
+    /// Explicit user-triggered check from Settings.
+    pub fn check_now(self: &Arc<Self>) {
+        self.run_check(false);
+    }
+
+    fn run_check(self: &Arc<Self>, silent: bool) {
+        let cancel = CancellationToken::new();
+        let check_id = {
+            let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            inner.next_check_id = inner.next_check_id.wrapping_add(1);
+            let id = inner.next_check_id;
+            if let Some((_, prev)) = inner.in_flight.replace((id, cancel.clone())) {
+                prev.cancel();
+            }
+            if !silent {
+                self.tx.send_replace(UpdateSnapshot::Checking);
+            }
+            id
+        };
+
+        let this = self.clone();
+        let feed_url = default_feed_url();
+        let cache_file = cache_path(&self.data_dir);
+
+        self.rt.spawn(async move {
+            let result = match updater_http_client() {
+                Ok(client) => fetch_releases(&client, feed_url.as_deref(), &cache_file, &cancel).await,
+                Err(error) => Err(UpdateError::Network(error.to_string())),
+            };
+            this.commit_check_result(check_id, &cancel, result, silent);
+        });
+    }
+
+    /// Commits a finished check under `self.state`, reading the live `include_prereleases` preference inside the lock
+    /// so a toggle that happened while the check was in flight cannot be overwritten by a stale value.
+    fn commit_check_result(
+        &self,
+        check_id: u64,
+        cancel: &CancellationToken,
+        result: Result<Vec<GitHubRelease>, UpdateError>,
+        silent: bool,
+    ) {
+        let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if cancel.is_cancelled() || inner.in_flight.as_ref().map(|(id, _)| *id) != Some(check_id) {
+            return;
+        }
+        inner.in_flight = None;
+
+        match result {
+            Ok(releases) => {
+                let include_prereleases =
+                    self.cfg.get().general.effective_include_prereleases(env!("CARGO_PKG_VERSION"));
+                let next = match select_latest_update(&current_version(), &releases, include_prereleases) {
+                    Some(release) => {
+                        tracing::info!(version = %release.version, "update available");
+                        UpdateSnapshot::Available(Box::new(release))
+                    }
+                    None => UpdateSnapshot::UpToDate,
+                };
+                inner.last_releases = Some(releases);
+                self.tx.send_replace(next);
+            }
+            Err(UpdateError::Cancelled) => {}
+            Err(error) => {
+                if silent {
+                    tracing::debug!("background update check skipped: {error}");
+                } else {
+                    tracing::warn!("update check failed: {error}");
+                    self.tx.send_replace(UpdateSnapshot::Error(error));
+                }
+            }
+        }
+    }
+
+    /// Re-evaluates the latest known releases against the newly persisted `include_prereleases` preference under
+    /// `self.state`. If a check is in flight, it shares the same lock and will read the updated config on commit.
+    pub fn on_prerelease_preference_changed(&self) {
+        let inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.in_flight.is_some() {
+            return;
+        }
+        let include_prereleases = self.cfg.get().general.effective_include_prereleases(env!("CARGO_PKG_VERSION"));
+        let disk_releases = if inner.last_releases.is_none() {
+            default_feed_url().and_then(|feed_url| {
+                cache::load(&cache_path(&self.data_dir)).filter(|c| c.feed_url == feed_url).map(|c| c.releases)
+            })
+        } else {
+            None
+        };
+        let known_releases = inner.last_releases.as_deref().or(disk_releases.as_deref());
+        if let Some(releases) = known_releases {
+            let next = match select_latest_update(&current_version(), releases, include_prereleases) {
+                Some(release) => UpdateSnapshot::Available(Box::new(release)),
+                None => UpdateSnapshot::UpToDate,
+            };
+            self.tx.send_replace(next);
+            return;
+        }
+        let current_snapshot = self.tx.borrow().clone();
+        if !include_prereleases
+            && let Some(release) = current_snapshot.available()
+            && release.prerelease
+        {
+            self.tx.send_replace(UpdateSnapshot::Idle);
+        }
+    }
+
+    /// Launches `Contents/Helpers/dito-updater` detached from the app bundle, or focuses an already-open helper window.
+    pub fn open_updater(&self) {
+        let Some(release) = self.snapshot().available().cloned() else {
+            return;
+        };
+        {
+            let mut pid_slot = self.helper_pid.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pid) = *pid_slot {
+                if is_pid_alive(pid) {
+                    let _ = activate_app(pid);
+                    return;
+                }
+                *pid_slot = None;
+            }
+        }
+
+        let bundle = current_app_bundle_path();
+        let exe = std::env::current_exe().ok();
+        let dev_bin_dir =
+            cfg!(debug_assertions).then(|| std::env::var_os(DEV_BIN_DIR_ENV).map(PathBuf::from)).flatten();
+        let Some(helper_src) = locate_helper_binary(bundle.as_deref(), exe.as_deref(), dev_bin_dir.as_deref()) else {
+            tracing::warn!("could not locate standalone updater helper ({HELPER_NAME})");
+            return;
+        };
+
+        let target_app = bundle.or(exe).unwrap_or_default();
+        let work_dir = self.data_dir.join("updater");
+        let cfg = self.cfg.get();
+        let payload = UpdaterLaunchPayload {
+            release,
+            target_app,
+            main_pid: std::process::id(),
+            busy_file: self.busy_path(),
+            language: cfg.general.display_language,
+            appearance: cfg.general.appearance,
+            feed_url: default_feed_url(),
+        };
+        let payload_path = next_payload_path(&work_dir);
+        if let Err(error) = write_atomically(&payload_path, payload.to_json().as_bytes()) {
+            tracing::warn!(path = %payload_path.display(), "could not write updater launch payload: {error}");
+            return;
+        }
+
+        let args = [OsString::from("--payload"), payload_path.as_os_str().to_os_string()];
+        let log_path = work_dir.join("updater.log");
+        match spawn_detached_updater(&helper_src, &work_dir, &args, &log_path) {
+            Ok(pid) => {
+                *self.helper_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+                tracing::info!(pid, helper = %helper_src.display(), "launched standalone updater");
+            }
+            Err(error) => {
+                let _ = std::fs::remove_file(&payload_path);
+                tracing::warn!(helper = %helper_src.display(), "could not launch standalone updater: {error}");
+            }
+        }
+    }
+
+    /// Mirrors dictation and meeting transcription recording state into `updater_busy.json` with a persistent periodic
+    /// heartbeat while busy so long meetings with frequent state updates never appear stale to the standalone updater.
+    pub fn start_busy_tracker(&self, dictation: &DictationHandle, transcription: &TranscriptionHandle) {
+        let hud_rx = dictation.hud();
+        let session_rx = transcription.subscribe();
+        let path = self.busy_path();
+        let pid = std::process::id();
+        let stop = self.busy_stop.clone();
+        let stopped = self.busy_stopped.clone();
+
+        self.rt.spawn(run_busy_tracker_loop(path, pid, BUSY_HEARTBEAT, hud_rx, session_rx, stop, stopped));
+    }
+}
+
+fn write_busy_if_active(stopped: &Mutex<bool>, path: &Path, pid: u32, busy: bool) {
+    let guard = stopped.lock().unwrap_or_else(|e| e.into_inner());
+    if *guard {
+        return;
+    }
+    if let Err(error) = write_busy_state(path, pid, busy) {
+        tracing::debug!(path = %path.display(), "could not update busy marker: {error}");
+    }
+}
+
+async fn run_busy_tracker_loop(
+    path: PathBuf,
+    pid: u32,
+    heartbeat_period: Duration,
+    mut hud_rx: watch::Receiver<HudState>,
+    mut session_rx: watch::Receiver<TranscriptionStatus>,
+    stop: CancellationToken,
+    stopped: Arc<Mutex<bool>>,
+) {
+    let mut heartbeat = tokio::time::interval(heartbeat_period);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await;
+
+    let mut last_written: Option<bool> = None;
+    loop {
+        if stop.is_cancelled() {
+            break;
+        }
+        let busy = is_busy(&hud_rx.borrow(), &session_rx.borrow().state);
+        if last_written != Some(busy) {
+            write_busy_if_active(&stopped, &path, pid, busy);
+            if busy {
+                heartbeat.reset();
+            }
+            last_written = Some(busy);
+        }
+
+        // Put shutdown and the persistent heartbeat ahead of state channels so continuous meeting updates cannot starve
+        // the heartbeat refresh.
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            _ = heartbeat.tick(), if busy => {
+                write_busy_if_active(&stopped, &path, pid, true);
+            }
+            changed = hud_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+            }
+            changed = session_rx.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn next_payload_path(work_dir: &Path) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    work_dir.join(format!("payload-{}-{seq}.json", std::process::id()))
+}
+
+fn locate_helper_binary(
+    app_bundle: Option<&Path>,
+    current_exe: Option<&Path>,
+    dev_bin_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(bundle) = app_bundle {
+        let bundled = bundle.join("Contents/Helpers").join(HELPER_NAME);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    if let Some(sibling) = current_exe.and_then(|exe| exe.parent()).map(|dir| dir.join(HELPER_NAME))
+        && sibling.is_file()
+    {
+        return Some(sibling);
+    }
+    let dev_helper = dev_bin_dir?.join(HELPER_NAME);
+    dev_helper.is_file().then_some(dev_helper)
+}
+
+fn is_dictation_busy(state: &HudState) -> bool {
+    matches!(
+        state,
+        HudState::Listening { .. }
+            | HudState::Transcribing
+            | HudState::Polishing
+            | HudState::Thinking
+            | HudState::Working
+    )
+}
+
+fn is_transcription_busy(state: &SessionState) -> bool {
+    matches!(state, SessionState::Starting | SessionState::Recording { .. } | SessionState::Finishing { .. })
+}
+
+fn is_busy(hud: &HudState, session: &SessionState) -> bool {
+    is_dictation_busy(hud) || is_transcription_busy(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use dito_core::config::RecordMode;
+    use dito_core::store::Sources;
+    use dito_core::updater::GitHubAsset;
+    use dito_platform::updater::read_busy_state;
+
+    use super::*;
+
+    fn sample_release(tag: &str, prerelease: bool) -> GitHubRelease {
+        GitHubRelease {
+            tag_name: tag.to_owned(),
+            draft: false,
+            prerelease,
+            body: Some("- Item".into()),
+            html_url: format!("https://github.com/fang2hou/dito/releases/tag/{tag}"),
+            published_at: None,
+            assets: vec![GitHubAsset {
+                name: format!("Dito-{tag}-macos-arm64.dmg"),
+                browser_download_url: format!(
+                    "https://github.com/fang2hou/dito/releases/download/{tag}/Dito-{tag}-macos-arm64.dmg"
+                ),
+                size: 1024,
+                digest: Some(format!("sha256:{}", "a".repeat(64))),
+            }],
+        }
+    }
+
+    #[test]
+    fn busy_state_tracks_active_dictation_and_transcription() {
+        assert!(!is_busy(&HudState::Hidden, &SessionState::Idle));
+        assert!(!is_busy(&HudState::Inserted, &SessionState::Idle));
+        assert!(is_busy(&HudState::Listening { mode: RecordMode::Toggle }, &SessionState::Idle));
+        assert!(is_busy(&HudState::Transcribing, &SessionState::Idle));
+        assert!(is_busy(&HudState::Polishing, &SessionState::Idle));
+        assert!(is_busy(&HudState::Hidden, &SessionState::Starting));
+        assert!(is_busy(
+            &HudState::Hidden,
+            &SessionState::Recording {
+                id: 1,
+                started_ts: 1,
+                sources: Sources::default(),
+                recorded_ms: 0,
+                segment_start: Some(1),
+            }
+        ));
+        assert!(is_busy(&HudState::Hidden, &SessionState::Finishing { id: 1 }));
+    }
+
+    #[test]
+    fn helper_lookup_prefers_bundle_helpers_and_falls_back_to_sibling_or_dev_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Dito.app");
+        let bundled = app.join("Contents/Helpers/dito-updater");
+        let dev_dir = dir.path().join("target/debug");
+        let dev_exe = dev_dir.join("dito");
+        let dev_helper = dev_dir.join("dito-updater");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        std::fs::write(&dev_exe, b"").unwrap();
+        std::fs::write(&dev_helper, b"").unwrap();
+
+        assert_eq!(locate_helper_binary(Some(&app), Some(&dev_exe), None), Some(dev_helper.clone()));
+        assert_eq!(locate_helper_binary(Some(&app), None, Some(&dev_dir)), Some(dev_helper.clone()));
+
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"").unwrap();
+        assert_eq!(locate_helper_binary(Some(&app), Some(&dev_exe), Some(&dev_dir)), Some(bundled));
+        assert_eq!(locate_helper_binary(None, Some(&dev_exe), None), Some(dev_helper));
+        assert_eq!(locate_helper_binary(None, None, None), None);
+    }
+
+    #[tokio::test]
+    async fn busy_tracker_refreshes_heartbeat_under_rapid_updates_and_stops_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = busy_path(dir.path());
+        let pid = std::process::id();
+        let (hud_tx, hud_rx) = watch::channel(HudState::Hidden);
+        let (session_tx, session_rx) = watch::channel(TranscriptionStatus::default());
+        let stop = CancellationToken::new();
+        let stopped = Arc::new(Mutex::new(false));
+
+        let task = tokio::spawn(run_busy_tracker_loop(
+            path.clone(),
+            pid,
+            Duration::from_millis(40),
+            hud_rx,
+            session_rx,
+            stop.clone(),
+            stopped.clone(),
+        ));
+
+        let mut rev = 1u64;
+        session_tx
+            .send(TranscriptionStatus {
+                state: SessionState::Recording {
+                    id: 1,
+                    started_ts: 1,
+                    sources: Sources::default(),
+                    recorded_ms: 0,
+                    segment_start: Some(1),
+                },
+                revision: rev,
+                ..Default::default()
+            })
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        let first = read_busy_state(&path, pid).expect("busy marker written on recording start");
+        assert!(first.recording);
+
+        // Continuously push transcription revisions faster than the 40 ms heartbeat period.
+        for _ in 0..12 {
+            rev += 1;
+            session_tx
+                .send(TranscriptionStatus {
+                    state: SessionState::Recording {
+                        id: 1,
+                        started_ts: 1,
+                        sources: Sources::default(),
+                        recorded_ms: rev * 10,
+                        segment_start: Some(1),
+                    },
+                    revision: rev,
+                    ..Default::default()
+                })
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        let refreshed = read_busy_state(&path, pid).expect("busy marker stays present");
+        assert!(
+            refreshed.updated_at_ms > first.updated_at_ms,
+            "persistent heartbeat must advance timestamp despite rapid state updates ({} vs {})",
+            refreshed.updated_at_ms,
+            first.updated_at_ms
+        );
+
+        // Shut down and clear under the write gate; subsequent notifications must not recreate the file.
+        stop.cancel();
+        {
+            let mut guard = stopped.lock().unwrap();
+            *guard = true;
+            clear_busy_state(&path);
+        }
+        let _ = hud_tx.send(HudState::Transcribing);
+        task.await.unwrap();
+        assert!(!path.exists(), "busy marker stays removed after shutdown");
+    }
+
+    #[tokio::test]
+    async fn prerelease_toggle_during_and_after_check_uses_live_saved_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.include_prereleases = Some(false)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+
+        let releases = vec![sample_release("v9.0.0-alpha.1", true)];
+
+        // Simulate a check in flight when the user toggles include_prereleases on.
+        let token = CancellationToken::new();
+        {
+            let mut inner = svc.state.lock().unwrap();
+            inner.next_check_id = 1;
+            inner.in_flight = Some((1, token.clone()));
+            svc.tx.send_replace(UpdateSnapshot::Checking);
+        }
+        cfg.update(|c| c.general.include_prereleases = Some(true)).unwrap();
+        svc.on_prerelease_preference_changed();
+        assert_eq!(svc.snapshot(), UpdateSnapshot::Checking);
+
+        // A stale check id cannot commit over the active check.
+        svc.commit_check_result(99, &CancellationToken::new(), Ok(Vec::new()), false);
+        assert_eq!(svc.snapshot(), UpdateSnapshot::Checking);
+
+        // Committing the active check evaluates atomically against the latest saved preference (true).
+        svc.commit_check_result(1, &token, Ok(releases), false);
+        assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
+
+        // Toggling off after check completes immediately re-evaluates the stored release list.
+        cfg.update(|c| c.general.include_prereleases = Some(false)).unwrap();
+        svc.on_prerelease_preference_changed();
+        assert_eq!(svc.snapshot(), UpdateSnapshot::UpToDate);
+
+        // Toggling back on restores the available prerelease without hitting the network.
+        cfg.update(|c| c.general.include_prereleases = Some(true)).unwrap();
+        svc.on_prerelease_preference_changed();
+        assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
+    }
+}

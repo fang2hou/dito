@@ -24,6 +24,13 @@ pub(crate) trait NavPage: Copy + Eq + 'static {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct NavBadge {
+    pub(crate) color: Hsla,
+    pub(crate) size: f32,
+    pub(crate) show_on_rail: bool,
+}
+
 pub(crate) trait NavHost: Sized + 'static {
     type Page: NavPage;
 
@@ -31,8 +38,8 @@ pub(crate) trait NavHost: Sized + 'static {
     fn nav_page(&self) -> Self::Page;
     fn switch_destination(&self) -> WindowDestination;
     fn select_page(&mut self, page: Self::Page, cx: &mut Context<Self>);
-    /// Color of the dot at the right end of the page's row (a live session), if there is one.
-    fn nav_badge(&self, page: Self::Page, p: &Palette) -> Option<Hsla> {
+    /// Dot shown on a nav row (a live recording session or an available update), if there is one.
+    fn nav_badge(&self, page: Self::Page, p: &Palette) -> Option<NavBadge> {
         let _ = (page, p);
         None
     }

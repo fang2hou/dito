@@ -10,8 +10,10 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use objc2_app_kit::NSRunningApplication;
+use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+use objc2_foundation::NSString;
 
+use super::preflight::bundle_identifier_at;
 use super::staging::ditto;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -44,6 +46,74 @@ impl SwapBackup {
     pub fn remove(self) -> io::Result<()> {
         std::fs::remove_dir_all(&self.backup_path)
     }
+
+    /// Restores the backup onto `target_app` when post-swap relaunch fails, removing the failed replacement only once
+    /// the original app is back in place.
+    pub fn rollback(self, target_app: &Path) -> Result<(), SwapError> {
+        let (Some(parent), Some(name)) = (target_app.parent(), target_app.file_name()) else {
+            return Err(SwapError::Failed(format!("{} has no parent folder", target_app.display())));
+        };
+        let mut failed_name = OsString::from(".");
+        failed_name.push(name);
+        failed_name.push(format!(".failed.{}", unique_tag()));
+        let failed_path = parent.join(failed_name);
+
+        let moved_failed = if target_app.exists() {
+            std::fs::rename(target_app, &failed_path)
+                .map_err(|error| SwapError::Failed(format!("moving failed app aside: {error}")))?;
+            true
+        } else {
+            false
+        };
+
+        if let Err(error) = std::fs::rename(&self.backup_path, target_app) {
+            if moved_failed {
+                let _ = std::fs::rename(&failed_path, target_app);
+            }
+            return Err(SwapError::Failed(format!(
+                "restoring backup {} onto {}: {error}",
+                self.backup_path.display(),
+                target_app.display()
+            )));
+        }
+
+        if moved_failed {
+            let _ = std::fs::remove_dir_all(&failed_path);
+        }
+        Ok(())
+    }
+}
+
+/// Lists process IDs currently running from `target_app`, matched by both bundle identifier and canonical bundle path.
+pub fn running_pids_for_app(target_app: &Path) -> Vec<u32> {
+    let Some(bundle_id) = bundle_identifier_at(target_app) else {
+        return Vec::new();
+    };
+    let target_canonical = std::fs::canonicalize(target_app).unwrap_or_else(|_| target_app.to_path_buf());
+    crate::with_autorelease_pool(|| {
+        let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(&bundle_id));
+        let mut pids = Vec::new();
+        for app in apps.iter() {
+            let Some(bundle_path) = app.bundleURL().and_then(|url| url.path()).map(|p| PathBuf::from(p.to_string()))
+            else {
+                continue;
+            };
+            let candidate = std::fs::canonicalize(&bundle_path).unwrap_or(bundle_path);
+            if candidate == target_canonical
+                && let Ok(pid) = u32::try_from(app.processIdentifier())
+                && pid > 0
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    })
+}
+
+/// Any PID running `target_app` other than the `expected_main_pid` that launched this updater indicates the user
+/// restarted Dito or launched a second instance.
+pub fn unexpected_running_pids(running_pids: &[u32], expected_main_pid: u32) -> Vec<u32> {
+    running_pids.iter().copied().filter(|&pid| pid != expected_main_pid).collect()
 }
 
 /// Asks the app to quit as if the user chose Quit, so it can finish a recording and save. Returns whether the
@@ -52,6 +122,17 @@ pub fn request_app_quit(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else { return false };
     crate::with_autorelease_pool(|| {
         NSRunningApplication::runningApplicationWithProcessIdentifier(pid).is_some_and(|app| app.terminate())
+    })
+}
+
+/// Brings an already-running helper or app process to the front when its window is still open.
+pub fn activate_app(pid: u32) -> bool {
+    let Ok(pid) = i32::try_from(pid) else { return false };
+    #[allow(deprecated)]
+    let options = NSApplicationActivationOptions::ActivateIgnoringOtherApps;
+    crate::with_autorelease_pool(|| {
+        NSRunningApplication::runningApplicationWithProcessIdentifier(pid)
+            .is_some_and(|app| app.activateWithOptions(options))
     })
 }
 
@@ -106,12 +187,24 @@ pub fn wait_for_pid_exit(pid: u32, timeout: Duration) -> Result<(), SwapError> {
 }
 
 pub fn atomic_swap_app(staged_app: &Path, target_app: &Path) -> Result<SwapBackup, SwapError> {
-    swap_with(staged_app, target_app, |from, to| std::fs::rename(from, to))
+    atomic_swap_app_checked(staged_app, target_app, || Ok(()))
+}
+
+/// Same as [`atomic_swap_app`], running `pre_rename_check` strictly after staging the sibling copy via `ditto` and
+/// immediately before moving `target_app` aside. A failing check removes the sibling copy and leaves `target_app`
+/// untouched.
+pub fn atomic_swap_app_checked(
+    staged_app: &Path,
+    target_app: &Path,
+    pre_rename_check: impl FnOnce() -> Result<(), SwapError>,
+) -> Result<SwapBackup, SwapError> {
+    swap_with(staged_app, target_app, pre_rename_check, |from, to| std::fs::rename(from, to))
 }
 
 fn swap_with(
     staged_app: &Path,
     target_app: &Path,
+    pre_rename_check: impl FnOnce() -> Result<(), SwapError>,
     mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> Result<SwapBackup, SwapError> {
     let (Some(parent), Some(name)) = (target_app.parent(), target_app.file_name()) else {
@@ -128,6 +221,10 @@ fn swap_with(
     if let Err(error) = ditto(staged_app, &new_app) {
         let _ = std::fs::remove_dir_all(&new_app);
         return Err(SwapError::Failed(format!("staging next to the app: {error}")));
+    }
+    if let Err(error) = pre_rename_check() {
+        let _ = std::fs::remove_dir_all(&new_app);
+        return Err(error);
     }
     if let Err(error) = rename(target_app, &backup) {
         let _ = std::fs::remove_dir_all(&new_app);
@@ -273,10 +370,15 @@ mod tests {
         let staged = bundle(&dir.path().join("staging"), "Dito.app", "new");
         let target = bundle(&dir.path().join("Applications"), "Dito.app", "old");
         let mut calls = 0;
-        let result = swap_with(&staged, &target, |from, to| {
-            calls += 1;
-            if calls == 2 { Err(io::Error::from_raw_os_error(libc::EXDEV)) } else { std::fs::rename(from, to) }
-        });
+        let result = swap_with(
+            &staged,
+            &target,
+            || Ok(()),
+            |from, to| {
+                calls += 1;
+                if calls == 2 { Err(io::Error::from_raw_os_error(libc::EXDEV)) } else { std::fs::rename(from, to) }
+            },
+        );
         assert!(matches!(result, Err(SwapError::RolledBack(_))), "{result:?}");
         assert_eq!(marker(&target), "old");
         let left: Vec<_> =
@@ -343,5 +445,51 @@ mod tests {
         std::fs::create_dir_all(&log_is_dir).unwrap();
         assert!(spawn_detached_updater(&helper, &work, &[], &log_is_dir).is_err());
         assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "failed log open leaves no copy dir");
+    }
+
+    #[test]
+    fn rollback_restores_the_previous_app_and_removes_the_failed_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = bundle(&dir.path().join("staging"), "Dito.app", "new-broken");
+        let target = bundle(&dir.path().join("Applications"), "Dito.app", "old-good");
+        let backup = atomic_swap_app(&staged, &target).unwrap();
+        assert_eq!(marker(&target), "new-broken");
+
+        backup.rollback(&target).unwrap();
+        assert_eq!(marker(&target), "old-good");
+        let left: Vec<_> =
+            std::fs::read_dir(target.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["Dito.app"], "failed replacement and backup are both cleaned up");
+    }
+
+    #[test]
+    fn a_failed_pre_rename_check_cleans_up_staged_sibling_and_leaves_target_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let staged = bundle(&dir.path().join("staging"), "Dito.app", "new");
+        let target = bundle(&dir.path().join("Applications"), "Dito.app", "old");
+        let result = atomic_swap_app_checked(&staged, &target, || {
+            let entries: Vec<_> = std::fs::read_dir(target.parent().unwrap())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                entries.iter().any(|name| name.starts_with(".Dito.app.new.")),
+                "pre_rename_check runs strictly after sibling ditto completes: {entries:?}"
+            );
+            Err(SwapError::Failed("relaunch detected".into()))
+        });
+        assert_eq!(result, Err(SwapError::Failed("relaunch detected".into())));
+        assert_eq!(marker(&target), "old");
+        let left: Vec<_> =
+            std::fs::read_dir(target.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["Dito.app"], "staged sibling is removed and target stays untouched");
+    }
+
+    #[test]
+    fn unexpected_running_pids_detects_restarted_or_extra_instances() {
+        assert!(unexpected_running_pids(&[], 100).is_empty());
+        assert!(unexpected_running_pids(&[100], 100).is_empty());
+        assert_eq!(unexpected_running_pids(&[200], 100), vec![200]);
+        assert_eq!(unexpected_running_pids(&[100, 200], 100), vec![200]);
     }
 }

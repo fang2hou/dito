@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message, class, msg_send};
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSModalPanelWindowLevel, NSPanel, NSRunningApplication, NSScreen,
-    NSStatusWindowLevel, NSView, NSWindow, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
+    NSStatusWindowLevel, NSView, NSWindow, NSWindowButton, NSWindowLevel, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
@@ -239,6 +239,14 @@ impl<'a> HudNativeWindow<'a> {
             && window.ignoresMouseEvents() != through
         {
             window.setIgnoresMouseEvents(through);
+        }
+    }
+
+    /// Disables or re-enables the red close traffic light, used while an atomic app swap is running.
+    pub fn set_close_button_enabled(&self, enabled: bool) {
+        if let Some(button) = self.window().and_then(|window| window.standardWindowButton(NSWindowButton::CloseButton))
+        {
+            button.setEnabled(enabled);
         }
     }
 
