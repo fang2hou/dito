@@ -3,15 +3,20 @@
 # of a repository. The schema is described in docs/IMPLEMENTATION.md (Release manifest).
 #
 # Usage: GH_TOKEN=... scripts/release-manifest.sh <owner/repo>
+# RELEASES_JSON=<file> reads the release list from a file instead of the API (for tests).
 set -euo pipefail
 
 repo=${1:?usage: $0 <owner/repo>}
 
-releases=$(gh api --paginate "repos/$repo/releases?per_page=100" | jq -s 'add // []')
+if [[ -n ${RELEASES_JSON:-} ]]; then
+  releases=$(jq -s 'add // []' "$RELEASES_JSON")
+else
+  releases=$(gh api --paginate "repos/$repo/releases?per_page=100" | jq -s 'add // []')
+fi
 
 manifest=$(jq '
   def channel_tag: "^v(?<core>(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))(-(?<label>alpha|beta)\\.(?<n>0|[1-9][0-9]*))?$";
-  def dmg: [.assets[] | select(.name | endswith("-macos-arm64.dmg"))] | first;
+  def dmg: .tag_name as $tag | [.assets[] | select(.name == "Dito-\($tag)-macos-arm64.dmg")] | first;
   def sums: [.assets[] | select(.name == "SHA256SUMS.txt")] | first;
   def entry:
     dmg as $dmg

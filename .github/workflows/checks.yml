@@ -32,8 +32,8 @@ jobs:
         run: mise run lint:actions
       - name: Lint the shell scripts
         run: mise run lint:shell
-      - name: Test the release version rules
-        run: mise run test:release-version
+      - name: Test the release scripts
+        run: mise run test:release
       - name: Check the design references
         run: mise run check:design-refs
 

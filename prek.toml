@@ -63,11 +63,11 @@ pass_filenames = false
 priority = "static"
 
 [[repos.hooks]]
-id = "release-version"
-name = "Test the release version rules"
+id = "release-scripts"
+name = "Test the release scripts"
 language = "system"
-entry = "mise run test:release-version"
-files = '^scripts/release-version(-test)?\.sh$'
+entry = "mise run test:release"
+files = '^scripts/release-(version|manifest)(-test)?\.sh$'
 pass_filenames = false
 priority = "static"
 

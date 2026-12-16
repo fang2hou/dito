@@ -4,11 +4,13 @@ on:
   push:
     branches: [main]
     tags: ["v*.*.*"]
-    paths-ignore:
-      - "docs/**"
-      - "design/**"
-      - "bench/**"
-      - "**/*.md"
+    paths:
+      - "**"
+      - "!docs/**"
+      - "!bench/**"
+      - "!design/dito.figcraft"
+      - "!**/*.md"
+      - "crates/**"
   workflow_dispatch:
     inputs:
       channel:
@@ -17,12 +19,17 @@ on:
         options: [dry-run, beta, stable]
         default: dry-run
       core:
-        description: "Optional MAJOR.MINOR.PATCH for beta or stable (empty uses the default rule)"
+        description: "Optional MAJOR.MINOR.PATCH for beta or stable, at least the default core"
         type: string
         required: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+  queue: max
 
 env:
   MISE_TASK_RUN_AUTO_INSTALL: "false"
@@ -32,27 +39,25 @@ defaults:
     shell: bash
 
 jobs:
-  version:
-    name: Compute the release version
+  plan:
+    name: Plan the release
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      channel: ${{ steps.version.outputs.channel }}
-      tag: ${{ steps.version.outputs.tag }}
-      version: ${{ steps.version.outputs.version }}
-      sha: ${{ steps.version.outputs.sha }}
-      pushed: ${{ steps.version.outputs.pushed }}
+      channel: ${{ steps.plan.outputs.channel }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+      pushed: ${{ steps.plan.outputs.pushed }}
+      skip: ${{ steps.plan.outputs.skip }}
     steps:
       - name: Check out the repository with full history and tags
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - name: Install mise
-        uses: jdx/mise-action@v5
-        with:
-          install: false
+          persist-credentials: false
       - name: Compute or check the tag
-        id: version
+        id: plan
         env:
           EVENT: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
@@ -61,16 +66,24 @@ jobs:
           CORE: ${{ inputs.core }}
         run: |
           sha=$(git rev-parse HEAD)
+          tag=""
           pushed=false
+          skip=false
           if [[ $EVENT == push && $REF_TYPE == tag ]]; then
-            TAG=$REF_NAME mise run ci:release-tag
+            scripts/release-version.sh check "$REF_NAME"
             tag=$REF_NAME
             pushed=true
           elif [[ $EVENT == push ]]; then
-            tag=$(scripts/release-version.sh next alpha)
-          elif [[ $CHANNEL == dry-run ]]; then
-            tag=""
-          else
+            # Runs wait in one queue, so build the tip of main when this run starts, not the pushed commit.
+            sha=$(git rev-parse origin/main)
+            existing=$(git tag --points-at "$sha" -l 'v*-alpha.*')
+            if [[ -n $existing ]]; then
+              echo "::notice::$sha already has the Alpha ${existing//$'\n'/ }; nothing to build"
+              skip=true
+            else
+              tag=$(RELEASE_COMMIT=$sha scripts/release-version.sh next alpha)
+            fi
+          elif [[ $CHANNEL != dry-run ]]; then
             [[ $GITHUB_REF == refs/heads/main ]] || { echo "::error::run a $CHANNEL release from main"; exit 1; }
             tag=$(scripts/release-version.sh next "$CHANNEL" ${CORE:+"$CORE"})
           fi
@@ -86,15 +99,14 @@ jobs:
             echo "version=${tag#v}"
             echo "sha=$sha"
             echo "pushed=$pushed"
+            echo "skip=$skip"
           } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build, sign and notarize the DMG
-    needs: version
+    needs: plan
+    if: needs.plan.outputs.skip != 'true'
     runs-on: macos-26
-    concurrency:
-      group: release-build-${{ github.event_name == 'push' && github.ref_type == 'branch' && 'alpha' || github.run_id }}
-      cancel-in-progress: false
     timeout-minutes: 120
     steps:
       - name: Name the temporary signing files
@@ -125,15 +137,16 @@ jobs:
       - name: Check out the release commit
         uses: actions/checkout@v7
         with:
-          ref: ${{ needs.version.outputs.sha }}
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
       - name: Install the Rust toolchain (mise)
         uses: jdx/mise-action@v5
         with:
           install_args: rust
       - name: Set the workspace version to the release version
-        if: needs.version.outputs.version != ''
+        if: needs.plan.outputs.version != ''
         env:
-          VERSION: ${{ needs.version.outputs.version }}
+          VERSION: ${{ needs.plan.outputs.version }}
         run: scripts/set-workspace-version.sh "$VERSION"
       - name: Install the Xcode Metal toolchain when needed
         run: mise run setup:macos
@@ -234,51 +247,113 @@ jobs:
 
   publish:
     name: Tag and publish the release
-    needs: [version, build]
-    if: needs.version.outputs.tag != ''
+    needs: [plan, build]
+    if: needs.plan.outputs.tag != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: write
-      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      PUSHED: ${{ needs.plan.outputs.pushed }}
     steps:
       - name: Check out the repository with full history and tags
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Download the DMG
         uses: actions/download-artifact@v8
         with:
           name: dito-dmg
           path: dist
-      - name: Create the tag and the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.version.outputs.tag }}
-          SHA: ${{ needs.version.outputs.sha }}
-          CHANNEL: ${{ needs.version.outputs.channel }}
-          PUSHED: ${{ needs.version.outputs.pushed }}
+      - name: Check the artifact and the tag against the current tags
         run: |
           (cd dist && shasum -a 256 -c SHA256SUMS.txt)
-          release_flags=(--title "$TAG" --generate-notes --verify-tag)
-          case $CHANNEL in
-            alpha | beta) release_flags+=(--prerelease) ;;
-            stable) release_flags+=(--draft) ;;
-            *) echo "::error::unknown channel $CHANNEL"; exit 1 ;;
-          esac
-          created=false
-          if [[ $PUSHED != true ]]; then
+          if [[ $PUSHED == true ]]; then
+            scripts/release-version.sh check "$TAG"
+            [[ $(git rev-parse "refs/tags/$TAG^{commit}") == "$SHA" ]] || { echo "::error::$TAG moved away from $SHA"; exit 1; }
+          else
             RELEASE_COMMIT=$SHA scripts/release-version.sh check-new "$TAG"
-            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" > /dev/null
-            created=true
           fi
-          if ! gh release create "$TAG" dist/*.dmg dist/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" "${release_flags[@]}"; then
-            if [[ $created == true ]]; then
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" || true
-            fi
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::a release for $TAG already exists"
             exit 1
           fi
-      - name: Refresh the release manifest on GitHub Pages
+      - name: Create the tag
+        id: tag
+        if: needs.plan.outputs.pushed != 'true'
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$SHA" > /dev/null
+      - name: Create the draft release
+        id: draft
+        run: |
+          prerelease=false
+          [[ $CHANNEL == stable ]] || prerelease=true
+          id=$(gh api "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$TAG" -f "name=$TAG" \
+            -F draft=true -F "prerelease=$prerelease" -F generate_release_notes=true --jq .id)
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Upload the DMG and the checksum file
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          for file in dist/*.dmg dist/SHA256SUMS.txt; do
+            gh api --method POST \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$(basename "$file")" \
+              -H "Content-Type: application/octet-stream" --input "$file" > /dev/null
+          done
+      - name: Verify the uploaded assets
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: |
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.assets[] | "\(.name) \(.size) \(.state) \(.digest)"')
+          echo "$assets"
+          [[ $(wc -l <<< "$assets") -eq $(find dist -maxdepth 1 -type f | wc -l) ]] || { echo "::error::unexpected asset count"; exit 1; }
+          for file in dist/*.dmg dist/SHA256SUMS.txt; do
+            name=$(basename "$file")
+            read -r size state digest < <(awk -v n="$name" '$1 == n { print $2, $3, $4 }' <<< "$assets")
+            [[ $size == "$(stat -c %s "$file")" && $state == uploaded ]] || { echo "::error::$name did not upload completely"; exit 1; }
+            # A missing digest (null) is accepted; a reported one must match the build.
+            if [[ $digest != null && $digest != "sha256:$(shasum -a 256 "$file" | cut -d' ' -f1)" ]]; then
+              echo "::error::$name does not match the build"
+              exit 1
+            fi
+          done
+      - name: Publish the release (Alpha and Beta)
+        id: publish
+        if: needs.plan.outputs.channel != 'stable'
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+        run: gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" -F draft=false > /dev/null
+      - name: Remove the incomplete draft and the tag it created
+        if: failure() || cancelled()
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.id }}
+          TAG_CREATED: ${{ steps.tag.outcome == 'success' }}
+        run: |
+          if [[ -n $RELEASE_ID ]]; then
+            draft=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .draft || echo unknown)
+            if [[ $draft != true ]]; then
+              echo "::error::release $RELEASE_ID is not a draft ($draft); leaving it and its tag in place"
+              exit 1
+            fi
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          fi
+          if [[ $TAG_CREATED == true ]]; then
+            gh api --method DELETE "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG"
+          fi
+
+  pages:
+    name: Refresh the release manifest on GitHub Pages
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Dispatch the Pages workflow on main
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"

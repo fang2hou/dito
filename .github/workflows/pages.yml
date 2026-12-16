@@ -11,8 +11,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -26,8 +24,8 @@ jobs:
     steps:
       - name: Check out the repository
         uses: actions/checkout@v7
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v6
+        with:
+          persist-credentials: false
       - name: Assemble the site and generate the release manifest
         env:
           GH_TOKEN: ${{ github.token }}
@@ -47,6 +45,9 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -71,7 +71,8 @@ reset_tags
 git tag v1.0.0-alpha.1 HEAD~2
 expect "only alpha.1" "v1.0.0-alpha.$(count)" next alpha
 expect "only alpha.1, stable with no beta" "v1.0.0" next stable
-expect "pushed alpha.1 is valid" "" check v1.0.0-alpha.1
+expect "hand-pushed alpha tag" "refused" check v1.0.0-alpha.1
+expect "stable core override below the default" "refused" next stable 0.9.0
 
 commit
 tag v1.0.0-beta.1
@@ -106,12 +107,18 @@ reset_tags
 tag v1.0.0-beta.1 v1.0.0-beta.2 v1.1.0-beta.1
 expect "newer-core beta opened, cycle moves to it" "v1.1.0-beta.2" next beta
 expect "newer-core beta opened" "v1.1.0" next stable
+tag v1.0.0
+expect "open 1.1.0 cycle, stable override below it" "refused" next stable 1.0.1
+expect "open 1.1.0 cycle, stable override equal to it" "v1.1.0" next stable 1.1.0
+expect "open 1.1.0 cycle, stable override above it" "v1.2.0" next stable 1.2.0
 expect "newer-core beta opened" "v1.1.1-alpha.$(count)" next alpha
 expect "old cycle beta after a newer beta" "refused" next beta 1.0.0
 
 reset_tags
 tag v1.0.0-alpha.1 v1.0.0-beta.1
 expect "pushed beta after an alpha of the same core" "" check v1.0.0-beta.1
+tag "v1.0.0-alpha.$(count)"
+expect "hand-pushed alpha at the computed tag" "refused" check "v1.0.0-alpha.$(count)"
 
 reset_tags
 commit

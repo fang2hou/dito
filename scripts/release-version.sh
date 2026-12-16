@@ -5,8 +5,8 @@
 # Usage:
 #   scripts/release-version.sh next alpha            print the Alpha tag for RELEASE_COMMIT
 #   scripts/release-version.sh next beta [<core>]    print the next Beta tag (open cycle core, else the Alpha core)
-#   scripts/release-version.sh next stable [<core>] print the next Stable tag
-#   scripts/release-version.sh check <tag>           validate a tag that was pushed by hand
+#   scripts/release-version.sh next stable [<core>] print the next Stable tag (same default core as a Beta)
+#   scripts/release-version.sh check <tag>           validate a Beta or Stable tag that was pushed by hand
 #   scripts/release-version.sh check-new <tag>       validate a tag about to be created at RELEASE_COMMIT
 #   scripts/release-version.sh channel <tag>         print alpha, beta or stable
 #
@@ -145,6 +145,7 @@ check_new() {
 check_pushed() {
   local tag=$1
   parse_tag "$tag" || fail "$tag is not v<major>.<minor>.<patch> with an optional -alpha.<n> or -beta.<n>"
+  [[ $tag_channel != alpha ]] || fail "$tag is an Alpha tag; Alphas come only from the Release workflow"
   local target
   target=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || fail "tag $tag does not exist"
   require_on_main "$target"
@@ -167,13 +168,21 @@ open_cycle_core() {
   fi
 }
 
-next_beta() {
-  local floor core k=0 tag
+# The default core of a Beta or Stable: the open cycle, otherwise the Alpha core. An explicit
+# core may only move upward from it.
+release_core() {
+  local floor core
   floor=$(open_cycle_core)
   [[ -n $floor ]] || floor=$(alpha_core)
   core=${1:-$floor}
   valid_core "$core" || fail "core $core is not MAJOR.MINOR.PATCH"
-  [[ $(core_key "$core") < $(core_key "$floor") ]] && fail "core $core is older than the default Beta core $floor"
+  [[ $(core_key "$core") < $(core_key "$floor") ]] && fail "core $core is older than the default core $floor"
+  printf '%s' "$core"
+}
+
+next_beta() {
+  local core k=0 tag
+  core=$(release_core "$@")
   for tag in "${channel_tags[@]+"${channel_tags[@]}"}"; do
     parse_tag "$tag"
     [[ $tag_channel == beta && $tag_core == "$core" && $tag_n -gt $k ]] && k=$tag_n
@@ -183,14 +192,8 @@ next_beta() {
 
 next_stable() {
   local last_stable core
+  core=$(release_core "$@")
   last_stable=$(highest_core stable)
-  if [[ -n ${1:-} ]]; then
-    core=$1
-    valid_core "$core" || fail "core $core is not MAJOR.MINOR.PATCH"
-  else
-    core=$(open_cycle_core)
-    [[ -n $core ]] || core=$(alpha_core)
-  fi
   if [[ -n $last_stable && ! $(core_key "$core") > $(core_key "$last_stable") ]]; then
     fail "core $core is not newer than the last Stable $last_stable"
   fi
