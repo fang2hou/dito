@@ -8,7 +8,7 @@ use dito_core::i18n::{Lang, Tr};
 use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url, offer_path, read_current_offer};
 use dito_platform::system::HudNativeWindow;
 use dito_platform::updater::{
-    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy,
+    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy, is_pid_alive,
 };
 use dito_ui::{
     BannerTone, BtnKind, BtnSize, Ic, MotionScope, Palette, StatusTone, button, cbk, disabled_button, drag_area, hex,
@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runner::{DownloadEvent, InstallEvent, spawn_download_and_verify, spawn_install};
 use crate::state::{
-    InstallStep, OfferFollow, RetryTarget, UpdaterState, download_fraction, download_percent, error_message_key,
-    follow_offer, format_mb, manual_reason_key,
+    InstallStep, OfferFollow, Origin, RetryTarget, UpdaterState, download_fraction, download_percent,
+    error_message_key, follow_offer, format_mb, manual_reason_key,
 };
 
 pub const WINDOW_W: f32 = 500.0;
@@ -139,7 +139,8 @@ impl UpdaterView {
     /// still stands.
     fn follow_current_offer(&mut self, cx: &mut Context<Self>) -> bool {
         let current = read_current_offer(&offer_path(&self.work_dir));
-        match follow_offer(&self.state, &self.payload.release, current) {
+        let origin = Origin { main_pid: self.payload.main_pid, running: is_pid_alive(self.payload.main_pid) };
+        match follow_offer(&self.state, &self.payload.release, origin, current) {
             OfferFollow::Keep => true,
             OfferFollow::Show(release) => {
                 tracing::info!(version = %release.version, "following the update Dito now offers");
@@ -151,7 +152,7 @@ impl UpdaterView {
                 false
             }
             OfferFollow::Close => {
-                tracing::info!("Dito no longer offers an update; closing");
+                tracing::info!("the Dito that opened this updater no longer offers its update; closing");
                 cx.quit();
                 false
             }

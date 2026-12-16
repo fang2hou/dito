@@ -430,10 +430,14 @@ fn the_current_offer_round_trips_and_a_missing_file_reads_as_unknown() {
         UpdateChannel::Beta,
     )
     .unwrap();
-    write_current_offer(&path, Some(&release)).unwrap();
-    assert_eq!(read_current_offer(&path), Some(Some(release)));
-    write_current_offer(&path, None).unwrap();
-    assert_eq!(read_current_offer(&path), Some(None));
+    for offer in
+        [CurrentOffer { publisher_pid: 42, release: Some(release) }, CurrentOffer { publisher_pid: 7, release: None }]
+    {
+        write_current_offer(&path, &offer).unwrap();
+        assert_eq!(read_current_offer(&path), Some(offer));
+    }
+    std::fs::write(&path, br#"{"release": null}"#).unwrap();
+    assert_eq!(read_current_offer(&path), None, "an offer without its publisher is unreadable");
     std::fs::write(&path, b"{ torn").unwrap();
     assert_eq!(read_current_offer(&path), None);
 }

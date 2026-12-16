@@ -11,9 +11,9 @@ use dito_core::config::{ConfigStore, UpdateChannel};
 use dito_core::controller::{DictationHandle, HudState};
 use dito_core::transcription::{SessionState, TranscriptionHandle, TranscriptionStatus};
 use dito_core::updater::{
-    AvailableRelease, ReleaseManifest, UpdateError, UpdaterLaunchPayload, cache, cache_path, current_version,
-    default_feed_url, fetch_manifest, offer_path, select_latest_update, updater_http_client, write_atomically,
-    write_current_offer,
+    AvailableRelease, CurrentOffer, ReleaseManifest, UpdateError, UpdaterLaunchPayload, cache, cache_path,
+    current_version, default_feed_url, fetch_manifest, offer_path, select_latest_update, updater_http_client,
+    write_atomically, write_current_offer,
 };
 use dito_platform::updater::{
     HelperInstance, activate_app, busy_path, clear_busy_state, current_app_bundle_path, helper_lock_path,
@@ -76,12 +76,8 @@ impl UpdaterService {
     pub fn new(data_dir: PathBuf, cfg: Arc<ConfigStore>, rt: tokio::runtime::Handle) -> Arc<Self> {
         // An offer recorded by an earlier run is no longer this run's choice: an unstarted helper it left closes on
         // its next activation, while one that already started keeps its release.
-        let offer = offer_path(&data_dir.join("updater"));
-        if let Err(error) = write_current_offer(&offer, None) {
-            tracing::warn!(path = %offer.display(), "could not reset the current update offer: {error}");
-        }
         let (tx, _) = watch::channel(UpdateSnapshot::Idle);
-        Arc::new(Self {
+        let service = Arc::new(Self {
             data_dir,
             cfg,
             rt,
@@ -89,7 +85,9 @@ impl UpdaterService {
             state: Mutex::new(UpdaterInner::default()),
             busy_stop: CancellationToken::new(),
             busy_stopped: Arc::new(Mutex::new(false)),
-        })
+        });
+        let _ = service.record_offer(None);
+        service
     }
 
     pub fn subscribe(&self) -> watch::Receiver<UpdateSnapshot> {
@@ -200,21 +198,49 @@ impl UpdaterService {
         self.cfg.get().general.effective_update_channel(&current_version())
     }
 
-    /// Re-evaluates the latest known manifest against the newly persisted update channel under `self.state`. If a
-    /// check is in flight, it shares the same lock and reads the updated config on commit, or applies the change to the
-    /// last manifest when it fails silently.
-    pub fn on_channel_changed(&self) {
+    /// Saves `channel` only once the offer it selects is recorded, so Settings and an open helper never disagree. When
+    /// the offer or the setting cannot be written, the saved channel stays as it was and Settings shows the error. A
+    /// check in flight reads the saved channel on commit, or applies it to the last manifest when it fails silently.
+    pub fn select_channel(&self, channel: UpdateChannel) -> Result<(), UpdateError> {
         let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next = self.evaluate(&inner, channel);
+        let offer = match &next {
+            Some(next) => Some(next.available().cloned()),
+            None if inner.in_flight.is_none() => Some(self.snapshot().available().cloned()),
+            None => None,
+        };
+        if let Some(offer) = offer
+            && let Err(error) = self.record_offer(offer.as_ref())
+        {
+            let error = UpdateError::from(error);
+            self.tx.send_replace(UpdateSnapshot::Error(error.clone()));
+            return Err(error);
+        }
+        if let Err(error) = self.cfg.update(|c| c.general.update_channel = Some(channel)) {
+            tracing::warn!("could not save the update channel: {error:#}");
+            let _ = self.record_offer(self.snapshot().available());
+            let error = UpdateError::Io(format!("{error:#}"));
+            self.tx.send_replace(UpdateSnapshot::Error(error.clone()));
+            return Err(error);
+        }
         if inner.in_flight.is_some() {
             inner.channel_changed_in_flight = true;
-            return;
+        } else if let Some(next) = next {
+            self.tx.send_replace(next);
         }
-        self.reevaluate(&inner, false);
+        Ok(())
     }
 
-    /// The live channel applied to the last manifest of this feed, from memory or the disk cache.
+    /// The saved channel applied to the last manifest of this feed.
     fn reevaluate(&self, inner: &UpdaterInner, silent: bool) {
-        let channel = self.channel();
+        if let Some(next) = self.evaluate(inner, self.channel()) {
+            self.publish(next, silent);
+        }
+    }
+
+    /// What `channel` offers from the last manifest of this feed, from memory or the disk cache. Without a manifest an
+    /// offer the channel does not accept is dropped; `None` keeps the snapshot as it is.
+    fn evaluate(&self, inner: &UpdaterInner, channel: UpdateChannel) -> Option<UpdateSnapshot> {
         let disk_manifest = if inner.last_manifest.is_none() {
             default_feed_url().and_then(|feed_url| {
                 cache::load(&cache_path(&self.data_dir)).filter(|c| c.feed_url == feed_url).map(|c| c.manifest)
@@ -223,34 +249,35 @@ impl UpdaterService {
             None
         };
         if let Some(manifest) = inner.last_manifest.as_ref().or(disk_manifest.as_ref()) {
-            let next = match select_latest_update(&current_version(), manifest, channel) {
+            return Some(match select_latest_update(&current_version(), manifest, channel) {
                 Some(release) => UpdateSnapshot::Available(Box::new(release)),
                 None => UpdateSnapshot::UpToDate,
-            };
-            self.publish(next, silent);
-            return;
+            });
         }
-        let current_snapshot = self.tx.borrow().clone();
-        if let Some(release) = current_snapshot.available()
-            && !channel.accepts(release.channel)
-        {
-            self.publish(UpdateSnapshot::Idle, silent);
-        }
+        let current = self.tx.borrow();
+        current.available().is_some_and(|release| !channel.accepts(release.channel)).then_some(UpdateSnapshot::Idle)
     }
 
-    /// Publishes a check result or a channel refresh after recording its offer for an open helper to follow. When the
-    /// record cannot be written, Settings and the helper would disagree, so the result counts as a failed check: an
-    /// explicit one shows the error and a silent one leaves the snapshot as it was.
+    /// Publishes a check result after recording its offer for an open helper to follow. When the record cannot be
+    /// written, Settings and the helper would disagree, so the result counts as a failed check: an explicit one shows
+    /// the error and a silent one leaves the snapshot as it was.
     fn publish(&self, next: UpdateSnapshot, silent: bool) {
-        let path = offer_path(&self.work_dir());
-        if let Err(error) = write_current_offer(&path, next.available()) {
-            tracing::warn!(path = %path.display(), "could not record the current update offer: {error}");
+        if let Err(error) = self.record_offer(next.available()) {
             if !silent {
                 self.tx.send_replace(UpdateSnapshot::Error(error.into()));
             }
             return;
         }
         self.tx.send_replace(next);
+    }
+
+    /// Records this run as the publisher, so a helper another Dito run opened never acts on it. Called with `None` at
+    /// startup: an unstarted helper left by an earlier run then closes on its next activation.
+    fn record_offer(&self, release: Option<&AvailableRelease>) -> std::io::Result<()> {
+        let path = offer_path(&self.work_dir());
+        let offer = CurrentOffer { publisher_pid: std::process::id(), release: release.cloned() };
+        write_current_offer(&path, &offer)
+            .inspect_err(|error| tracing::warn!(path = %path.display(), "could not record the update offer: {error}"))
     }
 
     fn work_dir(&self) -> PathBuf {
@@ -267,9 +294,7 @@ impl UpdaterService {
         match running_helper(&helper_lock_path(&work_dir)) {
             Ok(HelperInstance::NotRunning) => {}
             Ok(HelperInstance::Running(pid)) => {
-                if let Some(pid) = pid
-                    && !activate_app(pid)
-                {
+                if !activate_app(pid) {
                     tracing::warn!(pid, "could not bring the open updater to the front");
                 }
                 return;
@@ -604,8 +629,7 @@ mod tests {
             inner.in_flight = Some((1, token.clone()));
             svc.tx.send_replace(UpdateSnapshot::Checking);
         }
-        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
-        svc.on_channel_changed();
+        svc.select_channel(UpdateChannel::Alpha).unwrap();
         assert_eq!(svc.snapshot(), UpdateSnapshot::Checking);
 
         // A stale check id cannot commit over the active check.
@@ -619,14 +643,12 @@ mod tests {
 
         // Switching to a channel that does not accept it re-evaluates the stored manifest.
         for channel in [UpdateChannel::Beta, UpdateChannel::Stable] {
-            cfg.update(|c| c.general.update_channel = Some(channel)).unwrap();
-            svc.on_channel_changed();
+            svc.select_channel(channel).unwrap();
             assert_eq!(svc.snapshot(), UpdateSnapshot::UpToDate, "{channel:?}");
         }
 
         // Switching back restores the available release without hitting the network.
-        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
-        svc.on_channel_changed();
+        svc.select_channel(UpdateChannel::Alpha).unwrap();
         assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
     }
 
@@ -644,14 +666,12 @@ mod tests {
         };
 
         let token = start(&svc, 1);
-        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
-        svc.on_channel_changed();
+        svc.select_channel(UpdateChannel::Alpha).unwrap();
         svc.commit_check_result(1, &token, Err(UpdateError::Network("timeout".into())), true);
         assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
 
         let token = start(&svc, 2);
-        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
-        svc.on_channel_changed();
+        svc.select_channel(UpdateChannel::Stable).unwrap();
         svc.commit_check_result(2, &token, Err(UpdateError::Network("timeout".into())), false);
         assert_eq!(
             svc.snapshot(),
@@ -667,23 +687,22 @@ mod tests {
         cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
         let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
         let path = offer_path(&svc.work_dir());
-        let current = || read_current_offer(&path);
+        let current = || read_current_offer(&path).map(|offer| (offer.publisher_pid, offer.release));
 
         let token = CancellationToken::new();
         svc.state.lock().unwrap().in_flight = Some((1, token.clone()));
         svc.commit_check_result(1, &token, Ok(alpha_manifest("9.0.0-alpha.1")), false);
         let offered = svc.snapshot().available().cloned();
         assert!(offered.is_some());
-        assert_eq!(current(), Some(offered));
+        assert_eq!(current(), Some((std::process::id(), offered)));
 
         let token = CancellationToken::new();
         svc.state.lock().unwrap().in_flight = Some((2, token.clone()));
         svc.commit_check_result(2, &token, Err(UpdateError::Network("timeout".into())), false);
-        assert!(current().unwrap().is_some(), "a failed check keeps the offer");
+        assert!(current().unwrap().1.is_some(), "a failed check keeps the offer");
 
-        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
-        svc.on_channel_changed();
-        assert_eq!(current(), Some(None), "a channel that excludes it withdraws it");
+        svc.select_channel(UpdateChannel::Stable).unwrap();
+        assert_eq!(current(), Some((std::process::id(), None)), "a channel that excludes it withdraws it");
     }
 
     #[tokio::test]
@@ -692,9 +711,10 @@ mod tests {
         let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
         let path = offer_path(&dir.path().join("updater"));
         let earlier = select_latest_update(&current_version(), &alpha_manifest("9.0.0-alpha.1"), UpdateChannel::Alpha);
-        write_current_offer(&path, earlier.as_ref()).unwrap();
+        write_current_offer(&path, &CurrentOffer { publisher_pid: 1, release: earlier }).unwrap();
         let _svc = UpdaterService::new(dir.path().to_path_buf(), cfg, tokio::runtime::Handle::current());
-        assert_eq!(read_current_offer(&path), Some(None));
+        let reset = read_current_offer(&path).unwrap();
+        assert_eq!((reset.publisher_pid, reset.release), (std::process::id(), None));
     }
 
     #[tokio::test]
@@ -714,9 +734,37 @@ mod tests {
         assert_eq!(svc.snapshot(), UpdateSnapshot::Idle, "a silent check stays quiet");
         commit(2, false);
         assert!(matches!(svc.snapshot(), UpdateSnapshot::Error(UpdateError::Io(_))), "{:?}", svc.snapshot());
+    }
 
-        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
-        svc.on_channel_changed();
-        assert!(matches!(svc.snapshot(), UpdateSnapshot::Error(UpdateError::Io(_))), "a channel refresh too");
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_channel_change_whose_offer_cannot_be_recorded_keeps_the_saved_channel() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        let token = CancellationToken::new();
+        svc.state.lock().unwrap().in_flight = Some((1, token.clone()));
+        svc.commit_check_result(1, &token, Ok(alpha_manifest("9.0.0-alpha.1")), false);
+        let path = offer_path(&svc.work_dir());
+        let alpha_offer = read_current_offer(&path).unwrap();
+        assert!(alpha_offer.release.is_some());
+
+        let updater_dir = svc.work_dir();
+        std::fs::set_permissions(&updater_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = svc.select_channel(UpdateChannel::Stable);
+        std::fs::set_permissions(&updater_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(matches!(result, Err(UpdateError::Io(_))), "{result:?}");
+        assert_eq!(cfg.get().general.update_channel, Some(UpdateChannel::Alpha), "the saved channel is unchanged");
+        assert_eq!(read_current_offer(&path), Some(alpha_offer), "the older offer is still the recorded one");
+        assert!(matches!(svc.snapshot(), UpdateSnapshot::Error(UpdateError::Io(_))));
+
+        svc.select_channel(UpdateChannel::Stable).unwrap();
+        assert_eq!(cfg.get().general.update_channel, Some(UpdateChannel::Stable));
+        assert_eq!(read_current_offer(&path).unwrap().release, None);
+        assert_eq!(svc.snapshot(), UpdateSnapshot::UpToDate);
     }
 }

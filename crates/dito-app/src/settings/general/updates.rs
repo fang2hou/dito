@@ -160,10 +160,7 @@ impl GeneralPage {
             &labels,
             UpdateChannel::ALL.iter().position(|&channel| channel == selected).unwrap_or(0),
             ui::cbk_idx(cx, |this: &mut Self, i, _, cx| {
-                let channel = UpdateChannel::ALL[i];
-                if services::try_save_config(&this.st, |c| c.general.update_channel = Some(channel)).is_ok() {
-                    this.st.updater.on_channel_changed();
-                }
+                let _ = this.st.updater.select_channel(UpdateChannel::ALL[i]);
                 cx.notify();
             }),
         );
