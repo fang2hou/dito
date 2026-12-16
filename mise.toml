@@ -127,9 +127,9 @@ run = "scripts/check-flow.sh"
 description = "Check that PR_TITLE follows Conventional Commits"
 run = 'cog verify "$PR_TITLE"'
 
-[tasks."ci:release-tag"]
-description = "Check that TAG matches the workspace version and is on main"
-run = "scripts/check-release-tag.sh"
+[tasks."test:release"]
+description = "Test the release version rules and the release manifest generator"
+run = ["scripts/release-version-test.sh", "scripts/release-manifest-test.sh"]
 
 [tasks."bench:sync"]
 description = "Install the bench Python environment with every runtime extra"

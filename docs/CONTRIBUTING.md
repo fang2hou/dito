@@ -22,12 +22,34 @@ How a change lands. Setup lives in [IMPLEMENTATION.md](IMPLEMENTATION.md); rules
 
 Every pull request is squash merged. The pull request title becomes the commit message, so it must be a Conventional Commit.
 
-Releasing:
+### Releasing
 
-1. Branch `chore/release-<version>` from `main`, set the workspace version in `Cargo.toml`, run `mise run check:full` and `mise run bundle` locally, and open a pull request into `main`.
-2. Merge it, then tag the merge commit `v<version>` on `main` and push the tag.
-3. The Release workflow verifies the tag, builds a Developer ID signed, notarized and stapled DMG, and creates a draft GitHub release with the DMG and `SHA256SUMS.txt` (see [IMPLEMENTATION.md](IMPLEMENTATION.md) for the secrets it needs and the manual dry run). A SemVer prerelease tag, with a hyphen before any `+` build metadata (for example `v1.0.0-alpha.1`), marks the release as a prerelease. The app's `Info.plist` carries only the numeric core (`1.0.0`), since macOS accepts nothing else there; the tag, release title and DMG name keep the full version. Its signature differs from your own `dito-dev` builds, so macOS asks for Microphone and Accessibility again when you switch between them.
-4. Review the draft and publish it.
+Releases come from `main` in three channels. Nothing is committed to bump a version: the Release workflow computes each tag from the existing tags and writes the version into `Cargo.toml` only inside the build runner.
+
+| Channel | Tag | Made by | Published |
+| --- | --- | --- | --- |
+| Alpha | `v<core>-alpha.<N>` | every push to `main`, except one that changes only `docs/`, `bench/`, `design/dito.figcraft` or Markdown outside `crates/` | at once, as a prerelease |
+| Beta | `v<core>-beta.<k>` | Run workflow with channel `beta` | at once, as a prerelease |
+| Stable | `v<core>` | Run workflow with channel `stable` | as a draft the owner reviews and publishes |
+
+The version rules (`scripts/release-version.sh`, tested by `mise run test:release`):
+
+1. The last core is the highest `MAJOR.MINOR.PATCH` among Beta and Stable tags; Alpha tags do not count.
+2. The Alpha core is the higher of the `Cargo.toml` workspace core and the last core with its patch raised by one (the `Cargo.toml` core when there is no Beta or Stable yet). `N` is the number of commits on `main` up to the built commit, so it only grows. After `v1.0.0-beta.1`, Alphas are `v1.0.1-alpha.<N>`.
+3. A beta cycle is open while the highest Beta core is newer than the last Stable. A Beta uses the open cycle's core, so successive Betas stay on one core until its Stable ships (`v1.0.0-beta.1`, `v1.0.0-beta.2`, then `v1.0.0`); with no open cycle it uses the Alpha core. The `core` input overrides it when it is at least that default, which can start a newer cycle while one is open. `k` is one more than the highest Beta number of that core.
+4. A Stable uses the same default core as a Beta (the open cycle's core, otherwise the Alpha core). The `core` input may only move it upward, and a Stable must also be newer than the last Stable.
+5. Every new tag must be newer than every existing tag of the channels its own channel accepts (Alpha accepts all three, Beta accepts Beta and Stable, Stable accepts Stable), must not exist yet, and must point at a commit on `main`. A later `v1.0.0-beta.2` is older than an existing `v1.0.1-alpha.<N>` on purpose: Alpha subscribers skip it and never downgrade.
+
+Every Release run, Alpha, Beta, Stable, hand-pushed tag or dry run, waits in one queue (`concurrency` group `release`, `queue: max`, never cancelled), so only one run plans, builds and publishes at a time:
+
+- An Alpha run builds the tip of `main` when it starts, not the commit that queued it. When several pushes queue up, the first run to start builds the newest commit and the others find its Alpha tag and stop.
+- Just before creating the tag, the publish job checks it again against freshly fetched tags. When a tag pushed by hand in the meantime makes it invalid (for example an Alpha that is now older than a newly opened beta cycle), the run fails before creating anything; the next push to `main` makes a new Alpha.
+- Publishing creates the tag at the built commit, creates a draft release, uploads the DMG and `SHA256SUMS.txt`, and checks their names, sizes and SHA-256 digests. Alpha and Beta are then published as prereleases; Stable stays a draft for the owner to review and publish. If any of these steps fails or the run is cancelled, the job deletes the draft and the tag it created. A failed or cancelled build leaves nothing behind.
+- The Pages refresh is a separate job after publishing, so it can be re-run alone. A Stable draft skips it, since drafts are not in the manifest; publishing the draft refreshes Pages through the Release manifest refresh workflow.
+
+Raise the `Cargo.toml` version in a normal pull request only to start a new major or minor line for Alphas; Beta and Stable can also take a `core` input. Alphas keep moving ahead of an open beta cycle, because their core follows the highest Beta or Stable core. A Beta or Stable tag `v*.*.*` pushed by hand is checked with the same ordering rules, built and published for its channel; Alpha tags pushed by hand are refused, since Alphas come only from the workflow. GitHub runs the workflow file of the tagged commit, so a hand-pushed tag works only on a commit that already contains this workflow. Running the workflow with the channel `dry-run` builds the DMG as a 7-day workflow artifact without a tag or a release (see [IMPLEMENTATION.md](IMPLEMENTATION.md) for the secrets and the jobs). The app's `Info.plist` carries only the numeric core (`1.0.0`), since macOS accepts nothing else there; the tag, release title and DMG name keep the full version. A release build's signature differs from your own `dito-dev` builds, so macOS asks for Microphone and Accessibility again when you switch between them.
+
+Every deploy of GitHub Pages regenerates the release manifest `https://fang2hou.github.io/dito/releases/v1.json` with the newest published release of each channel (schema in [IMPLEMENTATION.md](IMPLEMENTATION.md)). The Release workflow refreshes it after publishing, and so does publishing, editing or deleting a release by hand.
 
 ## Change Workflow
 
@@ -47,6 +69,7 @@ Checks run on your machine at commit time through [prek](https://prek.j178.dev) 
 | Rust clippy | Rust, Cargo, mise, compiled design templates or app icon files change | `mise run lint:rust` |
 | Design reference check | `design/sections.toml`, `design/dito.figcraft`, or `.rs`, `.md`, `.py`, `.sh`, `.toml` files change (the suffixes the check scans) | `mise run check:design-refs` |
 | Shell lint | `scripts/*.sh` files change | `mise run lint:shell` |
+| Release script tests | `scripts/release-version.sh`, `scripts/release-manifest.sh` or their tests change | `mise run test:release` |
 | Bench lint, types and tests | `bench/` or mise files change | `mise run bench:check` |
 | Workflow lint | `.github/workflows/` changes | `mise run lint:actions` |
 | Commit message is a Conventional Commit | every commit | `mise run hooks:commit-msg` |
@@ -58,9 +81,10 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | Pull request rules | every pull request, including title edits | Conventional Commit title, branch flow |
-| Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, design reference checks, fast Rust tests, CI clippy |
-| Pages | pushes to `main` touching `pages/**` or manual dispatch | publishes `pages/` (including `models/v1.json`) to GitHub Pages |
-| Release | tags `v*.*.*`, or manual dispatch as a dry run | tag matches the workspace version and is on `main`, then a signed, notarized and stapled DMG in a draft release, a prerelease for SemVer prerelease tags such as `v1.0.0-alpha.1` (a 7-day workflow artifact for a manual run) |
+| Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks, fast Rust tests, CI clippy |
+| Pages | pushes to `main` touching `pages/**` or `scripts/release-manifest.sh`, or a dispatch (manual, from Release or from Release manifest refresh) | publishes `pages/` (including `models/v1.json`) and a freshly generated `releases/v1.json` to GitHub Pages |
+| Release manifest refresh | a release published, edited or deleted | dispatches Pages on `main` |
+| Release | pushes to `main` (Alpha), manual dispatch with channel `beta`, `stable` or `dry-run`, and Beta or Stable tags `v*.*.*` pushed by hand; all runs wait in one queue | plans the tag, builds a signed, notarized and stapled DMG, then tags the commit, uploads and verifies a draft release, publishes it for Alpha and Beta (Stable stays a draft) and refreshes Pages in its own job; a dry run keeps a 7-day workflow artifact only |
 
 ## Pull Request Descriptions
 
