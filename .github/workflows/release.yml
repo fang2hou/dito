@@ -54,6 +54,7 @@ jobs:
       - name: Check out the repository with full history and tags
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'push' && github.ref_type == 'branch' && 'main' || '' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Compute or check the tag
@@ -260,9 +261,10 @@ jobs:
       CHANNEL: ${{ needs.plan.outputs.channel }}
       PUSHED: ${{ needs.plan.outputs.pushed }}
     steps:
-      - name: Check out the repository with full history and tags
+      - name: Check out main with full history and tags
         uses: actions/checkout@v7
         with:
+          ref: main
           fetch-depth: 0
           persist-credentials: false
       - name: Download the DMG
@@ -347,7 +349,8 @@ jobs:
 
   pages:
     name: Refresh the release manifest on GitHub Pages
-    needs: publish
+    needs: [plan, publish]
+    if: needs.plan.outputs.channel != 'stable'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
