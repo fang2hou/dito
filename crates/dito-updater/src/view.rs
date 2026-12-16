@@ -3,12 +3,12 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use dito_core::config::Appearance;
+use dito_core::config::{Appearance, UpdateChannel};
 use dito_core::i18n::{Lang, Tr};
-use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url};
+use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url, offer_path, read_current_offer};
 use dito_platform::system::HudNativeWindow;
 use dito_platform::updater::{
-    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy,
+    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy, is_pid_alive,
 };
 use dito_ui::{
     BannerTone, BtnKind, BtnSize, Ic, MotionScope, Palette, StatusTone, button, cbk, disabled_button, drag_area, hex,
@@ -22,8 +22,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::runner::{DownloadEvent, InstallEvent, spawn_download_and_verify, spawn_install};
 use crate::state::{
-    InstallStep, RetryTarget, UpdaterState, download_fraction, download_percent, error_message_key, format_mb,
-    manual_reason_key,
+    InstallStep, OfferFollow, Origin, RetryTarget, UpdaterState, download_fraction, download_percent,
+    error_message_key, follow_offer, format_mb, manual_reason_key,
 };
 
 pub const WINDOW_W: f32 = 500.0;
@@ -44,6 +44,7 @@ pub struct UpdaterView {
     _busy_poll: Option<Task<()>>,
     _worker: Option<Task<()>>,
     _appearance: Subscription,
+    _activation: Subscription,
 }
 
 impl UpdaterView {
@@ -58,6 +59,11 @@ impl UpdaterView {
         let installability = preflight_target(&payload);
         let state = UpdaterState::initial(installability);
         let appearance = cx.observe_window_appearance(window, |_, _, cx| cx.notify());
+        let activation = cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if window.is_window_active() {
+                this.follow_current_offer(cx);
+            }
+        });
         Self {
             payload,
             work_dir,
@@ -71,6 +77,7 @@ impl UpdaterView {
             _busy_poll: None,
             _worker: None,
             _appearance: appearance,
+            _activation: activation,
         }
     }
 
@@ -114,6 +121,13 @@ impl UpdaterView {
         SharedString::new_static(self.lang.tr(key))
     }
 
+    /// The manual fallback follows the current offer first, so a stale window never opens an obsolete release.
+    fn open_manual_download(&mut self, cx: &mut Context<Self>) {
+        if self.follow_current_offer(cx) {
+            self.open_release_page(cx);
+        }
+    }
+
     fn open_release_page(&self, cx: &mut App) {
         let url = &self.payload.release.html_url;
         if is_https_browser_url(url) {
@@ -121,9 +135,36 @@ impl UpdaterView {
         }
     }
 
+    /// Re-reads the offer Dito selects now and follows it while nothing has started. Returns whether the release shown
+    /// still stands.
+    fn follow_current_offer(&mut self, cx: &mut Context<Self>) -> bool {
+        let current = read_current_offer(&offer_path(&self.work_dir));
+        let origin = Origin { main_pid: self.payload.main_pid, running: is_pid_alive(self.payload.main_pid) };
+        match follow_offer(&self.state, &self.payload.release, origin, current) {
+            OfferFollow::Keep => true,
+            OfferFollow::Show(release) => {
+                tracing::info!(version = %release.version, "following the update Dito now offers");
+                self.payload.release = *release;
+                if matches!(self.state, UpdaterState::Error { .. }) {
+                    self.state = UpdaterState::Available;
+                }
+                cx.notify();
+                false
+            }
+            OfferFollow::Close => {
+                tracing::info!("the Dito that opened this updater no longer offers its update; closing");
+                cx.quit();
+                false
+            }
+        }
+    }
+
     fn start_download(&mut self, cx: &mut Context<Self>) {
         // Never overlap two workers touching the same `.part` file or staging directory.
         if self._worker.is_some() {
+            return;
+        }
+        if !self.follow_current_offer(cx) {
             return;
         }
         self._busy_poll = None;
@@ -178,6 +219,7 @@ impl UpdaterView {
                             cx.quit();
                             return false;
                         }
+                        view.follow_current_offer(cx);
                         cx.notify();
                         false
                     }
@@ -208,6 +250,7 @@ impl UpdaterView {
                     cx.quit();
                 } else if matches!(view.state, UpdaterState::Downloading { cancelling: true, .. }) {
                     view.state = UpdaterState::Available;
+                    view.follow_current_offer(cx);
                     cx.notify();
                 }
             });
@@ -374,8 +417,13 @@ impl UpdaterView {
             .child(text(current, 13., FontWeight::NORMAL, p.muted).line_height(px(18.)))
             .child(text("→", 13., FontWeight::NORMAL, p.muted).line_height(px(18.)))
             .child(text(target, 13., FontWeight::SEMIBOLD, p.text).line_height(px(18.)));
-        if self.payload.release.prerelease {
-            version_row = version_row.child(status_chip(p, self.t(Tr::UpdaterPrerelease), StatusTone::Neutral));
+        let badge = match self.payload.release.channel {
+            UpdateChannel::Stable => None,
+            UpdateChannel::Beta => Some((Tr::UpdaterChannelBeta, StatusTone::Info)),
+            UpdateChannel::Alpha => Some((Tr::UpdaterChannelAlpha, StatusTone::WarningSolid)),
+        };
+        if let Some((label, tone)) = badge {
+            version_row = version_row.child(status_chip(p, self.t(label), tone));
         }
 
         let header = self.header_band(
@@ -777,7 +825,7 @@ impl UpdaterView {
                 &self.t(Tr::UpdaterDownloadOnGithub),
                 BtnKind::Primary,
                 None,
-                cbk(cx, |this: &mut Self, _, cx| this.open_release_page(cx)),
+                cbk(cx, |this: &mut Self, _, cx| this.open_manual_download(cx)),
             ));
 
         self.shell(p, header, self.body_pane(notice, footer))
@@ -812,7 +860,7 @@ impl UpdaterView {
                 &self.t(Tr::UpdaterManualDownload),
                 BtnKind::Secondary,
                 None,
-                cbk(cx, |this: &mut Self, _, cx| this.open_release_page(cx)),
+                cbk(cx, |this: &mut Self, _, cx| this.open_manual_download(cx)),
             ))
             .child(
                 div()

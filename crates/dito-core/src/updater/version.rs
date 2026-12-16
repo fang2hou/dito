@@ -1,9 +1,12 @@
 use semver::Version;
 
-use super::types::{AvailableRelease, GitHubAsset, GitHubRelease};
+use std::cmp::Ordering;
+
+use super::client::is_allowed_url;
+use super::types::{AvailableRelease, ManifestRelease, ReleaseManifest};
+use crate::config::UpdateChannel;
 
 const ASSET_SUFFIX: &str = "-macos-arm64.dmg";
-const CHECKSUMS_ASSET: &str = "SHA256SUMS.txt";
 const MAX_NOTE_LINES: usize = 5;
 
 /// The version this binary was built as. `Info.plist` carries only the numeric form, so it is never the source.
@@ -11,64 +14,58 @@ pub fn current_version() -> Version {
     Version::parse(env!("CARGO_PKG_VERSION")).expect("the workspace version is SemVer")
 }
 
-pub fn is_prerelease_version(ver: &str) -> bool {
-    parse_release_tag(ver).is_some_and(|version| !version.pre.is_empty())
-}
-
 /// Accepts `v1.2.3` and `1.2.3`; anything else that is not SemVer 2.0.0 is not a release tag.
 pub fn parse_release_tag(tag: &str) -> Option<Version> {
     Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
 }
 
+/// The entry of highest SemVer precedence among the channels `channel` accepts that is strictly newer than `current`,
+/// so switching to a more stable channel never offers a downgrade. Build metadata has no precedence, so `1.0.0+mirror`
+/// is not newer than `1.0.0`. An entry is skipped before ranking when its version is not SemVer, its prerelease label
+/// belongs to another channel than the one it is listed under, or it cannot be installed, so it never hides an
+/// installable release of another accepted channel.
 pub fn select_latest_update(
     current: &Version,
-    releases: &[GitHubRelease],
-    include_prereleases: bool,
+    manifest: &ReleaseManifest,
+    channel: UpdateChannel,
 ) -> Option<AvailableRelease> {
-    releases
-        .iter()
-        .filter(|release| !release.draft)
-        .filter_map(|release| Some((parse_release_tag(&release.tag_name)?, release)))
-        .filter(|(version, release)| include_prereleases || (!release.prerelease && version.pre.is_empty()))
-        .filter(|(version, _)| version > current)
-        .filter_map(|(version, release)| Some((version, release, dmg_asset(release)?)))
-        .max_by(|(a, ..), (b, ..)| a.cmp(b))
-        .map(|(version, release, asset)| available(version, release, asset))
+    UpdateChannel::ALL
+        .into_iter()
+        .filter(|&listed| channel.accepts(listed))
+        .filter_map(|listed| {
+            let release = manifest.channels.get(listed)?;
+            let version = parse_release_tag(&release.version)?;
+            (UpdateChannel::of_version(&version) == listed && is_installable(release))
+                .then_some((version, listed, release))
+        })
+        .filter(|(version, ..)| version.cmp_precedence(current) == Ordering::Greater)
+        .max_by(|(a, ..), (b, ..)| a.cmp_precedence(b))
+        .map(|(version, listed, release)| available(version, listed, release))
 }
 
-fn dmg_asset(release: &GitHubRelease) -> Option<&GitHubAsset> {
-    let preferred = format!("Dito-{}{ASSET_SUFFIX}", release.tag_name);
-    release
-        .assets
-        .iter()
-        .find(|asset| asset.name == preferred)
-        .or_else(|| release.assets.iter().find(|asset| asset.name.ends_with(ASSET_SUFFIX)))
+/// An arm64 disk image at a URL the downloader accepts, and a SHA-256 to check it against: a well-formed digest, or a
+/// checksum file at an accepted URL. The download repeats these checks.
+fn is_installable(release: &ManifestRelease) -> bool {
+    let asset = &release.asset;
+    let checksum = asset.sha256.as_deref().is_some_and(is_sha256_hex)
+        || release.checksums_url.as_deref().is_some_and(is_allowed_url);
+    asset.name.ends_with(ASSET_SUFFIX) && is_allowed_url(&asset.url) && checksum
 }
 
-fn available(version: Version, release: &GitHubRelease, asset: &GitHubAsset) -> AvailableRelease {
+fn available(version: Version, channel: UpdateChannel, release: &ManifestRelease) -> AvailableRelease {
     AvailableRelease {
         version: version.to_string(),
-        tag: release.tag_name.clone(),
-        prerelease: release.prerelease || !version.pre.is_empty(),
+        tag: release.tag.clone(),
+        channel,
         html_url: release.html_url.clone(),
         published_at: release.published_at.clone(),
-        notes: release.body.as_deref().map(note_lines).unwrap_or_default(),
-        asset_name: asset.name.clone(),
-        asset_url: asset.browser_download_url.clone(),
-        asset_size: asset.size,
-        sha256: asset.digest.as_deref().and_then(parse_digest),
-        checksums_url: release
-            .assets
-            .iter()
-            .find(|candidate| candidate.name == CHECKSUMS_ASSET)
-            .map(|candidate| candidate.browser_download_url.clone()),
+        notes: note_lines(&release.notes),
+        asset_name: release.asset.name.clone(),
+        asset_url: release.asset.url.clone(),
+        asset_size: release.asset.size,
+        sha256: release.asset.sha256.as_deref().filter(|hex| is_sha256_hex(hex)).map(str::to_ascii_lowercase),
+        checksums_url: release.checksums_url.clone(),
     }
-}
-
-/// `sha256:<64 hex>` in either case, returned in lowercase.
-pub(crate) fn parse_digest(digest: &str) -> Option<String> {
-    let (algorithm, hex) = digest.trim().split_once(':')?;
-    (algorithm.eq_ignore_ascii_case("sha256") && is_sha256_hex(hex)).then(|| hex.to_ascii_lowercase())
 }
 
 pub(crate) fn is_sha256_hex(text: &str) -> bool {
@@ -93,36 +90,42 @@ fn clean_note_line(line: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::updater::types::{MANIFEST_SCHEMA, ManifestAsset, ManifestChannels};
 
     const DIGEST: &str = "ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789";
 
-    fn release(tag: &str, prerelease: bool) -> GitHubRelease {
-        GitHubRelease {
-            tag_name: tag.into(),
-            draft: false,
-            prerelease,
-            body: None,
-            html_url: format!("https://github.com/fang2hou/dito/releases/tag/{tag}"),
+    fn entry(version: &str) -> ManifestRelease {
+        let tag = format!("v{version}");
+        ManifestRelease {
+            version: version.into(),
+            tag: tag.clone(),
             published_at: None,
-            assets: vec![
-                GitHubAsset {
-                    name: format!("Dito-{tag}-macos-arm64.dmg"),
-                    browser_download_url: format!("https://example.com/{tag}.dmg"),
-                    size: 42,
-                    digest: None,
-                },
-                GitHubAsset {
-                    name: CHECKSUMS_ASSET.into(),
-                    browser_download_url: format!("https://example.com/{tag}/SHA256SUMS.txt"),
-                    size: 100,
-                    digest: None,
-                },
-            ],
+            html_url: format!("https://github.com/fang2hou/dito/releases/tag/{tag}"),
+            notes: String::new(),
+            asset: ManifestAsset {
+                name: format!("Dito-{tag}-macos-arm64.dmg"),
+                url: format!("https://example.com/{tag}.dmg"),
+                size: 42,
+                sha256: None,
+            },
+            checksums_url: Some(format!("https://example.com/{tag}/SHA256SUMS.txt")),
+        }
+    }
+
+    fn manifest(stable: Option<&str>, beta: Option<&str>, alpha: Option<&str>) -> ReleaseManifest {
+        ReleaseManifest {
+            schema: MANIFEST_SCHEMA,
+            generated_at: None,
+            channels: ManifestChannels { stable: stable.map(entry), beta: beta.map(entry), alpha: alpha.map(entry) },
         }
     }
 
     fn v(text: &str) -> Version {
         Version::parse(text).unwrap()
+    }
+
+    fn pick(current: &str, manifest: &ReleaseManifest, channel: UpdateChannel) -> Option<String> {
+        select_latest_update(&v(current), manifest, channel).map(|release| release.version)
     }
 
     #[test]
@@ -134,81 +137,97 @@ mod tests {
         for junk in ["vv1.0.0", "V1.0.0", "v1.0", "nightly", " v1.0.0", ""] {
             assert_eq!(parse_release_tag(junk), None, "{junk}");
         }
-        assert!(is_prerelease_version("1.0.0-alpha.1") && is_prerelease_version("v2.0.0-rc.1"));
-        assert!(!is_prerelease_version("1.0.0") && !is_prerelease_version("garbage"));
         assert_eq!(current_version().to_string(), env!("CARGO_PKG_VERSION"));
     }
 
     #[test]
-    fn the_highest_newer_installable_release_wins() {
-        let mut no_dmg = release("v1.0.0-alpha.12", true);
-        no_dmg.assets.retain(|asset| !asset.name.ends_with(ASSET_SUFFIX));
-        let mut draft = release("v1.0.0-alpha.11", true);
-        draft.draft = true;
-        let releases = vec![
-            release("v1.0.0-alpha.2", true),
-            release("v1.0.0-alpha.10", true),
-            release("v1.0.0-alpha.9", true),
-            draft,
-            no_dmg,
-            release("not-a-version", false),
-            release("v0.9.0", false),
-        ];
-        let picked = select_latest_update(&v("1.0.0-alpha.1"), &releases, true).unwrap();
-        assert_eq!((picked.version.as_str(), picked.tag.as_str()), ("1.0.0-alpha.10", "v1.0.0-alpha.10"));
-        assert!(picked.prerelease);
-        assert_eq!(picked.checksums_url.as_deref(), Some("https://example.com/v1.0.0-alpha.10/SHA256SUMS.txt"));
-        assert_eq!(select_latest_update(&v("1.0.0-alpha.10"), &releases, true), None, "only strictly newer");
+    fn each_channel_picks_the_highest_release_it_accepts() {
+        use UpdateChannel::{Alpha, Beta, Stable};
+        let all = manifest(Some("1.0.0"), Some("1.0.1-beta.2"), Some("1.0.1-alpha.1024"));
+        assert_eq!(pick("1.0.0-alpha.412", &all, Alpha).as_deref(), Some("1.0.1-beta.2"), "beta outranks alpha");
+        assert_eq!(pick("1.0.0-alpha.412", &all, Beta).as_deref(), Some("1.0.1-beta.2"));
+        assert_eq!(pick("1.0.0-alpha.412", &all, Stable).as_deref(), Some("1.0.0"));
+
+        let newer_alpha = manifest(Some("1.0.0"), Some("1.0.1-beta.2"), Some("1.0.2-alpha.1100"));
+        let picked = select_latest_update(&v("1.0.0"), &newer_alpha, Alpha).unwrap();
+        assert_eq!((picked.version.as_str(), picked.channel), ("1.0.2-alpha.1100", Alpha));
+        assert_eq!(picked.tag, "v1.0.2-alpha.1100");
+        assert_eq!(picked.checksums_url.as_deref(), Some("https://example.com/v1.0.2-alpha.1100/SHA256SUMS.txt"));
+        assert_eq!(select_latest_update(&v("1.0.0"), &newer_alpha, Beta).unwrap().channel, Beta);
     }
 
     #[test]
-    fn stable_channel_skips_prereleases_by_flag_or_by_tag() {
-        let releases = vec![release("v1.1.0-beta.1", false), release("v1.2.0", true), release("v1.0.1", false)];
-        let stable = select_latest_update(&v("1.0.0"), &releases, false).unwrap();
-        assert_eq!(stable.version, "1.0.1");
-        assert!(!stable.prerelease);
-        let all = select_latest_update(&v("1.0.0"), &releases, true).unwrap();
-        assert_eq!(all.version, "1.2.0");
-        assert!(all.prerelease, "the GitHub flag marks it even without a prerelease tag");
-        assert_eq!(select_latest_update(&v("1.0.1"), &releases, false), None);
+    fn a_more_stable_channel_never_offers_a_downgrade() {
+        use UpdateChannel::{Beta, Stable};
+        let all = manifest(Some("1.0.0"), Some("1.0.1-beta.2"), Some("1.0.1-alpha.1024"));
+        assert_eq!(pick("1.0.2-alpha.5", &all, Stable), None);
+        assert_eq!(pick("1.0.2-alpha.5", &all, Beta), None);
+        assert_eq!(pick("1.0.1-beta.2", &all, Beta), None, "only strictly newer");
+        assert_eq!(pick("1.0.1-alpha.1024", &all, Stable), None);
+        assert_eq!(pick("1.0.1-alpha.1024", &all, Beta).as_deref(), Some("1.0.1-beta.2"), "beta sorts after alpha");
     }
 
     #[test]
-    fn the_named_disk_image_is_preferred_over_another_arm64_image() {
-        let mut picked = release("v2.0.0", false);
-        picked.assets.insert(
-            0,
-            GitHubAsset {
-                name: "Dito-debug-macos-arm64.dmg".into(),
-                browser_download_url: "https://example.com/debug.dmg".into(),
-                size: 1,
-                digest: None,
-            },
-        );
-        let chosen = select_latest_update(&v("1.0.0"), &[picked.clone()], false).unwrap();
-        assert_eq!(chosen.asset_name, "Dito-v2.0.0-macos-arm64.dmg");
-        picked.assets.retain(|asset| asset.name != "Dito-v2.0.0-macos-arm64.dmg");
-        let fallback = select_latest_update(&v("1.0.0"), &[picked], false).unwrap();
-        assert_eq!(fallback.asset_name, "Dito-debug-macos-arm64.dmg");
+    fn missing_channels_and_mislabeled_entries_are_skipped() {
+        use UpdateChannel::{Alpha, Stable};
+        let only_alpha = manifest(None, None, Some("1.0.1-alpha.5"));
+        assert_eq!(pick("1.0.0", &only_alpha, Stable), None);
+        assert_eq!(pick("1.0.0", &only_alpha, Alpha).as_deref(), Some("1.0.1-alpha.5"));
+        assert_eq!(pick("1.0.0", &manifest(None, None, None), Alpha), None);
+
+        let mut mislabeled = manifest(Some("2.0.0-alpha.1"), None, Some("not-a-version"));
+        assert_eq!(pick("1.0.0", &mislabeled, Alpha), None);
+        mislabeled.channels.beta = Some(entry("1.5.0-rc.1"));
+        let rc = select_latest_update(&v("1.0.0"), &mislabeled, Alpha).unwrap();
+        assert_eq!((rc.version.as_str(), rc.channel), ("1.5.0-rc.1", UpdateChannel::Beta));
+    }
+
+    #[test]
+    fn build_metadata_never_makes_an_equal_version_newer() {
+        let mirrored = manifest(Some("1.0.0+mirror"), None, None);
+        assert_eq!(pick("1.0.0", &mirrored, UpdateChannel::Stable), None);
+        assert_eq!(pick("1.0.0+local", &mirrored, UpdateChannel::Stable), None);
+        assert_eq!(pick("0.9.0", &mirrored, UpdateChannel::Stable).as_deref(), Some("1.0.0+mirror"));
+    }
+
+    #[test]
+    fn an_uninstallable_entry_never_hides_an_installable_one() {
+        let usable = |m: &ReleaseManifest| pick("0.9.0", m, UpdateChannel::Beta);
+        let mut all = manifest(Some("1.0.0"), Some("1.1.0-beta.1"), None);
+        assert_eq!(usable(&all).as_deref(), Some("1.1.0-beta.1"));
+
+        all.channels.beta.as_mut().unwrap().asset.url = "http://example.com/beta.dmg".into();
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "refused download URL");
+
+        all = manifest(Some("1.0.0"), Some("1.1.0-beta.1"), None);
+        all.channels.beta.as_mut().unwrap().asset.name = "Dito-v1.1.0-beta.1-macos-x86_64.dmg".into();
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "not an arm64 disk image");
+
+        all = manifest(Some("1.0.0"), Some("1.1.0-beta.1"), None);
+        all.channels.beta.as_mut().unwrap().checksums_url = None;
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "no checksum at all");
+        all.channels.beta.as_mut().unwrap().asset.sha256 = Some("abc".into());
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "a malformed digest is no checksum");
+        all.channels.beta.as_mut().unwrap().checksums_url = Some("file:///tmp/SHA256SUMS.txt".into());
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "refused checksum URL");
+        all.channels.beta.as_mut().unwrap().asset.sha256 = Some(DIGEST.into());
+        assert_eq!(usable(&all).as_deref(), Some("1.1.0-beta.1"), "a digest alone is enough");
     }
 
     #[test]
     fn digests_and_notes_are_extracted() {
-        let mut with_digest = release("v2.0.0", false);
-        with_digest.assets[0].digest = Some(format!("sha256:{DIGEST}"));
-        with_digest.body = Some(
+        let mut with_digest = manifest(Some("2.0.0"), None, None);
+        let stable = with_digest.channels.stable.as_mut().unwrap();
+        stable.asset.sha256 = Some(DIGEST.into());
+        stable.notes =
             "## What's new\r\n\r\n- Faster polish\n---\n* **Fixed** the HUD\n  - Nested item\n\n### Fixes\nPlain line"
-                .into(),
-        );
-        let picked = select_latest_update(&v("1.0.0"), &[with_digest], false).unwrap();
+                .into();
+        let picked = select_latest_update(&v("1.0.0"), &with_digest, UpdateChannel::Stable).unwrap();
         assert_eq!(picked.sha256.as_deref(), Some(DIGEST.to_ascii_lowercase().as_str()));
         assert_eq!(picked.notes, ["What's new", "Faster polish", "**Fixed** the HUD", "Nested item", "Fixes"]);
 
-        assert_eq!(parse_digest(&format!("SHA256:{DIGEST}")), Some(DIGEST.to_ascii_lowercase()));
-        let bad =
-            ["sha256:abc".to_owned(), format!("sha512:{DIGEST}"), format!("sha256:{}g", &DIGEST[1..]), DIGEST.into()];
-        for bad in bad {
-            assert_eq!(parse_digest(&bad), None, "{bad}");
-        }
+        with_digest.channels.stable.as_mut().unwrap().asset.sha256 = Some("abc".into());
+        let short = select_latest_update(&v("1.0.0"), &with_digest, UpdateChannel::Stable).unwrap();
+        assert_eq!(short.sha256, None, "a malformed digest falls back to SHA256SUMS.txt");
     }
 }

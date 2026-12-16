@@ -32,7 +32,7 @@ pub use error::ConfigError;
 pub use escalation::{PolishEscalation, TextModelRef};
 pub use general::{
     Appearance, DEFAULT_SHORTCUT, DEFAULT_TOOLS_SHORTCUT, DisplayLanguage, General, InsertMethod, MusicMuteMode,
-    PreferredLanguage, RecordMode,
+    PreferredLanguage, RecordMode, UpdateChannel,
 };
 pub use hud::HudPosition;
 pub use local_api::{DEFAULT_LOCAL_API_PORT, LocalApiSettings};

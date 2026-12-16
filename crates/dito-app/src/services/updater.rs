@@ -7,16 +7,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dito_core::config::ConfigStore;
+use dito_core::config::{ConfigStore, UpdateChannel};
 use dito_core::controller::{DictationHandle, HudState};
 use dito_core::transcription::{SessionState, TranscriptionHandle, TranscriptionStatus};
 use dito_core::updater::{
-    AvailableRelease, GitHubRelease, UpdateError, UpdaterLaunchPayload, cache, cache_path, current_version,
-    default_feed_url, fetch_releases, select_latest_update, updater_http_client, write_atomically,
+    AvailableRelease, CurrentOffer, ReleaseManifest, UpdateError, UpdaterLaunchPayload, cache, cache_path,
+    current_version, default_feed_url, fetch_manifest, offer_path, select_latest_update, updater_http_client,
+    write_atomically, write_current_offer,
 };
 use dito_platform::updater::{
-    activate_app, busy_path, clear_busy_state, current_app_bundle_path, is_pid_alive, spawn_detached_updater,
-    write_busy_state,
+    HelperInstance, activate_app, busy_path, clear_busy_state, current_app_bundle_path, helper_lock_path,
+    running_helper, spawn_detached_updater, write_busy_state,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -53,7 +54,9 @@ impl UpdateSnapshot {
 struct UpdaterInner {
     next_check_id: u64,
     in_flight: Option<(u64, CancellationToken)>,
-    last_releases: Option<Vec<GitHubRelease>>,
+    last_manifest: Option<ReleaseManifest>,
+    /// The channel changed while a check was in flight; a silent failure of that check still applies it.
+    channel_changed_in_flight: bool,
 }
 
 pub struct UpdaterService {
@@ -62,9 +65,8 @@ pub struct UpdaterService {
     rt: tokio::runtime::Handle,
     tx: watch::Sender<UpdateSnapshot>,
     /// Single synchronization boundary shared by check starts, check commits, and preference refreshes so
-    /// `include_prereleases` is always read and published atomically with `in_flight` and `last_releases`.
+    /// the update channel is always read and published atomically with `in_flight` and `last_manifest`.
     state: Mutex<UpdaterInner>,
-    helper_pid: Mutex<Option<u32>>,
     busy_stop: CancellationToken,
     /// Serializes busy-file writes with quit cleanup (`true` once stopped) so a late write can never recreate the file.
     busy_stopped: Arc<Mutex<bool>>,
@@ -72,17 +74,20 @@ pub struct UpdaterService {
 
 impl UpdaterService {
     pub fn new(data_dir: PathBuf, cfg: Arc<ConfigStore>, rt: tokio::runtime::Handle) -> Arc<Self> {
+        // An offer recorded by an earlier run is no longer this run's choice: an unstarted helper it left closes on
+        // its next activation, while one that already started keeps its release.
         let (tx, _) = watch::channel(UpdateSnapshot::Idle);
-        Arc::new(Self {
+        let service = Arc::new(Self {
             data_dir,
             cfg,
             rt,
             tx,
             state: Mutex::new(UpdaterInner::default()),
-            helper_pid: Mutex::new(None),
             busy_stop: CancellationToken::new(),
             busy_stopped: Arc::new(Mutex::new(false)),
-        })
+        });
+        let _ = service.record_offer(None);
+        service
     }
 
     pub fn subscribe(&self) -> watch::Receiver<UpdateSnapshot> {
@@ -139,20 +144,20 @@ impl UpdaterService {
 
         self.rt.spawn(async move {
             let result = match updater_http_client() {
-                Ok(client) => fetch_releases(&client, feed_url.as_deref(), &cache_file, &cancel).await,
+                Ok(client) => fetch_manifest(&client, feed_url.as_deref(), &cache_file, &cancel).await,
                 Err(error) => Err(UpdateError::Network(error.to_string())),
             };
             this.commit_check_result(check_id, &cancel, result, silent);
         });
     }
 
-    /// Commits a finished check under `self.state`, reading the live `include_prereleases` preference inside the lock
-    /// so a toggle that happened while the check was in flight cannot be overwritten by a stale value.
+    /// Commits a finished check under `self.state`, reading the live channel inside the lock so a channel change made
+    /// while the check was in flight cannot be overwritten by a stale value.
     fn commit_check_result(
         &self,
         check_id: u64,
         cancel: &CancellationToken,
-        result: Result<Vec<GitHubRelease>, UpdateError>,
+        result: Result<ReleaseManifest, UpdateError>,
         silent: bool,
     ) {
         let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -160,25 +165,27 @@ impl UpdaterService {
             return;
         }
         inner.in_flight = None;
+        let channel_changed = std::mem::take(&mut inner.channel_changed_in_flight);
 
         match result {
-            Ok(releases) => {
-                let include_prereleases =
-                    self.cfg.get().general.effective_include_prereleases(env!("CARGO_PKG_VERSION"));
-                let next = match select_latest_update(&current_version(), &releases, include_prereleases) {
+            Ok(manifest) => {
+                let next = match select_latest_update(&current_version(), &manifest, self.channel()) {
                     Some(release) => {
                         tracing::info!(version = %release.version, "update available");
                         UpdateSnapshot::Available(Box::new(release))
                     }
                     None => UpdateSnapshot::UpToDate,
                 };
-                inner.last_releases = Some(releases);
-                self.tx.send_replace(next);
+                inner.last_manifest = Some(manifest);
+                self.publish(next, silent);
             }
             Err(UpdateError::Cancelled) => {}
             Err(error) => {
                 if silent {
                     tracing::debug!("background update check skipped: {error}");
+                    if channel_changed {
+                        self.reevaluate(&inner, true);
+                    }
                 } else {
                     tracing::warn!("update check failed: {error}");
                     self.tx.send_replace(UpdateSnapshot::Error(error));
@@ -187,37 +194,94 @@ impl UpdaterService {
         }
     }
 
-    /// Re-evaluates the latest known releases against the newly persisted `include_prereleases` preference under
-    /// `self.state`. If a check is in flight, it shares the same lock and will read the updated config on commit.
-    pub fn on_prerelease_preference_changed(&self) {
-        let inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.in_flight.is_some() {
-            return;
+    fn channel(&self) -> UpdateChannel {
+        self.cfg.get().general.effective_update_channel(&current_version())
+    }
+
+    /// Saves `channel` only once the offer it selects is recorded, so Settings and an open helper never disagree. When
+    /// the offer or the setting cannot be written, the saved channel stays as it was and Settings shows the error. A
+    /// check in flight reads the saved channel on commit, or applies it to the last manifest when it fails silently.
+    pub fn select_channel(&self, channel: UpdateChannel) -> Result<(), UpdateError> {
+        let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let next = self.evaluate(&inner, channel);
+        let offer = match &next {
+            Some(next) => Some(next.available().cloned()),
+            None if inner.in_flight.is_none() => Some(self.snapshot().available().cloned()),
+            None => None,
+        };
+        if let Some(offer) = offer
+            && let Err(error) = self.record_offer(offer.as_ref())
+        {
+            let error = UpdateError::from(error);
+            self.tx.send_replace(UpdateSnapshot::Error(error.clone()));
+            return Err(error);
         }
-        let include_prereleases = self.cfg.get().general.effective_include_prereleases(env!("CARGO_PKG_VERSION"));
-        let disk_releases = if inner.last_releases.is_none() {
+        if let Err(error) = self.cfg.update(|c| c.general.update_channel = Some(channel)) {
+            tracing::warn!("could not save the update channel: {error:#}");
+            let _ = self.record_offer(self.snapshot().available());
+            let error = UpdateError::Io(format!("{error:#}"));
+            self.tx.send_replace(UpdateSnapshot::Error(error.clone()));
+            return Err(error);
+        }
+        if inner.in_flight.is_some() {
+            inner.channel_changed_in_flight = true;
+        } else if let Some(next) = next {
+            self.tx.send_replace(next);
+        }
+        Ok(())
+    }
+
+    /// The saved channel applied to the last manifest of this feed.
+    fn reevaluate(&self, inner: &UpdaterInner, silent: bool) {
+        if let Some(next) = self.evaluate(inner, self.channel()) {
+            self.publish(next, silent);
+        }
+    }
+
+    /// What `channel` offers from the last manifest of this feed, from memory or the disk cache. Without a manifest an
+    /// offer the channel does not accept is dropped; `None` keeps the snapshot as it is.
+    fn evaluate(&self, inner: &UpdaterInner, channel: UpdateChannel) -> Option<UpdateSnapshot> {
+        let disk_manifest = if inner.last_manifest.is_none() {
             default_feed_url().and_then(|feed_url| {
-                cache::load(&cache_path(&self.data_dir)).filter(|c| c.feed_url == feed_url).map(|c| c.releases)
+                cache::load(&cache_path(&self.data_dir)).filter(|c| c.feed_url == feed_url).map(|c| c.manifest)
             })
         } else {
             None
         };
-        let known_releases = inner.last_releases.as_deref().or(disk_releases.as_deref());
-        if let Some(releases) = known_releases {
-            let next = match select_latest_update(&current_version(), releases, include_prereleases) {
+        if let Some(manifest) = inner.last_manifest.as_ref().or(disk_manifest.as_ref()) {
+            return Some(match select_latest_update(&current_version(), manifest, channel) {
                 Some(release) => UpdateSnapshot::Available(Box::new(release)),
                 None => UpdateSnapshot::UpToDate,
-            };
-            self.tx.send_replace(next);
+            });
+        }
+        let current = self.tx.borrow();
+        current.available().is_some_and(|release| !channel.accepts(release.channel)).then_some(UpdateSnapshot::Idle)
+    }
+
+    /// Publishes a check result after recording its offer for an open helper to follow. When the record cannot be
+    /// written, Settings and the helper would disagree, so the result counts as a failed check: an explicit one shows
+    /// the error and a silent one leaves the snapshot as it was.
+    fn publish(&self, next: UpdateSnapshot, silent: bool) {
+        if let Err(error) = self.record_offer(next.available()) {
+            if !silent {
+                self.tx.send_replace(UpdateSnapshot::Error(error.into()));
+            }
             return;
         }
-        let current_snapshot = self.tx.borrow().clone();
-        if !include_prereleases
-            && let Some(release) = current_snapshot.available()
-            && release.prerelease
-        {
-            self.tx.send_replace(UpdateSnapshot::Idle);
-        }
+        self.tx.send_replace(next);
+    }
+
+    /// Records this run as the publisher, so a helper another Dito run opened never acts on it. Called with `None` at
+    /// startup: an unstarted helper left by an earlier run then closes on its next activation.
+    fn record_offer(&self, release: Option<&AvailableRelease>) -> std::io::Result<()> {
+        let path = offer_path(&self.work_dir());
+        let offer = CurrentOffer { publisher_pid: std::process::id(), release: release.cloned() };
+        write_current_offer(&path, &offer)
+            .inspect_err(|error| tracing::warn!(path = %path.display(), "could not record the update offer: {error}"))
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        self.data_dir.join("updater")
     }
 
     /// Launches `Contents/Helpers/dito-updater` detached from the app bundle, or focuses an already-open helper window.
@@ -225,14 +289,19 @@ impl UpdaterService {
         let Some(release) = self.snapshot().available().cloned() else {
             return;
         };
-        {
-            let mut pid_slot = self.helper_pid.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pid) = *pid_slot {
-                if is_pid_alive(pid) {
-                    let _ = activate_app(pid);
-                    return;
+        let work_dir = self.work_dir();
+        // An open helper re-reads the current offer when it becomes active, so focusing it is enough.
+        match running_helper(&helper_lock_path(&work_dir)) {
+            Ok(HelperInstance::NotRunning) => {}
+            Ok(HelperInstance::Running(pid)) => {
+                if !activate_app(pid) {
+                    tracing::warn!(pid, "could not bring the open updater to the front");
                 }
-                *pid_slot = None;
+                return;
+            }
+            Err(error) => {
+                tracing::warn!("could not check for an open updater: {error}");
+                return;
             }
         }
 
@@ -246,7 +315,6 @@ impl UpdaterService {
         };
 
         let target_app = bundle.or(exe).unwrap_or_default();
-        let work_dir = self.data_dir.join("updater");
         let cfg = self.cfg.get();
         let payload = UpdaterLaunchPayload {
             release,
@@ -267,7 +335,6 @@ impl UpdaterService {
         let log_path = work_dir.join("updater.log");
         match spawn_detached_updater(&helper_src, &work_dir, &args, &log_path) {
             Ok(pid) => {
-                *self.helper_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
                 tracing::info!(pid, helper = %helper_src.display(), "launched standalone updater");
             }
             Err(error) => {
@@ -399,27 +466,31 @@ fn is_busy(hud: &HudState, session: &SessionState) -> bool {
 mod tests {
     use dito_core::config::RecordMode;
     use dito_core::store::Sources;
-    use dito_core::updater::GitHubAsset;
+    use dito_core::updater::{MANIFEST_SCHEMA, ManifestAsset, ManifestChannels, ManifestRelease, read_current_offer};
     use dito_platform::updater::read_busy_state;
 
     use super::*;
 
-    fn sample_release(tag: &str, prerelease: bool) -> GitHubRelease {
-        GitHubRelease {
-            tag_name: tag.to_owned(),
-            draft: false,
-            prerelease,
-            body: Some("- Item".into()),
-            html_url: format!("https://github.com/fang2hou/dito/releases/tag/{tag}"),
+    fn alpha_manifest(version: &str) -> ReleaseManifest {
+        let tag = format!("v{version}");
+        let alpha = ManifestRelease {
+            version: version.to_owned(),
+            tag: tag.clone(),
             published_at: None,
-            assets: vec![GitHubAsset {
+            html_url: format!("https://github.com/fang2hou/dito/releases/tag/{tag}"),
+            notes: "- Item".into(),
+            asset: ManifestAsset {
                 name: format!("Dito-{tag}-macos-arm64.dmg"),
-                browser_download_url: format!(
-                    "https://github.com/fang2hou/dito/releases/download/{tag}/Dito-{tag}-macos-arm64.dmg"
-                ),
+                url: format!("https://github.com/fang2hou/dito/releases/download/{tag}/Dito-{tag}-macos-arm64.dmg"),
                 size: 1024,
-                digest: Some(format!("sha256:{}", "a".repeat(64))),
-            }],
+                sha256: Some("a".repeat(64)),
+            },
+            checksums_url: None,
+        };
+        ReleaseManifest {
+            schema: MANIFEST_SCHEMA,
+            generated_at: None,
+            channels: ManifestChannels { alpha: Some(alpha), ..ManifestChannels::default() },
         }
     }
 
@@ -544,15 +615,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prerelease_toggle_during_and_after_check_uses_live_saved_preference() {
+    async fn channel_change_during_and_after_check_uses_live_saved_channel() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
-        cfg.update(|c| c.general.include_prereleases = Some(false)).unwrap();
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
         let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
 
-        let releases = vec![sample_release("v9.0.0-alpha.1", true)];
-
-        // Simulate a check in flight when the user toggles include_prereleases on.
+        // Simulate a check in flight when the user switches to Alpha.
         let token = CancellationToken::new();
         {
             let mut inner = svc.state.lock().unwrap();
@@ -560,26 +629,142 @@ mod tests {
             inner.in_flight = Some((1, token.clone()));
             svc.tx.send_replace(UpdateSnapshot::Checking);
         }
-        cfg.update(|c| c.general.include_prereleases = Some(true)).unwrap();
-        svc.on_prerelease_preference_changed();
+        svc.select_channel(UpdateChannel::Alpha).unwrap();
         assert_eq!(svc.snapshot(), UpdateSnapshot::Checking);
 
         // A stale check id cannot commit over the active check.
-        svc.commit_check_result(99, &CancellationToken::new(), Ok(Vec::new()), false);
+        svc.commit_check_result(99, &CancellationToken::new(), Ok(alpha_manifest("9.0.0-alpha.2")), false);
         assert_eq!(svc.snapshot(), UpdateSnapshot::Checking);
 
-        // Committing the active check evaluates atomically against the latest saved preference (true).
-        svc.commit_check_result(1, &token, Ok(releases), false);
+        // Committing the active check evaluates atomically against the latest saved channel (Alpha).
+        svc.commit_check_result(1, &token, Ok(alpha_manifest("9.0.0-alpha.1")), false);
+        let offered = svc.snapshot().available().map(|r| (r.version.clone(), r.channel));
+        assert_eq!(offered, Some(("9.0.0-alpha.1".into(), UpdateChannel::Alpha)));
+
+        // Switching to a channel that does not accept it re-evaluates the stored manifest.
+        for channel in [UpdateChannel::Beta, UpdateChannel::Stable] {
+            svc.select_channel(channel).unwrap();
+            assert_eq!(svc.snapshot(), UpdateSnapshot::UpToDate, "{channel:?}");
+        }
+
+        // Switching back restores the available release without hitting the network.
+        svc.select_channel(UpdateChannel::Alpha).unwrap();
+        assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
+    }
+
+    #[tokio::test]
+    async fn a_channel_change_during_a_silently_failing_check_still_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        svc.state.lock().unwrap().last_manifest = Some(alpha_manifest("9.0.0-alpha.1"));
+        let start = |svc: &UpdaterService, id| {
+            let token = CancellationToken::new();
+            svc.state.lock().unwrap().in_flight = Some((id, token.clone()));
+            token
+        };
+
+        let token = start(&svc, 1);
+        svc.select_channel(UpdateChannel::Alpha).unwrap();
+        svc.commit_check_result(1, &token, Err(UpdateError::Network("timeout".into())), true);
         assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
 
-        // Toggling off after check completes immediately re-evaluates the stored release list.
-        cfg.update(|c| c.general.include_prereleases = Some(false)).unwrap();
-        svc.on_prerelease_preference_changed();
+        let token = start(&svc, 2);
+        svc.select_channel(UpdateChannel::Stable).unwrap();
+        svc.commit_check_result(2, &token, Err(UpdateError::Network("timeout".into())), false);
+        assert_eq!(
+            svc.snapshot(),
+            UpdateSnapshot::Error(UpdateError::Network("timeout".into())),
+            "a manual check reports"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_published_result_records_the_offer_for_the_helper() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        let path = offer_path(&svc.work_dir());
+        let current = || read_current_offer(&path).map(|offer| (offer.publisher_pid, offer.release));
+
+        let token = CancellationToken::new();
+        svc.state.lock().unwrap().in_flight = Some((1, token.clone()));
+        svc.commit_check_result(1, &token, Ok(alpha_manifest("9.0.0-alpha.1")), false);
+        let offered = svc.snapshot().available().cloned();
+        assert!(offered.is_some());
+        assert_eq!(current(), Some((std::process::id(), offered)));
+
+        let token = CancellationToken::new();
+        svc.state.lock().unwrap().in_flight = Some((2, token.clone()));
+        svc.commit_check_result(2, &token, Err(UpdateError::Network("timeout".into())), false);
+        assert!(current().unwrap().1.is_some(), "a failed check keeps the offer");
+
+        svc.select_channel(UpdateChannel::Stable).unwrap();
+        assert_eq!(current(), Some((std::process::id(), None)), "a channel that excludes it withdraws it");
+    }
+
+    #[tokio::test]
+    async fn a_new_run_withdraws_the_offer_an_earlier_run_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        let path = offer_path(&dir.path().join("updater"));
+        let earlier = select_latest_update(&current_version(), &alpha_manifest("9.0.0-alpha.1"), UpdateChannel::Alpha);
+        write_current_offer(&path, &CurrentOffer { publisher_pid: 1, release: earlier }).unwrap();
+        let _svc = UpdaterService::new(dir.path().to_path_buf(), cfg, tokio::runtime::Handle::current());
+        let reset = read_current_offer(&path).unwrap();
+        assert_eq!((reset.publisher_pid, reset.release), (std::process::id(), None));
+    }
+
+    #[tokio::test]
+    async fn an_offer_that_cannot_be_recorded_counts_as_a_failed_check() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("updater"), b"not a directory").unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        let commit = |id, silent| {
+            let token = CancellationToken::new();
+            svc.state.lock().unwrap().in_flight = Some((id, token.clone()));
+            svc.commit_check_result(id, &token, Ok(alpha_manifest("9.0.0-alpha.1")), silent);
+        };
+
+        commit(1, true);
+        assert_eq!(svc.snapshot(), UpdateSnapshot::Idle, "a silent check stays quiet");
+        commit(2, false);
+        assert!(matches!(svc.snapshot(), UpdateSnapshot::Error(UpdateError::Io(_))), "{:?}", svc.snapshot());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_channel_change_whose_offer_cannot_be_recorded_keeps_the_saved_channel() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        let token = CancellationToken::new();
+        svc.state.lock().unwrap().in_flight = Some((1, token.clone()));
+        svc.commit_check_result(1, &token, Ok(alpha_manifest("9.0.0-alpha.1")), false);
+        let path = offer_path(&svc.work_dir());
+        let alpha_offer = read_current_offer(&path).unwrap();
+        assert!(alpha_offer.release.is_some());
+
+        let updater_dir = svc.work_dir();
+        std::fs::set_permissions(&updater_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = svc.select_channel(UpdateChannel::Stable);
+        std::fs::set_permissions(&updater_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(matches!(result, Err(UpdateError::Io(_))), "{result:?}");
+        assert_eq!(cfg.get().general.update_channel, Some(UpdateChannel::Alpha), "the saved channel is unchanged");
+        assert_eq!(read_current_offer(&path), Some(alpha_offer), "the older offer is still the recorded one");
+        assert!(matches!(svc.snapshot(), UpdateSnapshot::Error(UpdateError::Io(_))));
+
+        svc.select_channel(UpdateChannel::Stable).unwrap();
+        assert_eq!(cfg.get().general.update_channel, Some(UpdateChannel::Stable));
+        assert_eq!(read_current_offer(&path).unwrap().release, None);
         assert_eq!(svc.snapshot(), UpdateSnapshot::UpToDate);
-
-        // Toggling back on restores the available prerelease without hitting the network.
-        cfg.update(|c| c.general.include_prereleases = Some(true)).unwrap();
-        svc.on_prerelease_preference_changed();
-        assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
     }
 }

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use dito_core::i18n::Tr;
-use dito_core::updater::UpdateError;
+use dito_core::updater::{AvailableRelease, CurrentOffer, UpdateError};
 use dito_platform::updater::{Installability, UnsupportedReason};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +79,55 @@ pub fn error_message_key(error: &UpdateError) -> Tr {
     }
 }
 
+/// What the helper does with the offer Dito selects now (`dito_core::updater::read_current_offer`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferFollow {
+    Keep,
+    Show(Box<AvailableRelease>),
+    /// Its Dito offers nothing any more, or the offer is no longer its Dito's; 20.12 has no up-to-date state, so the
+    /// window closes, which also frees the helper lock for the Dito that runs now.
+    Close,
+}
+
+/// The Dito that launched this helper, as named in its launch payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    pub main_pid: u32,
+    pub running: bool,
+}
+
+/// Only an offer the user has not started follows Dito: a running download, a staged update, an install or an install
+/// retry keeps its release. A failed download has not started anything and follows too. An idle helper whose Dito has
+/// quit, or whose offer another Dito run published, closes. An unreadable file keeps what is shown.
+pub fn follow_offer(
+    state: &UpdaterState,
+    shown: &AvailableRelease,
+    origin: Origin,
+    current: Option<CurrentOffer>,
+) -> OfferFollow {
+    let unstarted = matches!(
+        state,
+        UpdaterState::Available
+            | UpdaterState::NonReplaceable { .. }
+            | UpdaterState::Error { retry_target: RetryTarget::Download, .. }
+    );
+    if !unstarted {
+        return OfferFollow::Keep;
+    }
+    if !origin.running {
+        return OfferFollow::Close;
+    }
+    let Some(current) = current else { return OfferFollow::Keep };
+    if current.publisher_pid != origin.main_pid {
+        return OfferFollow::Close;
+    }
+    match current.release {
+        Some(release) if release == *shown => OfferFollow::Keep,
+        Some(release) => OfferFollow::Show(Box::new(release)),
+        None => OfferFollow::Close,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +179,96 @@ mod tests {
         assert_eq!(error_message_key(&UpdateError::QuitTimeout), Tr::UpdaterErrorQuitTimeout);
         assert_eq!(error_message_key(&UpdateError::SwapRolledBack("rename".into())), Tr::UpdaterErrorRollback);
         assert_eq!(error_message_key(&UpdateError::SwapFailed("disk".into())), Tr::UpdaterErrorGeneric);
+    }
+
+    fn release(version: &str, sha256: &str) -> AvailableRelease {
+        AvailableRelease {
+            version: version.into(),
+            tag: format!("v{version}"),
+            channel: dito_core::config::UpdateChannel::Alpha,
+            html_url: String::new(),
+            published_at: None,
+            notes: Vec::new(),
+            asset_name: format!("Dito-v{version}-macos-arm64.dmg"),
+            asset_url: format!("https://example.com/v{version}.dmg"),
+            asset_size: 1,
+            sha256: Some(sha256.repeat(64)),
+            checksums_url: None,
+        }
+    }
+
+    const DITO: Origin = Origin { main_pid: 100, running: true };
+
+    fn from(publisher_pid: u32, release: Option<&AvailableRelease>) -> Option<CurrentOffer> {
+        Some(CurrentOffer { publisher_pid, release: release.cloned() })
+    }
+
+    #[test]
+    fn an_unstarted_offer_follows_the_one_its_dito_selects() {
+        let shown = release("1.0.1-alpha.5", "a");
+        let available = UpdaterState::Available;
+        assert_eq!(follow_offer(&available, &shown, DITO, from(100, Some(&shown))), OfferFollow::Keep);
+        assert_eq!(follow_offer(&available, &shown, DITO, None), OfferFollow::Keep, "no readable file");
+        let beta = release("1.0.1-beta.1", "b");
+        assert_eq!(follow_offer(&available, &shown, DITO, from(100, Some(&beta))), OfferFollow::Show(Box::new(beta)));
+        let reuploaded = release("1.0.1-alpha.5", "c");
+        assert_eq!(
+            follow_offer(&available, &shown, DITO, from(100, Some(&reuploaded))),
+            OfferFollow::Show(Box::new(reuploaded)),
+            "the same version with another asset digest is another offer"
+        );
+        assert_eq!(follow_offer(&available, &shown, DITO, from(100, None)), OfferFollow::Close);
+        let manual = UpdaterState::NonReplaceable { reason: UnsupportedReason::DebugBuild };
+        assert_eq!(follow_offer(&manual, &shown, DITO, from(100, None)), OfferFollow::Close);
+        let failed_download =
+            UpdaterState::Error { error: UpdateError::Network("x".into()), retry_target: RetryTarget::Download };
+        assert_eq!(follow_offer(&failed_download, &shown, DITO, from(100, None)), OfferFollow::Close);
+    }
+
+    #[test]
+    fn an_idle_helper_of_another_dito_run_closes_and_a_started_one_keeps_its_release() {
+        let shown = release("1.0.1-alpha.5", "a");
+        let newer = release("1.0.1-alpha.6", "e");
+        let republished = from(200, Some(&newer));
+        assert_eq!(follow_offer(&UpdaterState::Available, &shown, DITO, republished.clone()), OfferFollow::Close);
+        assert_eq!(
+            follow_offer(&UpdaterState::Available, &shown, DITO, from(200, Some(&shown))),
+            OfferFollow::Close,
+            "even the same release, since installing needs the Dito that launched it"
+        );
+        let quit = Origin { running: false, ..DITO };
+        assert_eq!(follow_offer(&UpdaterState::Available, &shown, quit, from(100, Some(&shown))), OfferFollow::Close);
+        assert_eq!(follow_offer(&UpdaterState::Available, &shown, quit, None), OfferFollow::Close);
+
+        let downloading = UpdaterState::Downloading { done: 1, total: 2, cancelling: false };
+        assert_eq!(follow_offer(&downloading, &shown, DITO, republished.clone()), OfferFollow::Keep);
+        assert_eq!(follow_offer(&downloading, &shown, quit, republished), OfferFollow::Keep);
+    }
+
+    #[test]
+    fn a_started_update_keeps_its_release_until_it_is_cancelled() {
+        let shown = release("1.0.1-alpha.5", "a");
+        let stable = release("1.0.0", "d");
+        let started = [
+            UpdaterState::Downloading { done: 1, total: 2, cancelling: false },
+            UpdaterState::Downloading { done: 1, total: 2, cancelling: true },
+            UpdaterState::Verifying,
+            UpdaterState::Ready { staged_app: PathBuf::from("/tmp/Dito.app"), recording: false },
+            UpdaterState::Installing { step: InstallStep::SwappingBundle },
+            UpdaterState::Error {
+                error: UpdateError::QuitTimeout,
+                retry_target: RetryTarget::Install { staged_app: PathBuf::from("/tmp/Dito.app") },
+            },
+        ];
+        for state in started {
+            assert_eq!(follow_offer(&state, &shown, DITO, from(100, Some(&stable))), OfferFollow::Keep, "{state:?}");
+            assert_eq!(follow_offer(&state, &shown, DITO, from(100, None)), OfferFollow::Keep, "{state:?}");
+        }
+        // A cancelled download returns to Available and follows again.
+        let cancelled = UpdaterState::Available;
+        assert_eq!(
+            follow_offer(&cancelled, &shown, DITO, from(100, Some(&stable))),
+            OfferFollow::Show(Box::new(stable))
+        );
     }
 }

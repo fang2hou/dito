@@ -2,35 +2,67 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Appearance, DisplayLanguage};
+use crate::config::{Appearance, DisplayLanguage, UpdateChannel};
 
-/// The fields Dito reads from one entry of the GitHub releases list; the rest of the payload is ignored.
+/// The only manifest schema this build reads; a later one is a breaking change and fails the check.
+pub const MANIFEST_SCHEMA: u32 = 1;
+
+/// `releases/v1.json` on GitHub Pages: the newest published release of each channel (docs/IMPLEMENTATION.md, Release
+/// manifest). Fields added later within schema 1 are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitHubRelease {
-    pub tag_name: String,
+pub struct ReleaseManifest {
+    pub schema: u32,
     #[serde(default)]
-    pub draft: bool,
+    pub generated_at: Option<String>,
+    pub channels: ManifestChannels,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ManifestChannels {
     #[serde(default)]
-    pub prerelease: bool,
+    pub stable: Option<ManifestRelease>,
     #[serde(default)]
-    pub body: Option<String>,
+    pub beta: Option<ManifestRelease>,
     #[serde(default)]
-    pub html_url: String,
-    #[serde(default)]
-    pub published_at: Option<String>,
-    #[serde(default)]
-    pub assets: Vec<GitHubAsset>,
+    pub alpha: Option<ManifestRelease>,
+}
+
+impl ManifestChannels {
+    pub fn get(&self, channel: UpdateChannel) -> Option<&ManifestRelease> {
+        match channel {
+            UpdateChannel::Stable => self.stable.as_ref(),
+            UpdateChannel::Beta => self.beta.as_ref(),
+            UpdateChannel::Alpha => self.alpha.as_ref(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GitHubAsset {
+pub struct ManifestRelease {
+    /// SemVer without the tag's leading `v`.
+    pub version: String,
+    pub tag: String,
+    #[serde(default)]
+    pub published_at: Option<String>,
+    #[serde(default)]
+    pub html_url: String,
+    /// The release body in Markdown.
+    #[serde(default)]
+    pub notes: String,
+    pub asset: ManifestAsset,
+    #[serde(default)]
+    pub checksums_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAsset {
     pub name: String,
-    pub browser_download_url: String,
+    pub url: String,
     #[serde(default)]
     pub size: u64,
-    /// `sha256:<hex>` on releases uploaded after GitHub started computing asset digests.
+    /// 64 hex digits.
     #[serde(default)]
-    pub digest: Option<String>,
+    pub sha256: Option<String>,
 }
 
 /// A release newer than the running build that has an installable macOS arm64 disk image.
@@ -39,14 +71,15 @@ pub struct AvailableRelease {
     /// SemVer without the tag's leading `v`.
     pub version: String,
     pub tag: String,
-    pub prerelease: bool,
+    /// The channel of its prerelease label, shown as a badge (none for Stable).
+    pub channel: UpdateChannel,
     pub html_url: String,
     pub published_at: Option<String>,
     pub notes: Vec<String>,
     pub asset_name: String,
     pub asset_url: String,
     pub asset_size: u64,
-    /// Lowercase hex, from the asset digest when GitHub published one.
+    /// Lowercase hex, from the manifest.
     pub sha256: Option<String>,
     /// `SHA256SUMS.txt` of the same release, the fallback when `sha256` is absent.
     pub checksums_url: Option<String>,
