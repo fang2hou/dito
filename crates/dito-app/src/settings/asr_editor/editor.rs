@@ -12,6 +12,7 @@ use super::configuration_list::{self, KeyChange};
 use super::drafts::Draft;
 use super::validation::{check, error_row};
 use crate::settings::configuration_panel::ConfigurationPanel;
+use crate::settings::saved_key;
 use crate::state::AppState;
 use crate::ui::{self, EditorState, InputEvent, InputState};
 
@@ -74,13 +75,15 @@ impl AsrEditor {
         })
         .detach();
         let key = cx.new(|cx| InputState::new(window, cx).masked(true));
-        cx.subscribe_in(&key, window, |this, _, event: &InputEvent, _, cx| {
+        cx.subscribe_in(&key, window, |this, _, event: &InputEvent, window, cx| {
             if matches!(event, InputEvent::Change) {
-                this.key_edited(cx);
+                this.key_edited(window, cx);
             }
         })
         .detach();
-        let mut editor = Self {
+        // The first draw shows a configuration: built with the Settings window, the editor touches the Keychain only
+        // once its page is opened.
+        Self {
             st,
             drafts: HashMap::new(),
             shown: String::new(),
@@ -93,21 +96,21 @@ impl AsrEditor {
             help_scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             motion: ui::MotionScope::new(),
-        };
-        editor.sync(window, cx);
-        editor
+        }
     }
 
     /// For the onboarding wizard, which keeps its advanced editor inside its one existing overlay.
     pub fn new_dialog(st: Arc<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut editor = Self::new(st, window, cx);
         editor.dialog = true;
+        editor.sync(window, cx);
         editor.focus_source(window, cx);
         editor
     }
 
     #[cfg(feature = "screenshots")]
     pub(in crate::settings) fn preview(&mut self, preview: EditorPreview, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync(window, cx);
         if preview == EditorPreview::Invalid {
             let source = self.draft().source.clone();
             let mut value: Value = serde_json::from_str(source.read(cx).value().as_ref()).expect("the draft was valid");
@@ -219,12 +222,13 @@ impl AsrEditor {
         self.load_key(configuration.id.clone(), configuration.account(), window, cx);
     }
 
-    /// The Keychain can block, or ask to be unlocked, so the key is read on the runtime and never during a render
-    /// (ADR-0013). A key the user has started typing in the meantime stays.
+    /// Only whether a key is stored: the field shows the [mask](saved_key::MASK) over it. The Keychain can block, so
+    /// the lookup runs on the runtime and never during a render (ADR-0013). A key the user has started typing in the
+    /// meantime stays.
     fn load_key(&mut self, id: String, account: String, window: &mut Window, cx: &mut Context<Self>) {
         let (rt, secrets) = (self.st.rt.clone(), self.st.secrets.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let key = rt.spawn_blocking(move || secrets.get(&account)).await.ok().flatten().unwrap_or_default();
+            let key = rt.spawn_blocking(move || saved_key::shown(&*secrets, &account)).await.unwrap_or_default();
             let _ = this.update_in(cx, |editor, window, cx| editor.key_loaded(&id, key, window, cx));
         })
         .detach();
@@ -262,8 +266,12 @@ impl AsrEditor {
         self.name.update(cx, |input, cx| input.set_value(saved.unwrap_or_default(), window, cx));
     }
 
-    fn key_edited(&mut self, cx: &mut Context<Self>) {
-        let key = self.key.read(cx).value().to_string();
+    fn key_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = self.key.read(cx).value().to_string();
+        let key = saved_key::typed(&value).into_owned();
+        if key != value {
+            self.key.update(cx, |input, cx| input.set_value(key.clone(), window, cx));
+        }
         let id = self.shown.clone();
         if let Some(draft) = self.drafts.get_mut(&id) {
             draft.key = key;
@@ -394,7 +402,9 @@ impl AsrEditor {
         draft.test = ui::TestState::Running;
         cx.notify();
         let st = self.st.clone();
+        let (rt, secrets, account) = (st.rt.clone(), st.secrets.clone(), dito_core::secrets::asr_account(&id));
         cx.spawn(async move |this, cx| {
+            let key = rt.spawn_blocking(move || saved_key::resolve(&*secrets, &account, key)).await.unwrap_or_default();
             let outcome = crate::services::test_asr_draft(st, config, key, language).await;
             let _ = this.update(cx, |this, cx| {
                 let same_language = this.st.cfg.get().general.preferred_language == language;

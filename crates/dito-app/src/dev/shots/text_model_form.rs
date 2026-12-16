@@ -348,18 +348,18 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     assert_eq!((state.shown.as_deref(), state.text("name").as_str()), (Some("compat"), "ふだん使い"));
     assert_eq!(
         state.text("key"),
-        "sk-demo-0123456789abcdef",
-        "the configuration shown on opening gets its key once the Keychain read lands"
+        settings::saved_key::MASK,
+        "the configuration shown on opening shows the mask once the Keychain check lands"
     );
     rig.click(tile(1, 0.));
     rig.wait(200).await;
     assert_eq!(saved(&st).selected, "azure");
     let state = rig.probe();
     assert_eq!((state.shown.as_deref(), state.text("name").as_str()), (Some("azure"), "高精度"));
-    assert_eq!(state.text("key"), "azure-demo-key-0123456789", "each configuration shows its own key");
+    assert_eq!(state.text("key"), settings::saved_key::MASK, "each keyed configuration shows the mask");
     rig.click(tile(0, 0.));
     rig.wait(200).await;
-    assert_eq!(rig.probe().text("key"), "sk-demo-0123456789abcdef");
+    assert_eq!(rig.probe().text("key"), settings::saved_key::MASK);
 
     rig.type_cloud("name", "ふだん使い 改");
     rig.type_cloud("address", "https://openrouter.ai/api/v1/chat/completions");

@@ -310,7 +310,10 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     rig.start(Appearance::Light, WIDTH, HEIGHT).await;
 
     let form = rig.form();
-    assert_eq!((form.shown.as_str(), form.name.as_str(), form.key.as_str()), ("qwen_asr", "Qwen ASR", API_KEY));
+    assert_eq!(
+        (form.shown.as_str(), form.name.as_str(), form.key.as_str()),
+        ("qwen_asr", "Qwen ASR", settings::saved_key::MASK)
+    );
     assert_eq!(rig.drafts().iter().map(|d| d.id.as_str()).collect::<Vec<_>>(), ["qwen_asr"]);
 
     rig.click(tile(0, 0.));
