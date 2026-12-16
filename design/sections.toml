@@ -99,6 +99,15 @@ board = "21.02"
 item = "21.02.3"
 layer = "Listening Ocean"
 
+[hud.menu-bar]
+board = "21.04"
+layer = "Menu Bar"
+
+[hud.menu-bar.update-available]
+board = "21.04"
+item = "21.04.2"
+layer = "Update available"
+
 [hud.buttons]
 board = "21.09"
 layer = "HUD Buttons"
@@ -127,6 +136,11 @@ layer = "General"
 board = "20.01"
 item = "20.01.8"
 layer = "Multiple shortcuts"
+
+[settings.general.updates]
+board = "20.01"
+item = "20.01.9"
+layer = "Updates"
 
 [settings.wordbook.failure-banner]
 board = "20.02"
@@ -176,6 +190,10 @@ board = "20.11"
 item = "20.11.2"
 layer = "Short window"
 
+[settings.updater]
+board = "20.12"
+layer = "Updater"
+
 [settings.status]
 board = "20.08"
 layer = "Status"
@@ -184,6 +202,11 @@ layer = "Status"
 board = "20.08"
 item = "20.08.5"
 layer = "Usage with a chat model"
+
+[settings.sidebar.update-indicator]
+board = "20.09"
+item = "20.09.3"
+layer = "Update indicator"
 
 [settings.startup-failure]
 board = "20.10"
