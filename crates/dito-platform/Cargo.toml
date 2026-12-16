@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 dito-core = { path = "../dito-core" }
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
@@ -26,3 +28,6 @@ objc2-core-video = { version = "0.3", features = ["CVPixelBuffer", "CVBuffer", "
 block2 = "0.6"
 security-framework = "3"
 libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

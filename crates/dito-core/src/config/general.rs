@@ -143,6 +143,16 @@ pub struct General {
     /// Range -2 through 12; absent in older files.
     pub hud_height_level: Option<i8>,
     pub display_language: DisplayLanguage,
+    /// Looks for a newer release on launch and periodically; off means Dito only checks when asked (ADR-0008).
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
+    /// Absent follows the running build: a prerelease build is offered prereleases, a stable build is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_prereleases: Option<bool>,
+}
+
+fn default_auto_check_updates() -> bool {
+    true
 }
 
 impl General {
@@ -161,6 +171,10 @@ impl General {
 
     pub fn lang(&self) -> Lang {
         self.display_language.resolve()
+    }
+
+    pub fn effective_include_prereleases(&self, current_version: &str) -> bool {
+        self.include_prereleases.unwrap_or_else(|| crate::updater::is_prerelease_version(current_version))
     }
 }
 
@@ -188,6 +202,8 @@ impl Default for General {
             hud_offset: DEFAULT_HUD_OFFSET,
             hud_height_level: None,
             display_language: DisplayLanguage::System,
+            auto_check_updates: default_auto_check_updates(),
+            include_prereleases: None,
         }
     }
 }
@@ -222,6 +238,21 @@ mod tests {
         assert_eq!(off.tools_shortcut, "", "an empty id is a deliberate off");
         let saved: General = toml::from_str(&toml::to_string(&off).unwrap()).unwrap();
         assert_eq!(saved.tools_shortcut, "", "an empty id survives a save");
+    }
+
+    #[test]
+    fn update_settings_default_to_checking_and_following_the_build() {
+        let fresh: General = toml::from_str("shortcut = 'Fn'").unwrap();
+        assert!(fresh.auto_check_updates);
+        assert_eq!(fresh.include_prereleases, None);
+        assert!(fresh.effective_include_prereleases("1.0.0-alpha.1"));
+        assert!(!fresh.effective_include_prereleases("1.0.0"));
+        let stable_only: General = toml::from_str("include_prereleases = false").unwrap();
+        assert!(!stable_only.effective_include_prereleases("1.0.0-alpha.1"));
+        let opted_in: General = toml::from_str("include_prereleases = true\nauto_check_updates = false").unwrap();
+        assert!(opted_in.effective_include_prereleases("1.0.0") && !opted_in.auto_check_updates);
+        let saved: General = toml::from_str(&toml::to_string(&opted_in).unwrap()).unwrap();
+        assert_eq!(saved, opted_in);
     }
 
     #[test]

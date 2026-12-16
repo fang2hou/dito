@@ -8,11 +8,11 @@ Dito is a macOS dictation app. A global shortcut starts a recording; the audio i
 
 ## Codebase Map
 
-- `dito-core`: config, i18n, prompts, the dictation controller and pipeline, meeting transcription, chat, the loopback Local API and MCP server, the audio clip and its WAV encoding, cloud providers, the SQLite store (history, wordbook, stats, transcripts, chats), the secrets trait, the text insertion policy, and intent routing for voice commands (router prompt, fitted heads, decision; see [INTENT_ROUTING.md](INTENT_ROUTING.md)).
+- `dito-core`: config, i18n, prompts, the dictation controller and pipeline, meeting transcription, chat, the loopback Local API and MCP server, the audio clip and its WAV encoding, cloud providers, the update check and verified release download (`updater`), the SQLite store (history, wordbook, stats, transcripts, chats), the secrets trait, the text insertion policy, and intent routing for voice commands (router prompt, fitted heads, decision; see [INTENT_ROUTING.md](INTENT_ROUTING.md)).
 - `dito-audio`: microphone and system audio capture, resampling to 16 kHz mono, device transport detection.
 - `dito-local`: local model catalog, downloads, model state and the local engines; runtimes plug in through `RuntimeLoader`.
 - `dito-runtimes`: llama.cpp (Metal), sherpa-onnx and transcribe.cpp bindings, plus managed NeMo-Speech.cpp and Prism llama-server workers, behind `dito-local`'s traits. Process-backed models use the same catalog and lifecycle; the app owns and stops their workers.
-- `dito-platform`: macOS integration: event tap and shortcut machine, permissions, text insertion, Keychain, music mute, window helpers, login item.
+- `dito-platform`: macOS integration: event tap and shortcut machine, permissions, text insertion, Keychain, music mute, window helpers, login item, and the updater's install steps (`updater`).
 - `dito-testkit`: an in-process mock server for cloud APIs and downloads.
 - `dito-ui`: generic GPUI controls, motion, typography and color tokens, with no dependency on another workspace crate.
 - `dito-app`: the GPUI app: HUD, settings pages, the Tools window, onboarding, menu bar, theme, and the app-bound `ui` facade over `dito-ui`.
@@ -135,12 +135,20 @@ flowchart LR
 
 A question asked from the panel is a real chat: the first one creates the conversation with the meeting attached, each question reads the meeting as it is then, and the reply is written by the same engine as in Chat. The single round button hands the conversation to the Chat page, together with the reply still being written. A meeting attached in Chat while it records stays linked: it is read again on every send and kept after it, and a request carries only the newest copy of a meeting that appears in several messages (`chat::request_for`). The memo and its watermark are stored with the transcript and deleted with it, and the topic hints exist in memory only; the transcript and the questions go only to the chat model in use, which is a cloud provider when the user chose one (ADR-0002, ADR-0008).
 
+## Auto-Update
+
+The updater has three layers, so the risky step runs in a process that is not the app being replaced:
+
+- `dito-core::updater` is portable. It picks the newest release above the build's own `CARGO_PKG_VERSION` by SemVer, offering prereleases when `general.effective_include_prereleases` allows, from the GitHub release list fetched with an ETag cache (ADR-0008). It downloads the release's macOS arm64 disk image with resume, and the file takes its final name only once its SHA-256 matches (the asset digest, or the release's `SHA256SUMS.txt`).
+- `dito-platform::updater` holds the macOS steps. The preflight refuses a debug or `DitoDev.app` build, a bare binary, a translocated or read-only copy and a folder Dito cannot write. Staging mounts the image read-only (always detached again), copies `Dito.app` out with `ditto`, and requires a valid deep signature, the release bundle id and team, and a Gatekeeper pass. The swap asks Dito to quit (never a forced kill), waits on a kqueue for the process to exit, copies the new app next to the old one, and renames old to backup and new into place, restoring the backup if the second rename fails. A small JSON file in the data directory tells the helper whether Dito is recording.
+- `Contents/Helpers/dito-updater` (a standalone GPUI helper, still to come) runs these steps from a copy outside the bundle, in a session of its own, so it survives Dito quitting; Dito passes it the checked release and its context as `UpdaterLaunchPayload` JSON.
+
 ## Invariants
 
 - **Layer responsibilities**: dictation logic lives in `dito-core`. The app renders and forwards user intent; it never runs dictation logic itself.
 - **Dependency direction**: `dito-app` depends on core, audio, local and platform (runtimes and testkit through features). `dito-core` depends on no GPUI, AppKit or platform crate. Only `dito-app` and `dito-ui` depend on GPUI. Runtimes plug into `dito-local`, not the other way round.
 - **Platform boundary**: macOS capabilities reach core only through traits (`Recorder`, `Sink`, `Frontmost`, `FocusWarmer`, `MusicMute`, `SelectionSource`, `SecretStore`, `LocalBackend`, `Engines`).
-- **External API access**: only `dito-core` providers and `dito-local` downloads make network calls. Keys come from the Keychain and never appear in config, logs or copied text. A request of a cloud speech or text engine that loses its connection before the answer begins is sent once more, at once and inside the same timeout (`provider/dropped_connection.rs`): that is how a request ends when it picks a pooled connection the server or the network has just closed. A timeout, a failure to connect, an HTTP status and an answer that has begun are never sent again, and a second loss is the error the user sees. The provider may therefore receive such a request twice. Bedrock requests follow the AWS SDK's own retry rules.
+- **External API access**: only `dito-core` providers, the `dito-core` update check and download, and `dito-local` downloads make network calls. Keys come from the Keychain and never appear in config, logs or copied text. A request of a cloud speech or text engine that loses its connection before the answer begins is sent once more, at once and inside the same timeout (`provider/dropped_connection.rs`): that is how a request ends when it picks a pooled connection the server or the network has just closed. A timeout, a failure to connect, an HTTP status and an answer that has begun are never sent again, and a second loss is the error the user sees. The provider may therefore receive such a request twice. Bedrock requests follow the AWS SDK's own retry rules.
 - **State management boundary**:
   - A dictation is owned by the controller actor; the UI observes `HudState` through a watch channel.
   - Settings are owned by `ConfigStore`; each setting is edited in exactly one place (the HUD language selector is the documented exception).

@@ -1,0 +1,341 @@
+//! Release check and download against a loopback server that answers like the GitHub releases API.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use semver::Version;
+use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
+use tokio_util::sync::CancellationToken;
+
+use super::*;
+use crate::config::{Appearance, DisplayLanguage};
+
+const ETAG_VALUE: &str = "\"releases-v1\"";
+
+#[derive(Default)]
+struct Feed {
+    base_url: Mutex<String>,
+    status: Mutex<u16>,
+    body: Mutex<String>,
+    feed_requests: Mutex<Vec<HeaderMap>>,
+    ranges: Mutex<Vec<Option<String>>>,
+    dmg: Vec<u8>,
+}
+
+struct Fixture {
+    url: String,
+    feed: Arc<Feed>,
+    dir: tempfile::TempDir,
+    client: reqwest::Client,
+}
+
+impl Fixture {
+    async fn start() -> Self {
+        let dmg: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let feed = Arc::new(Feed { status: Mutex::new(200), dmg, ..Feed::default() });
+        let app = Router::new()
+            .route("/releases", get(releases))
+            .route("/Dito-v9.0.0-macos-arm64.dmg", get(disk_image))
+            .route("/SHA256SUMS.txt", get(checksums))
+            .route("/redirect-ok", get(redirect_ok))
+            .route("/redirect-disallowed", get(redirect_disallowed))
+            .route("/redirect-userinfo", get(redirect_userinfo))
+            .route("/redirect-loop", get(redirect_loop))
+            .with_state(feed.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        *feed.base_url.lock().unwrap() = url.clone();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        *feed.body.lock().unwrap() = release_list(&url);
+        Self { url, feed, dir: tempfile::tempdir().unwrap(), client: updater_http_client().unwrap() }
+    }
+
+    fn feed_url(&self) -> String {
+        format!("{}/releases", self.url)
+    }
+
+    fn cache(&self) -> PathBuf {
+        cache_path(self.dir.path())
+    }
+
+    fn dmg_sha256(&self) -> String {
+        hex::encode(Sha256::digest(&self.feed.dmg))
+    }
+
+    async fn check(&self) -> Result<UpdateCheckOutcome, UpdateError> {
+        let current = Version::parse("1.0.0").unwrap();
+        let url = self.feed_url();
+        check_for_update(&self.client, Some(&url), &self.cache(), &current, false, &CancellationToken::new()).await
+    }
+}
+
+fn release_list(base: &str) -> String {
+    serde_json::json!([
+        {
+            "tag_name": "v9.0.0",
+            "draft": false,
+            "prerelease": false,
+            "body": "- Faster\n- Smaller",
+            "html_url": "https://github.com/fang2hou/dito/releases/tag/v9.0.0",
+            "unknown_field": { "ignored": true },
+            "assets": [
+                { "name": "Dito-v9.0.0-macos-arm64.dmg", "browser_download_url": format!("{base}/Dito-v9.0.0-macos-arm64.dmg"), "size": 300000 },
+                { "name": "SHA256SUMS.txt", "browser_download_url": format!("{base}/SHA256SUMS.txt"), "size": 100 }
+            ]
+        },
+        { "tag_name": "v10.0.0-beta.1", "prerelease": true, "html_url": "", "assets": [] }
+    ])
+    .to_string()
+}
+
+async fn releases(State(feed): State<Arc<Feed>>, headers: HeaderMap) -> Response {
+    feed.feed_requests.lock().unwrap().push(headers.clone());
+    let status = *feed.status.lock().unwrap();
+    match status {
+        429 => return StatusCode::TOO_MANY_REQUESTS.into_response(),
+        403 => return (StatusCode::FORBIDDEN, [("x-ratelimit-remaining", "0")]).into_response(),
+        200 => {}
+        other => return StatusCode::from_u16(other).unwrap().into_response(),
+    }
+    if headers.get(header::IF_NONE_MATCH).is_some_and(|value| value == ETAG_VALUE) {
+        return StatusCode::NOT_MODIFIED.into_response();
+    }
+    let body = feed.body.lock().unwrap().clone();
+    ([(header::ETAG, ETAG_VALUE)], body).into_response()
+}
+
+async fn disk_image(State(feed): State<Arc<Feed>>, headers: HeaderMap) -> Response {
+    let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(str::to_owned);
+    feed.ranges.lock().unwrap().push(range.clone());
+    let start = range.as_deref().and_then(|r| r.strip_prefix("bytes=")?.strip_suffix('-')?.parse::<usize>().ok());
+    match start {
+        Some(start) if start >= feed.dmg.len() => StatusCode::RANGE_NOT_SATISFIABLE.into_response(),
+        Some(start) => (StatusCode::PARTIAL_CONTENT, feed.dmg[start..].to_vec()).into_response(),
+        None => feed.dmg.clone().into_response(),
+    }
+}
+
+async fn checksums(State(feed): State<Arc<Feed>>) -> String {
+    let sha = hex::encode(Sha256::digest(&feed.dmg));
+    format!("{}  Other.dmg\n{sha}  Dito-v9.0.0-macos-arm64.dmg\n", "0".repeat(64))
+}
+
+async fn redirect_ok(State(feed): State<Arc<Feed>>) -> Response {
+    let target = format!("{}/Dito-v9.0.0-macos-arm64.dmg", feed.base_url.lock().unwrap());
+    (StatusCode::FOUND, [(header::LOCATION, target)]).into_response()
+}
+
+async fn redirect_disallowed() -> Response {
+    (StatusCode::FOUND, [(header::LOCATION, "http://example.com/Dito.dmg")]).into_response()
+}
+
+async fn redirect_userinfo(State(feed): State<Arc<Feed>>) -> Response {
+    let base = feed.base_url.lock().unwrap().clone();
+    let authority = base.strip_prefix("http://").unwrap();
+    let target = format!("http://user@{authority}/Dito-v9.0.0-macos-arm64.dmg");
+    (StatusCode::FOUND, [(header::LOCATION, target)]).into_response()
+}
+
+async fn redirect_loop(State(feed): State<Arc<Feed>>) -> Response {
+    let target = format!("{}/redirect-loop", feed.base_url.lock().unwrap());
+    (StatusCode::FOUND, [(header::LOCATION, target)]).into_response()
+}
+
+fn available(outcome: UpdateCheckOutcome) -> AvailableRelease {
+    match outcome {
+        UpdateCheckOutcome::Available(release) => *release,
+        UpdateCheckOutcome::UpToDate => panic!("expected an update"),
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_check_is_conditional_and_reuses_the_cached_list() {
+    let f = Fixture::start().await;
+    let first = available(f.check().await.unwrap());
+    assert_eq!((first.version.as_str(), first.notes.len()), ("9.0.0", 2), "the stable channel skips the beta");
+    let cached = cache::load(&f.cache()).unwrap();
+    assert_eq!((cached.etag.as_deref(), cached.feed_url.as_str()), (Some(ETAG_VALUE), f.feed_url().as_str()));
+
+    let second = available(f.check().await.unwrap());
+    assert_eq!(second, first);
+    let requests = f.feed.feed_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].get(header::USER_AGENT).unwrap(), &format!("Dito/{}", env!("CARGO_PKG_VERSION")));
+    assert_eq!(requests[0].get(header::ACCEPT).unwrap(), "application/vnd.github+json");
+    assert_eq!(requests[0].get("x-github-api-version").unwrap(), "2022-11-28");
+    assert!(requests[0].get(header::IF_NONE_MATCH).is_none());
+    assert_eq!(requests[1].get(header::IF_NONE_MATCH).unwrap(), ETAG_VALUE);
+}
+
+#[tokio::test]
+async fn a_cache_for_another_feed_sends_no_etag() {
+    let f = Fixture::start().await;
+    f.check().await.unwrap();
+    let mut other = cache::load(&f.cache()).unwrap();
+    other.feed_url = "https://example.com/elsewhere".into();
+    other.releases.clear();
+    cache::store(&f.cache(), &other).unwrap();
+    available(f.check().await.unwrap());
+    let requests = f.feed.feed_requests.lock().unwrap().clone();
+    assert!(requests[1].get(header::IF_NONE_MATCH).is_none());
+}
+
+#[tokio::test]
+async fn rate_limits_are_reported_and_leave_the_cache_alone() {
+    let f = Fixture::start().await;
+    f.check().await.unwrap();
+    let before = std::fs::read(f.cache()).unwrap();
+    for status in [429, 403] {
+        *f.feed.status.lock().unwrap() = status;
+        assert_eq!(f.check().await, Err(UpdateError::RateLimited), "HTTP {status}");
+    }
+    *f.feed.status.lock().unwrap() = 500;
+    assert_eq!(f.check().await, Err(UpdateError::Network("HTTP 500".into())));
+    assert_eq!(std::fs::read(f.cache()).unwrap(), before);
+}
+
+#[tokio::test]
+async fn disabled_refused_and_cancelled_checks_send_nothing() {
+    let f = Fixture::start().await;
+    let current = Version::parse("1.0.0").unwrap();
+    let cancel = CancellationToken::new();
+    let disabled = check_for_update(&f.client, None, &f.cache(), &current, true, &cancel).await;
+    assert_eq!(disabled, Err(UpdateError::Disabled));
+    let plain = check_for_update(&f.client, Some("http://example.com/r"), &f.cache(), &current, true, &cancel).await;
+    assert!(matches!(plain, Err(UpdateError::Network(_))));
+    cancel.cancel();
+    let url = f.feed_url();
+    let cancelled = check_for_update(&f.client, Some(&url), &f.cache(), &current, true, &cancel).await;
+    assert_eq!(cancelled, Err(UpdateError::Cancelled));
+    assert!(f.feed.feed_requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_checksum_file_supplies_a_missing_digest() {
+    let f = Fixture::start().await;
+    let release = available(f.check().await.unwrap());
+    assert_eq!(release.sha256, None);
+    let cancel = CancellationToken::new();
+    assert_eq!(resolve_sha256(&f.client, &release, &cancel).await.unwrap(), f.dmg_sha256());
+
+    let digest = "f".repeat(64);
+    let published = AvailableRelease { sha256: Some(digest.clone()), ..release.clone() };
+    assert_eq!(resolve_sha256(&f.client, &published, &cancel).await.unwrap(), digest);
+    let none = AvailableRelease { checksums_url: None, ..release };
+    assert!(matches!(resolve_sha256(&f.client, &none, &cancel).await, Err(UpdateError::VerificationFailed(_))));
+}
+
+#[tokio::test]
+async fn a_download_resumes_and_installs_only_after_its_checksum_matches() {
+    let f = Fixture::start().await;
+    let url = format!("{}/Dito-v9.0.0-macos-arm64.dmg", f.url);
+    let dest = f.dir.path().join("downloads/Dito.dmg");
+    std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+    std::fs::write(part_path(&dest), &f.feed.dmg[..100_000]).unwrap();
+    let sha = f.dmg_sha256();
+    let request = DownloadRequest { url: &url, sha256: &sha, size: Some(f.feed.dmg.len() as u64) };
+    let mut reports = Vec::new();
+    download_verified(&f.client, &request, &dest, &CancellationToken::new(), &mut |p| reports.push(p)).await.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), f.feed.dmg);
+    assert!(!part_path(&dest).exists());
+    assert_eq!(f.feed.ranges.lock().unwrap().as_slice(), [Some("bytes=100000-".to_owned())]);
+    let last = reports.last().unwrap();
+    assert_eq!((last.done, last.total), (300_000, 300_000));
+
+    download_verified(&f.client, &request, &dest, &CancellationToken::new(), &mut |_| {}).await.unwrap();
+    assert_eq!(f.feed.ranges.lock().unwrap().len(), 1, "a verified file is not fetched again");
+}
+
+#[tokio::test]
+async fn a_checksum_mismatch_leaves_nothing_behind() {
+    let f = Fixture::start().await;
+    let url = format!("{}/Dito-v9.0.0-macos-arm64.dmg", f.url);
+    let dest = f.dir.path().join("Dito.dmg");
+    let wrong = "0".repeat(64);
+    let request = DownloadRequest { url: &url, sha256: &wrong, size: None };
+    let result = download_verified(&f.client, &request, &dest, &CancellationToken::new(), &mut |_| {}).await;
+    assert!(matches!(result, Err(UpdateError::VerificationFailed(_))), "{result:?}");
+    assert!(!dest.exists() && !part_path(&dest).exists());
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let sha = f.dmg_sha256();
+    let request = DownloadRequest { url: &url, sha256: &sha, size: None };
+    let cancelled = download_verified(&f.client, &request, &dest, &cancel, &mut |_| {}).await;
+    assert_eq!(cancelled, Err(UpdateError::Cancelled));
+}
+
+#[tokio::test]
+async fn zero_advertised_size_downloads_and_verifies_without_enoent() {
+    let f = Fixture::start().await;
+    let url = format!("{}/Dito-v9.0.0-macos-arm64.dmg", f.url);
+    let dest = f.dir.path().join("downloads/Dito.dmg");
+    let sha = f.dmg_sha256();
+    let request = DownloadRequest { url: &url, sha256: &sha, size: Some(0) };
+    let mut reports = Vec::new();
+    download_verified(&f.client, &request, &dest, &CancellationToken::new(), &mut |p| reports.push(p)).await.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), f.feed.dmg);
+    assert!(!part_path(&dest).exists());
+    let last = reports.last().unwrap();
+    assert_eq!((last.done, last.total), (300_000, 300_000));
+}
+
+#[tokio::test]
+async fn redirects_are_validated_by_the_policy_and_response_guard() {
+    let f = Fixture::start().await;
+    let sha = f.dmg_sha256();
+    let cancel = CancellationToken::new();
+
+    let ok_url = format!("{}/redirect-ok", f.url);
+    let dest = f.dir.path().join("ok/Dito.dmg");
+    let ok_req = DownloadRequest { url: &ok_url, sha256: &sha, size: None };
+    download_verified(&f.client, &ok_req, &dest, &cancel, &mut |_| {}).await.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), f.feed.dmg);
+
+    let bad_url = format!("{}/redirect-disallowed", f.url);
+    let bad_dest = f.dir.path().join("bad/Dito.dmg");
+    let bad_req = DownloadRequest { url: &bad_url, sha256: &sha, size: None };
+    let refused = download_verified(&f.client, &bad_req, &bad_dest, &cancel, &mut |_| {}).await;
+    assert!(matches!(refused, Err(UpdateError::Network(_))), "{refused:?}");
+    assert!(!bad_dest.exists() && !part_path(&bad_dest).exists());
+
+    let feed_refused = fetch_releases(&f.client, Some(&bad_url), &f.cache(), &cancel).await;
+    assert!(matches!(feed_refused, Err(UpdateError::Network(_))), "{feed_refused:?}");
+
+    let loop_url = format!("{}/redirect-loop", f.url);
+    let loop_refused = fetch_releases(&f.client, Some(&loop_url), &f.cache(), &cancel).await;
+    assert!(matches!(loop_refused, Err(UpdateError::Network(_))), "{loop_refused:?}");
+
+    let plain_client = reqwest::Client::new();
+    let userinfo_url = format!("{}/redirect-userinfo", f.url);
+    let userinfo_dest = f.dir.path().join("userinfo/Dito.dmg");
+    let userinfo_req = DownloadRequest { url: &userinfo_url, sha256: &sha, size: None };
+    let guarded = download_verified(&plain_client, &userinfo_req, &userinfo_dest, &cancel, &mut |_| {}).await;
+    assert!(matches!(guarded, Err(UpdateError::Network(_))), "{guarded:?}");
+    assert!(!userinfo_dest.exists() && !part_path(&userinfo_dest).exists());
+}
+
+#[test]
+fn the_launch_payload_survives_json() {
+    let payload = UpdaterLaunchPayload {
+        release: select_latest_update(
+            &Version::parse("1.0.0").unwrap(),
+            &serde_json::from_str::<Vec<GitHubRelease>>(&release_list("https://example.com")).unwrap(),
+            false,
+        )
+        .unwrap(),
+        target_app: "/Applications/Dito.app".into(),
+        main_pid: 4242,
+        busy_file: "/tmp/updater_busy.json".into(),
+        language: DisplayLanguage::Ja,
+        appearance: Appearance::Dark,
+        feed_url: Some(DEFAULT_UPDATE_FEED_URL.into()),
+    };
+    assert_eq!(UpdaterLaunchPayload::from_json(&payload.to_json()).unwrap(), payload);
+}

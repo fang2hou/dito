@@ -76,7 +76,7 @@ The Python benchmark harness has its own tasks: `mise run bench:sync`, `bench:te
 
 - Code, comments and identifiers are English. UI copy comes only from `crates/dito-core/src/i18n/messages.toml`.
 - Never join text fragments with `·`, `|`, `｜` or a separating `・`; write natural phrases.
-- Keep platform code in `dito-platform` and logic in `dito-core`; the app wires them together.
+- Keep platform code in `dito-platform` and logic in `dito-core`; the app wires them together. The updater follows the same split: the release check and download in `dito-core::updater`, mounting, signature checks and the swap in `dito-platform::updater`, run by the `Contents/Helpers/dito-updater` helper (see [ARCHITECTURE.md](ARCHITECTURE.md)).
 - Every `unsafe` block states its safety conditions; AppKit calls stay on the main thread.
 - Prefer a clearer ownership or type over a defensive check (see [fix code](workflow/code-fix.md)).
 - gpui-kit component types (`gpui_kit::component::...`) are re-exported by `crates/dito-ui/src` and imported by the app through `crate::ui`; only that crate names those paths.
@@ -87,7 +87,7 @@ The Python benchmark harness has its own tasks: `mise run bench:sync`, `bench:te
 - Write a test when logic is easy to break and hard to notice in the app: parsing, config migration, state machines, insertion flow, i18n, protocols.
 - Don't write defensive tests for layout, every error branch or hypothetical misuse. Look and motion are checked by a person in the running app.
 - `check.sh` also runs `dito-app --test demo_run`: it needs a logged-in session but starts the app headless, so nothing appears on screen and focus stays where it is.
-- Not run by `check.sh`, because they need the real Keychain, Accessibility or model files: `dito-platform --test keychain` and `--test loopback` (both `#[ignore]`, run with `-- --ignored`), and the ignored runtime regression tests (`DITO_ASR_MODEL_DIR`, `DITO_POLISH_MODEL_DIR`). `dito-runtimes` has no tests `check.sh` can run: its unit tests sit in the `llama` and `sherpa` modules, which need their features and the native builds.
+- Not run by `check.sh`, because they need the real Keychain, Accessibility or model files: `dito-platform --test keychain` and `--test loopback` (both `#[ignore]`, run with `-- --ignored`), the updater's real disk image test (`cargo test -p dito-platform --lib updater::staging -- --ignored`, about ten seconds), and the ignored runtime regression tests (`DITO_ASR_MODEL_DIR`, `DITO_POLISH_MODEL_DIR`). `dito-runtimes` has no tests `check.sh` can run: its unit tests sit in the `llama` and `sherpa` modules, which need their features and the native builds.
 - `check.sh` runs `dito-testkit --test bedrock` on a single thread, because those tests set AWS environment variables.
 
 ## Debugging
