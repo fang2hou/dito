@@ -5,9 +5,10 @@ use gpui_kit::*;
 
 use super::models;
 use super::{Page, general, history, prompts, stats, status, wordbook};
-use crate::app_shell::{self, Chrome, NavHost, ShellView, WindowDestination};
+use crate::app_shell::{self, Chrome, NavBadge, NavHost, ShellView, WindowDestination};
 use crate::services;
 use crate::state::AppState;
+use crate::theme::Palette;
 use crate::ui;
 
 pub struct Settings {
@@ -28,6 +29,7 @@ mod probe;
 impl Settings {
     pub fn new(st: Arc<AppState>, page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         services::watch_config(&st, cx);
+        ui::notify_on_change(st.updater.subscribe(), cx);
         let s = &st;
         let this = Self {
             general: cx.new(|cx| general::GeneralPage::new(s.clone(), cx)),
@@ -156,6 +158,15 @@ impl NavHost for Settings {
 
     fn select_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.set_page(page, cx);
+    }
+
+    // design:settings/sidebar/update-indicator
+    fn nav_badge(&self, page: Page, p: &Palette) -> Option<NavBadge> {
+        (page == Page::General && self.chrome.st().updater.snapshot().is_available()).then_some(NavBadge {
+            color: p.primary,
+            size: 6.,
+            show_on_rail: true,
+        })
     }
 }
 

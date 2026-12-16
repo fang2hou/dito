@@ -10,7 +10,7 @@ use gpui_kit::*;
 use super::chat::{ChatEvent, ChatPage};
 use super::local_api::LocalApiPage;
 use super::transcription::{TranscriptionEvent, TranscriptionPage};
-use crate::app_shell::{self, Chrome, NavHost, NavPage, ShellView, WindowDestination};
+use crate::app_shell::{self, Chrome, NavBadge, NavHost, NavPage, ShellView, WindowDestination};
 use crate::assets::Ic;
 use crate::services;
 use crate::state::AppState;
@@ -175,9 +175,13 @@ impl NavHost for Tools {
         cx.notify();
     }
 
-    fn nav_badge(&self, page: ToolsPage, p: &Palette) -> Option<Hsla> {
+    fn nav_badge(&self, page: ToolsPage, p: &Palette) -> Option<NavBadge> {
         // A live session reads from the sidebar even while another tool is shown.
-        (page == ToolsPage::Transcription && self.recording).then_some(if self.paused { p.muted } else { p.danger })
+        (page == ToolsPage::Transcription && self.recording).then_some(NavBadge {
+            color: if self.paused { p.muted } else { p.danger },
+            size: 7.,
+            show_on_rail: false,
+        })
     }
 }
 

@@ -50,10 +50,12 @@ fi
 
 profile="${DITO_BUILD_PROFILE:-release}"
 cargo build --locked --profile "$profile" --target-dir target -p dito-app
+cargo build --locked --profile "$profile" --target-dir target -p dito-updater --bin dito-updater
 app=target/bundle/Dito.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "target/$profile/dito" "$app/Contents/MacOS/dito"
+cp "target/$profile/dito-updater" "$app/Contents/Helpers/dito-updater"
 
 scripts/icon.sh compile "$app/Contents/Resources"
 
@@ -103,13 +105,15 @@ if ! "$hardened"; then
   exit 0
 fi
 
-# The bundle ships no libraries, so the binary may link only what every Mac has (a Homebrew libomp would not be).
-foreign=$(otool -L "$app/Contents/MacOS/dito" | tail -n +2 | awk '{print $1}' | grep -vE '^/(System/Library|usr/lib)/' || true)
-if [[ -n "$foreign" ]]; then
-  echo "error: Contents/MacOS/dito links libraries outside the system, which the bundle does not ship:" >&2
-  printf '  %s\n' "$foreign" >&2
-  exit 1
-fi
+# The bundle ships no libraries, so both binaries may link only what every Mac has (a Homebrew libomp would not be).
+for bin in "Contents/MacOS/dito" "Contents/Helpers/dito-updater"; do
+  foreign=$(otool -L "$app/$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^/(System/Library|usr/lib)/' || true)
+  if [[ -n "$foreign" ]]; then
+    echo "error: $bin links libraries outside the system, which the bundle does not ship:" >&2
+    printf '  %s\n' "$foreign" >&2
+    exit 1
+  fi
+done
 
 # Apple's notarization guidance: sign nested code first, then the bundle, never with --deep.
 sign=(codesign --force --options runtime --sign "$CODESIGN_IDENTITY")

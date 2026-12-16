@@ -1,11 +1,11 @@
-//! The menu bar item. It reports status and opens pages, and never changes settings.
+//! The menu bar item (`design:hud/menu-bar`). It reports status and opens pages, and never changes settings.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use dito_core::config::{Config, Source};
 use dito_core::health::{EngineStatus, Health};
-use dito_core::i18n::Tr;
+use dito_core::i18n::{Tr, fmt};
 use dito_platform::hotkey::{Mods, Shortcut, tools_shortcut};
 use gpui_kit::*;
 use tokio::sync::mpsc;
@@ -23,8 +23,12 @@ const ID_TOOLS: &str = "tools";
 const ID_HISTORY: &str = "history";
 const ID_WORDBOOK: &str = "wordbook";
 const ID_STATUS: &str = "status";
+const ID_UPDATE: &str = "update";
 const ID_SETTINGS: &str = "settings";
 const ID_QUIT: &str = "quit";
+
+/// Position directly above Settings (after status, today, sep, tools, history, wordbook, status_page, sep).
+const UPDATE_MENU_INDEX: usize = 8;
 
 /// Whether a local engine runs has no change signal, so it is read this often while one is configured.
 const ENGINE_POLL: Duration = Duration::from_secs(2);
@@ -56,13 +60,16 @@ struct Items {
     history: Label,
     wordbook: Label,
     status_page: Label,
+    update: Label,
     settings: Label,
     quit: Label,
 }
 
 struct Tray {
     _icon: TrayIcon,
+    menu: Menu,
     items: Items,
+    update_visible: bool,
     tools_accelerator: Option<Accelerator>,
 }
 
@@ -87,7 +94,7 @@ fn tools_accelerator(id: &str) -> Option<Accelerator> {
     accel(&shortcut.id())
 }
 
-fn build() -> (Tray, Menu) {
+fn build() -> Tray {
     let menu = Menu::new();
     let status = MenuItem::new("…", false, None);
     let today = MenuItem::new("…", false, None);
@@ -97,6 +104,8 @@ fn build() -> (Tray, Menu) {
     let history = MenuItem::with_id(ID_HISTORY, "…", true, accel("cmd+h"));
     let wordbook = MenuItem::with_id(ID_WORDBOOK, "…", true, accel("cmd+d"));
     let status_page = MenuItem::with_id(ID_STATUS, "…", true, accel("cmd+i"));
+    // design:hud/menu-bar/update-available: inserted directly above Settings only while an update is available.
+    let update = MenuItem::with_id(ID_UPDATE, "…", true, None);
     let settings = MenuItem::with_id(ID_SETTINGS, "…", true, accel("cmd+,"));
     let quit = MenuItem::with_id(ID_QUIT, "…", true, accel("cmd+q"));
     let sep = || PredefinedMenuItem::separator();
@@ -127,14 +136,15 @@ fn build() -> (Tray, Menu) {
         history: Label::new(history),
         wordbook: Label::new(wordbook),
         status_page: Label::new(status_page),
+        update: Label::new(update),
         settings: Label::new(settings),
         quit: Label::new(quit),
     };
-    (Tray { _icon: icon, items, tools_accelerator }, menu)
+    Tray { _icon: icon, menu, items, update_visible: false, tools_accelerator }
 }
 
 /// `chars` is the count of the day, `None` until the store has answered once.
-fn refresh(tray: &mut Tray, cfg: &Config, health: &Health, chars: Option<u64>) {
+fn refresh(tray: &mut Tray, cfg: &Config, health: &Health, chars: Option<u64>, available_version: Option<&str>) {
     let lang = cfg.general.lang();
     let line = if !health.is_ok() {
         format!("● {}", lang.tr(Tr::StatusLocalStopped))
@@ -157,6 +167,20 @@ fn refresh(tray: &mut Tray, cfg: &Config, health: &Health, chars: Option<u64>) {
     tray.items.history.set(lang.tr(Tr::HistoryOpen));
     tray.items.wordbook.set(lang.tr(Tr::MenubarAddWord));
     tray.items.status_page.set(lang.tr(Tr::NavStatus));
+    // design:hud/menu-bar/update-available
+    match available_version {
+        Some(version) => {
+            tray.items.update.set(fmt::menubar_update_available(lang, version));
+            if !tray.update_visible && tray.menu.insert(&tray.items.update.item, UPDATE_MENU_INDEX).is_ok() {
+                tray.update_visible = true;
+            }
+        }
+        None => {
+            if tray.update_visible && tray.menu.remove(&tray.items.update.item).is_ok() {
+                tray.update_visible = false;
+            }
+        }
+    }
     tray.items.settings.set(lang.tr(Tr::MenubarSettings));
     tray.items.quit.set(lang.tr(Tr::MenubarQuit));
 }
@@ -207,19 +231,22 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
     // The toolkit settles on its own channel at the first event it sends without a handler, so the handlers go in
     // before the icon exists.
     forward_tray_events(tx.clone());
-    let (mut tray, _menu) = build();
+    let mut tray = build();
     announce_new_days(tx, cx);
     let mut config = st.cfg.subscribe();
     let mut hud = st.dictation.hud();
+    let mut updater = st.updater.subscribe();
     let cfg = st.cfg.get();
-    refresh(&mut tray, &cfg, &Health::compute(&cfg, Some(&*st.local)), None);
+    let available = updater.borrow().available().map(|r| r.version.clone());
+    refresh(&mut tray, &cfg, &Health::compute(&cfg, Some(&*st.local)), None, available.as_deref());
     cx.spawn(async move |cx| {
         let mut counted = None;
         let mut recount = true;
         loop {
             let cfg = st.cfg.get();
             let health = Health::compute(&cfg, Some(&*st.local));
-            refresh(&mut tray, &cfg, &health, counted.map(|(_, chars)| chars));
+            let available = updater.borrow_and_update().available().map(|r| r.version.clone());
+            refresh(&mut tray, &cfg, &health, counted.map(|(_, chars)| chars), available.as_deref());
             let today = today_start();
             // The day is compared on every wake because a timer that slept with the machine announces the day late.
             if recount || counted.is_none_or(|(day, _)| day != today) {
@@ -238,6 +265,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
                             ID_HISTORY => settings::open(st2, Page::History, cx),
                             ID_WORDBOOK => settings::open(st2, Page::Wordbook, cx),
                             ID_STATUS => settings::open(st2, Page::Status, cx),
+                            ID_UPDATE => st2.updater.open_updater(),
                             ID_SETTINGS => settings::open(st2, Page::General, cx),
                             ID_QUIT => cx.quit(),
                             _ => {}
@@ -245,6 +273,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
                     }
                 },
                 Ok(()) = config.changed() => {}
+                Ok(()) = updater.changed() => {}
                 // The controller queues a dictation's history row before the HUD states that end the run.
                 Ok(()) = hud.changed() => recount = true,
                 () = engine_poll(&health, cx) => {}

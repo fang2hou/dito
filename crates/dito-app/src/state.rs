@@ -34,7 +34,7 @@ use crate::dev::wav_recorder::WavRecorder;
 use crate::hotkeys::Hotkeys;
 use crate::logbook::LogBook;
 use crate::opts::Opts;
-use crate::services::InstalledCatalog;
+use crate::services::{InstalledCatalog, UpdaterService};
 use dito_platform::{MacFocusWarmer, MacSelection};
 
 pub struct AppState {
@@ -58,6 +58,7 @@ pub struct AppState {
     /// The app's log lines since launch and the switch for the detailed log.
     pub log: Arc<LogBook>,
     pub chat_model: crate::services::ChatModelKeeper,
+    pub updater: Arc<UpdaterService>,
     #[cfg(feature = "mock")]
     pub _mock_server: Option<dito_testkit::MockServer>,
 }
@@ -155,6 +156,7 @@ impl AppState {
             detectors: Some(detectors),
             meeting: Some(transcription.subscribe()),
         });
+        let updater = UpdaterService::new(data_dir.clone(), cfg.clone(), rt.clone());
         Ok(Arc::new(Self {
             opts,
             cfg,
@@ -174,6 +176,7 @@ impl AppState {
             rt: rt.clone(),
             log: LogBook::shared(),
             chat_model: Default::default(),
+            updater,
             #[cfg(feature = "mock")]
             _mock_server: mock_server,
         }))

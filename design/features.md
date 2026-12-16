@@ -103,7 +103,13 @@ The Wordbook can find candidate terms in pasted text or in a Markdown, plain tex
 
 ## Menu Bar
 
-A waveform icon showing the engine status and today's character count, with shortcuts to the Tools window, History, Wordbook, Status, Settings and Quit. It never changes settings.
+A waveform icon showing the engine status and today's character count, with shortcuts to the Tools window, History, Wordbook, Status, Settings and Quit. When a newer release is available, a conditional item appears above Settings (`design:hud/menu-bar/update-available`) and opens the standalone updater window without adding a badge dot to the menu bar icon. It never changes settings.
+
+## Updates
+
+- Dito checks GitHub Releases silently at launch when auto-check is enabled, without opening any window or sending usage data. Preferences (auto-check on launch and pre-release channel) and manual checks live in General under アップデート (`design:settings/general/updates`).
+- While an update is available, a 6 pt gold indicator appears on 一般 in both the expanded sidebar and the collapsed rail (`design:settings/sidebar/update-indicator`), leaving the brand health dot strictly for engine health.
+- Installing runs in a standalone signed helper window (`Contents/Helpers/dito-updater`, `design:settings/updater`) copied outside the app bundle so it stays visible while Dito quits, replaces the bundle atomically with rollback on failure, and relaunches. Every downloaded disk image is verified by SHA-256, Developer ID code signature, Team ID and Gatekeeper assessment before installation, and restarting is blocked while dictation or meeting transcription is active.
 
 ## Dock
 

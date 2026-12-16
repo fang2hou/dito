@@ -48,7 +48,7 @@ mod typography;
 mod watch;
 
 pub use appearance_seg::appearance_seg;
-pub use banner::{BannerAction, banner, dismissible_banner};
+pub use banner::{BannerAction, BannerTone, banner, banner_with_tone, dismissible_banner, notice_strip};
 pub use button::{
     BtnKind, BtnSize, CONTROL_H, CircleAppearance, CircleSize, bare_icon_button, button, button_with, circle_control,
     circle_control_with_glyph, close_button, disabled_button, disabled_icon_button, disabled_icon_button_with,

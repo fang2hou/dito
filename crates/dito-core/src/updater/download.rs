@@ -38,6 +38,19 @@ pub async fn download_verified(
     cancel: &CancellationToken,
     on_progress: &mut (dyn FnMut(DownloadProgress) + Send),
 ) -> Result<(), UpdateError> {
+    download_verified_with_phase(client, request, dest, cancel, on_progress, &mut || {}).await
+}
+
+/// Same as [`download_verified`], invoking `on_verifying` immediately before SHA-256 verification begins so the UI can
+/// transition out of the download phase before hashing starts.
+pub async fn download_verified_with_phase(
+    client: &reqwest::Client,
+    request: &DownloadRequest<'_>,
+    dest: &Path,
+    cancel: &CancellationToken,
+    on_progress: &mut (dyn FnMut(DownloadProgress) + Send),
+    on_verifying: &mut (dyn FnMut() + Send),
+) -> Result<(), UpdateError> {
     if !is_allowed_url(request.url) {
         return Err(UpdateError::Network(format!("refused download URL {}", request.url)));
     }
@@ -45,6 +58,7 @@ pub async fn download_verified(
         return Err(UpdateError::VerificationFailed("the expected SHA-256 is not 64 hex digits".into()));
     }
     if tokio::fs::try_exists(dest).await? {
+        on_verifying();
         if hash_matches(dest, request.sha256, cancel).await? {
             return Ok(());
         }
@@ -63,6 +77,7 @@ pub async fn download_verified(
     if expected_size != Some(have) {
         transfer(client, request, expected_size, &part, have, cancel, on_progress).await?;
     }
+    on_verifying();
     if !hash_matches(&part, request.sha256, cancel).await? {
         let _ = tokio::fs::remove_file(&part).await;
         let _ = tokio::fs::remove_file(dest).await;

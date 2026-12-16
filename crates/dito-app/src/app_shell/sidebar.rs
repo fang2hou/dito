@@ -6,7 +6,7 @@ use gpui_kit::*;
 
 use super::health;
 use super::nav::{
-    NAV_COL_Y, NAV_GAP, NAV_H, NAV_SECTION_H, NavHost, NavPage, RAIL_MS, RAIL_PADDING, RAIL_WIDTH, nav_y,
+    NAV_COL_Y, NAV_GAP, NAV_H, NAV_SECTION_H, NavBadge, NavHost, NavPage, RAIL_MS, RAIL_PADDING, RAIL_WIDTH, nav_y,
     sidebar_top_height,
 };
 use crate::assets::Ic;
@@ -188,11 +188,11 @@ fn nav_layers<H: NavHost>(host: &H, c: &Ctx, rail: bool) -> (AnyElement, AnyElem
             plate.left(px(0.)).w_full()
         }
     });
-    let entries: Vec<(H::Page, SharedString, bool, Option<Hsla>)> = H::Page::all()
+    let entries: Vec<(H::Page, SharedString, bool, Option<NavBadge>)> = H::Page::all()
         .into_iter()
         .map(|pg| {
             let hovered = ui::is_hovered(&ElementId::from(("nav", pg.index()))) && pg != selected;
-            let badge = if rail { None } else { host.nav_badge(pg, p) };
+            let badge = host.nav_badge(pg, p);
             (pg, SharedString::new_static(c.lang.tr(pg.label())), hovered, badge)
         })
         .collect();
@@ -212,7 +212,25 @@ fn nav_layers<H: NavHost>(host: &H, c: &Ctx, rail: bool) -> (AnyElement, AnyElem
                 ui::HOVER_MS,
                 move |hv| {
                     let color = ui::mix(muted_c, text_c, hv.max(cover));
-                    let mut row = div().w_full().flex().items_center().child(ui::icon(ic, 18., color));
+                    // design:settings/sidebar/update-indicator
+                    let icon_slot = if rail {
+                        let mut slot = div().relative().size(px(18.)).child(ui::icon(ic, 18., color));
+                        if let Some(badge) = dot.filter(|b| b.show_on_rail) {
+                            slot = slot.child(
+                                div()
+                                    .absolute()
+                                    .top(px(-2.))
+                                    .right(px(-2.))
+                                    .size(px(badge.size))
+                                    .rounded_full()
+                                    .bg(badge.color),
+                            );
+                        }
+                        slot
+                    } else {
+                        div().child(ui::icon(ic, 18., color))
+                    };
+                    let mut row = div().w_full().flex().items_center().child(icon_slot);
                     if !rail {
                         let label = text(label.clone(), 14., weight, color);
                         // The badge sits at the far end of the row, so the label takes the slack.
@@ -261,9 +279,9 @@ fn brand<H: NavHost>(host: &H, c: &Ctx, rail: bool) -> AnyElement {
     }
 }
 
-/// A live session: one 7 pt dot at the far end of its row.
-fn badge_dot(color: Hsla) -> AnyElement {
-    div().flex_none().size(px(7.)).rounded_full().bg(color).into_any_element()
+/// A live session (7 pt) or update indicator (6 pt) at the far end of its row.
+fn badge_dot(badge: NavBadge) -> AnyElement {
+    div().flex_none().size(px(badge.size)).rounded_full().bg(badge.color).into_any_element()
 }
 
 fn nav_section(c: &Ctx, rail: bool, label: Tr) -> AnyElement {

@@ -809,6 +809,55 @@ local_api.describe_generate = { ja = "Dito が使っているテキストモデ�
 local_api.describe_list_models = { ja = "使えるモデルと、インストール済みのほかのモデルを返します。", en = "Returns the models in use and the other installed models.", zh = "返回正在使用的模型和其他已安装的模型。", zh_hant = "傳回正在使用的模型和其他已安裝的模型。", ko = "사용 중인 모델과 설치된 다른 모델을 반환합니다.", mn = "Ашиглаж буй загварууд болон суулгасан бусад загварыг буцаана.", fr = "Renvoie les modèles utilisés et les autres modèles installés." }
 local_api.describe_resource = { ja = "モデル ID、機能、対応形式を JSON で返します。", en = "Returns the model IDs, capabilities and supported formats as JSON.", zh = "以 JSON 返回模型 ID、功能和支持的格式。", zh_hant = "以 JSON 傳回模型 ID、功能和支援的格式。", ko = "모델 ID, 기능, 지원 형식을 JSON으로 반환합니다.", mn = "Загварын ID, боломж, дэмждэг форматыг JSON-оор буцаана.", fr = "Renvoie les identifiants des modèles, leurs capacités et les formats pris en charge en JSON." }
 
+updater.group_title = { ja = "アップデート", en = "Updates", zh = "更新", zh_hant = "更新", ko = "업데이트", mn = "Шинэчлэл", fr = "Mises à jour" }
+updater.prerelease = { ja = "プレリリース", en = "Pre-release", zh = "预览版", zh_hant = "預覽版", ko = "프리릴리스", mn = "Урьдчилсан хувилбар", fr = "Préversion" }
+updater.up_to_date = { ja = "最新の状態です", en = "Up to date", zh = "已是最新版本", zh_hant = "已是最新版本", ko = "최신 상태입니다", mn = "Хамгийн сүүлийн хувилбар байна", fr = "À jour" }
+updater.check_button = { ja = "アップデートを確認", en = "Check for Updates", zh = "检查更新", zh_hant = "檢查更新", ko = "업데이트 확인", mn = "Шинэчлэл шалгах", fr = "Vérifier les mises à jour" }
+updater.checking_subtitle = { ja = "確認しています…", en = "Checking…", zh = "正在检查…", zh_hant = "正在檢查…", ko = "확인하는 중…", mn = "Шалгаж байна…", fr = "Vérification…" }
+updater.checking_button = { ja = "確認中…", en = "Checking…", zh = "检查中…", zh_hant = "檢查中…", ko = "확인 중…", mn = "Шалгаж байна…", fr = "Vérification…" }
+updater.open_button = { ja = "アップデートを開く…", en = "Open Update…", zh = "打开更新…", zh_hant = "開啟更新…", ko = "업데이트 열기…", mn = "Шинэчлэл нээх…", fr = "Ouvrir la mise à jour…" }
+updater.auto_check = { ja = "起動時にアップデートを確認", en = "Check for updates on launch", zh = "启动时检查更新", zh_hant = "啟動時檢查更新", ko = "시작 시 업데이트 확인", mn = "Эхлэх үед шинэчлэл шалгах", fr = "Vérifier les mises à jour au démarrage" }
+updater.auto_check_hint = { ja = "新しいバージョンがあるか、起動時に自動で確かめます。利用データは送信しません", en = "Automatically checks for newer versions at launch. No usage data is sent.", zh = "启动时自动检查是否有新版本，不发送任何使用数据。", zh_hant = "啟動時自動檢查是否有新版本，不傳送任何使用資料。", ko = "시작할 때 새 버전이 있는지 자동으로 확인합니다. 사용 데이터는 전송하지 않습니다.", mn = "Эхлэх үед шинэ хувилбар байгаа эсэхийг автоматаар шалгана. Ашиглалтын мэдээлэл илгээхгүй.", fr = "Vérifie automatiquement les nouvelles versions au démarrage. Aucune donnée d’utilisation n’est envoyée." }
+updater.include_prereleases = { ja = "プレリリース版を含める", en = "Include pre-releases", zh = "包含预览版", zh_hant = "包含預覽版", ko = "프리릴리스 포함", mn = "Урьдчилсан хувилбар багтаах", fr = "Inclure les préversions" }
+updater.include_prereleases_hint = { ja = "alpha や beta などの先行版もアップデートの対象にします", en = "Also offer alpha, beta, and other early releases.", zh = "也将 alpha、beta 等先行版本纳入更新范围。", zh_hant = "也將 alpha、beta 等先行版本納入更新範圍。", ko = "alpha, beta 등의 선행 버전도 업데이트 대상에 포함합니다.", mn = "alpha, beta зэрэг туршилтын хувилбаруудыг мөн шинэчлэлд хамруулна.", fr = "Proposer également les versions alpha, bêta et autres préversions." }
+updater.available_title = { ja = "新しいアップデートがあります", en = "A new update is available", zh = "有可用的新更新", zh_hant = "有可用的新更新", ko = "새 업데이트가 있습니다", mn = "Шинэ шинэчлэл бэлэн боллоо", fr = "Une nouvelle mise à jour est disponible" }
+updater.view_release_notes = { ja = "リリースノートを見る", en = "View release notes", zh = "查看发行说明", zh_hant = "查看發行說明", ko = "릴리스 노트 보기", mn = "Хувилбарын тэмдэглэл харах", fr = "Voir les notes de version" }
+updater.later = { ja = "あとで", en = "Later", zh = "稍后", zh_hant = "稍後", ko = "나중에", mn = "Дараа", fr = "Plus tard" }
+updater.download_and_update = { ja = "ダウンロードしてアップデート", en = "Download and Update", zh = "下载并更新", zh_hant = "下載並更新", ko = "다운로드 및 업데이트", mn = "Татаж аваад шинэчлэх", fr = "Télécharger et mettre à jour" }
+updater.downloading_title = { ja = "アップデートをダウンロード中", en = "Downloading update", zh = "正在下载更新", zh_hant = "正在下載更新", ko = "업데이트 다운로드 중", mn = "Шинэчлэлийг татаж байна", fr = "Téléchargement de la mise à jour" }
+updater.downloading_subtitle = { ja = "このまま作業を続けられます", en = "You can keep working while this finishes.", zh = "下载期间你可以继续工作。", zh_hant = "下載期間你可以繼續工作。", ko = "다운로드하는 동안 계속 작업할 수 있습니다.", mn = "Татаж дуусах зуур ажлаа үргэлжлүүлж болно.", fr = "Vous pouvez continuer à travailler pendant le téléchargement." }
+updater.verifying_title = { ja = "署名を検証しています", en = "Verifying signature", zh = "正在验证签名", zh_hant = "正在驗證簽章", ko = "서명 확인 중", mn = "Гарын үсгийг баталгаажуулж байна", fr = "Vérification de la signature" }
+updater.verifying_subtitle = { ja = "署名と整合性を確認しています", en = "Checking the signature and integrity of the package.", zh = "正在校验安装包签名与完整性。", zh_hant = "正在檢查安裝套件簽章與完整性。", ko = "패키지의 서명과 무결성을 확인하고 있습니다.", mn = "Багцын гарын үсэг болон бүрэн бүтэн байдлыг шалгаж байна.", fr = "Vérification de la signature et de l’intégrité du paquet." }
+updater.verifying_status = { ja = "SHA-256 と Developer ID を検証中…", en = "Verifying SHA-256 and Developer ID…", zh = "正在验证 SHA-256 与 Developer ID…", zh_hant = "正在驗證 SHA-256 與 Developer ID…", ko = "SHA-256 및 Developer ID 확인 중…", mn = "SHA-256 болон Developer ID-г шалгаж байна…", fr = "Vérification du SHA-256 et du Developer ID…" }
+updater.cancel = { ja = "取り消し", en = "Cancel", zh = "取消", zh_hant = "取消", ko = "취소", mn = "Цуцлах", fr = "Annuler" }
+updater.ready_title = { ja = "アップデートの準備ができました", en = "Update is ready to install", zh = "更新已准备就绪", zh_hant = "更新已準備就緒", ko = "업데이트할 준비가 되었습니다", mn = "Шинэчлэл суулгахад бэлэн боллоо", fr = "La mise à jour est prête à être installée" }
+updater.ready_chip = { ja = "準備完了", en = "Ready", zh = "准备就绪", zh_hant = "準備就緒", ko = "준비 완료", mn = "Бэлэн", fr = "Prêt" }
+updater.ready_body = { ja = "Dito を終了して入れ替え、自動で再起動します。終了に数秒かかることがあります", en = "Dito will quit, replace the app, and relaunch automatically. Quitting may take a few seconds.", zh = "将退出 Dito、替换应用并自动重新启动。退出可能需要几秒钟。", zh_hant = "將結束 Dito、替換應用程式並自動重新啟動。結束可能需要幾秒鐘。", ko = "Dito를 종료하고 앱을 교체한 뒤 자동으로 다시 시작합니다. 종료하는 데 몇 초 걸릴 수 있습니다.", mn = "Dito хаагдаж, аппыг шинэчлэн автоматаар дахин эхэлнэ. Хаагдахад хэдэн секунд зарцуулж магадгүй.", fr = "Dito va se fermer, remplacer l’application et redémarrer automatiquement. La fermeture peut prendre quelques secondes." }
+updater.restart_and_update = { ja = "再起動してアップデート", en = "Restart and Update", zh = "重启并更新", zh_hant = "重新啟動並更新", ko = "재시작 및 업데이트", mn = "Дахин эхлүүлж шинэчлэх", fr = "Redémarrer et mettre à jour" }
+updater.recording_guard = { ja = "録音または書き起こし中はアップデートできません。終了してから再起動してください", en = "Can’t update while recording or transcribing. Finish first, then restart.", zh = "正在录音或转写时无法更新。请结束后再重启。", zh_hant = "正在錄音或轉寫逐字稿時無法更新。請結束後再重新啟動。", ko = "녹음 또는 받아쓰기 중에는 업데이트할 수 없습니다. 끝난 뒤에 다시 시작하세요.", mn = "Дуу бичлэг эсвэл ярианы тэмдэглэл хийж байх үед шинэчлэх боломжгүй. Дууссаны дараа дахин эхлүүлнэ үү.", fr = "Impossible de mettre à jour pendant un enregistrement ou une transcription. Terminez d’abord avant de redémarrer." }
+updater.installing_title = { ja = "Dito をアップデートしています", en = "Updating Dito", zh = "正在更新 Dito", zh_hant = "正在更新 Dito", ko = "Dito 업데이트 중", mn = "Dito-г шинэчилж байна", fr = "Mise à jour de Dito" }
+updater.installing_subtitle = { ja = "このウィンドウはそのままお待ちください", en = "Keep this window open while the update finishes.", zh = "请保持此窗口打开，稍候片刻。", zh_hant = "請保持此視窗開啟，稍候片刻。", ko = "업데이트가 끝날 때까지 이 창을 열어 두세요.", mn = "Шинэчлэл дуустал энэ цонхыг нээлттэй байлгана уу.", fr = "Laissez cette fenêtre ouverte pendant la mise à jour." }
+updater.step_quitting = { ja = "Dito を終了しています…（数秒かかることがあります）", en = "Quitting Dito… (this may take a few seconds)", zh = "正在退出 Dito…（可能需要几秒钟）", zh_hant = "正在結束 Dito…（可能需要幾秒鐘）", ko = "Dito를 종료하는 중… (몇 초 걸릴 수 있습니다)", mn = "Dito-г хааж байна… (хэдэн секунд зарцуулж магадгүй)", fr = "Fermeture de Dito… (cela peut prendre quelques secondes)" }
+updater.step_quit_done = { ja = "Dito を終了しました", en = "Dito quit", zh = "已退出 Dito", zh_hant = "已結束 Dito", ko = "Dito를 종료했습니다", mn = "Dito хаагдлаа", fr = "Dito fermé" }
+updater.step_swapping = { ja = "アプリケーションを入れ替えています…", en = "Replacing the application…", zh = "正在替换应用程序…", zh_hant = "正在替換應用程式…", ko = "애플리케이션 교체 중…", mn = "Аппыг сольж байна…", fr = "Remplacement de l’application…" }
+updater.step_swapped = { ja = "アプリケーションを入れ替えました", en = "Application replaced", zh = "已替换应用程序", zh_hant = "已替換應用程式", ko = "애플리케이션을 교체했습니다", mn = "Аппыг солилоо", fr = "Application remplacée" }
+updater.step_relaunching = { ja = "Dito を再起動しています…", en = "Relaunching Dito…", zh = "正在重新启动 Dito…", zh_hant = "正在重新啟動 Dito…", ko = "Dito 다시 시작 중…", mn = "Dito-г дахин эхлүүлж байна…", fr = "Redémarrage de Dito…" }
+updater.auto_close_note = { ja = "完了すると自動で閉じます", en = "This window closes automatically when done.", zh = "完成后会自动关闭。", zh_hant = "完成後會自動關閉。", ko = "완료되면 창이 자동으로 닫힙니다.", mn = "Дууссаны дараа автоматаар хаагдана.", fr = "Cette fenêtre se fermera automatiquement une fois terminé." }
+updater.manual_title = { ja = "手動でアップデートしてください", en = "Update manually", zh = "请手动更新", zh_hant = "請手動更新", ko = "수동으로 업데이트하세요", mn = "Гараар шинэчилнэ үү", fr = "Mettre à jour manuellement" }
+updater.manual_location_body = { ja = "この場所からは自動で入れ替えられません。GitHub から新しいバージョンをダウンロードしてください", en = "This copy can’t be replaced in place. Download the new version from GitHub.", zh = "无法从当前位置自动替换应用。请前往 GitHub 下载新版本。", zh_hant = "無法從目前位置自動替換應用程式。請前往 GitHub 下載新版本。", ko = "이 위치에서는 자동으로 교체할 수 없습니다. GitHub에서 새 버전을 다운로드하세요.", mn = "Энэ байршлаас автоматаар солих боломжгүй. GitHub-аас шинэ хувилбарыг татаж авна уу.", fr = "Cette copie ne peut pas être remplacée à cet emplacement. Téléchargez la nouvelle version depuis GitHub." }
+updater.manual_dev_body = { ja = "開発ビルドのため自動アップデートは無効です", en = "Automatic updates are disabled for development builds.", zh = "开发构建已禁用自动更新。", zh_hant = "開發建置已停用自動更新。", ko = "개발 빌드에서는 자동 업데이트가 비활성화되어 있습니다.", mn = "Хөгжүүлэлтийн хувилбарт автомат шинэчлэл идэвхгүй байна.", fr = "Les mises à jour automatiques sont désactivées pour les versions de développement." }
+updater.close = { ja = "閉じる", en = "Close", zh = "关闭", zh_hant = "關閉", ko = "닫기", mn = "Хаах", fr = "Fermer" }
+updater.download_on_github = { ja = "GitHub でダウンロード", en = "Download on GitHub", zh = "前往 GitHub 下载", zh_hant = "前往 GitHub 下載", ko = "GitHub에서 다운로드", mn = "GitHub-аас татах", fr = "Télécharger sur GitHub" }
+updater.error_title = { ja = "アップデートできませんでした", en = "Update failed", zh = "无法完成更新", zh_hant = "無法完成更新", ko = "업데이트하지 못했습니다", mn = "Шинэчилж чадсангүй", fr = "Échec de la mise à jour" }
+updater.error_network = { ja = "ネットワーク接続を確認してください", en = "Check your network connection.", zh = "请检查网络连接。", zh_hant = "請檢查網路連線。", ko = "네트워크 연결을 확인하세요.", mn = "Сүлжээний холболтоо шалгана уу.", fr = "Vérifiez votre connexion réseau." }
+updater.error_rate_limit = { ja = "アクセス制限のため確認できませんでした。しばらくしてからお試しください", en = "Rate limited by GitHub. Try again later.", zh = "因访问频率受限而无法检查，请稍后再试。", zh_hant = "因存取頻率受限而無法檢查，請稍後再試。", ko = "요청 제한으로 확인할 수 없습니다. 잠시 후 다시 시도하세요.", mn = "Хандалтын хязгаарлалтын улмаас шалгаж чадсангүй. Хэсэг хугацааны дараа дахин оролдоно уу.", fr = "Limite de requêtes atteinte. Réessayez plus tard." }
+updater.error_verification = { ja = "署名の検証に失敗したため、アップデートを中止しました", en = "Signature verification failed, so the update was stopped.", zh = "签名验证失败，已中止更新。", zh_hant = "簽章驗證失敗，已中止更新。", ko = "서명 확인에 실패하여 업데이트를 중단했습니다.", mn = "Гарын үсгийн баталгаажуулалт амжилтгүй болсон тул шинэчлэлийг зогсоолоо.", fr = "La vérification de la signature a échoué, la mise à jour a été interrompue." }
+updater.error_quit_timeout = { ja = "Dito の終了がタイムアウトしました。手動で終了してからもう一度お試しください", en = "Dito took too long to quit. Quit it manually and try again.", zh = "等待 Dito 退出超时。请手动退出后重试。", zh_hant = "等待 Dito 結束逾時。請手動結束後重試。", ko = "Dito 종료 시간이 초과되었습니다. 수동으로 종료한 뒤 다시 시도하세요.", mn = "Dito хаагдах хугацаа хэтэрлээ. Гараар хаагаад дахин оролдоно уу.", fr = "Dito a mis trop de temps à se fermer. Quittez-le manuellement et réessayez." }
+updater.error_rollback = { ja = "入れ替えに失敗したため、元のバージョンに戻しました", en = "Replacing the app failed, so the previous version was restored.", zh = "替换应用失败，已恢复到原版本。", zh_hant = "替換應用程式失敗，已還原為原本的版本。", ko = "앱 교체에 실패하여 이전 버전으로 복원했습니다.", mn = "Аппыг солиход алдаа гарсан тул өмнөх хувилбарыг сэргээлээ.", fr = "Le remplacement a échoué, la version précédente a été restaurée." }
+updater.error_generic = { ja = "アップデート中に問題が発生しました。手動でダウンロードして入れ替えてください", en = "Something went wrong during the update. Download and replace the app manually.", zh = "更新过程中出现问题。请手动下载并替换应用。", zh_hant = "更新過程中發生問題。請手動下載並替換應用程式。", ko = "업데이트 중 문제가 발생했습니다. 수동으로 다운로드하여 교체하세요.", mn = "Шинэчлэх явцад алдаа гарлаа. Гараар татаж авч солино уу.", fr = "Un problème est survenu pendant la mise à jour. Téléchargez et remplacez l’application manuellement." }
+updater.manual_download = { ja = "手動でダウンロード", en = "Download Manually", zh = "手动下载", zh_hant = "手動下載", ko = "수동으로 다운로드", mn = "Гараар татах", fr = "Télécharger manuellement" }
+updater.retry = { ja = "もう一度試す", en = "Try Again", zh = "重试", zh_hant = "重試", ko = "다시 시도", mn = "Дахин оролдох", fr = "Réessayer" }
+
 [fmt.using_model]
 ja = "{model} を使用中"
 en = "Using {model}"
@@ -916,3 +965,30 @@ zh_hant = "將刪除「{name}」及其 API 金鑰。"
 ko = "“{name}” 설정과 API 키를 삭제합니다."
 mn = "“{name}” болон түүний API түлхүүрийг устгана."
 fr = "Supprime « {name} » et sa clé API."
+
+[fmt.updater_version_available]
+ja = "v{version} が利用可能です"
+en = "v{version} is available"
+zh = "v{version} 可用"
+zh_hant = "v{version} 可用"
+ko = "v{version} 사용 가능"
+mn = "v{version} бэлэн байна"
+fr = "v{version} disponible"
+
+[fmt.updater_current_version]
+ja = "現在：v{version}"
+en = "Current: v{version}"
+zh = "当前：v{version}"
+zh_hant = "目前：v{version}"
+ko = "현재: v{version}"
+mn = "Одоогийн хувилбар: v{version}"
+fr = "Actuelle : v{version}"
+
+[fmt.menubar_update_available]
+ja = "アップデートがあります（v{version}）…"
+en = "Update Available (v{version})…"
+zh = "有可用更新（v{version}）…"
+zh_hant = "有可用更新（v{version}）…"
+ko = "업데이트 있음 (v{version})…"
+mn = "Шинэчлэл байна (v{version})…"
+fr = "Mise à jour disponible (v{version})…"

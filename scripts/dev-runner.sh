@@ -119,8 +119,13 @@ if [[ "$(basename "$bin")" == dito ]]; then
     rm -rf "$build_dir" ${log:+"$log"} ${errors:+"$errors"}
   }
   trap cleanup TERM INT EXIT
+  bin_dir="$(cd "$(dirname "$bin")" && pwd)"
   mkdir -p "$app/Contents/MacOS"
   cp "$bin" "$app/Contents/MacOS/dito"
+  if [[ -x "$bin_dir/dito-updater" ]]; then
+    mkdir -p "$app/Contents/Helpers"
+    cp "$bin_dir/dito-updater" "$app/Contents/Helpers/dito-updater"
+  fi
   # Liquid Glass icon, same pipeline as bundle.sh (cached; see docs/IMPLEMENTATION.md, Engineering Traps).
   # With CFBundleIconName present the system draws the icon from Assets.car in every
   # appearance, and system.rs::set_app_icon keeps out of the way.
@@ -158,6 +163,9 @@ PLIST
     /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist"
   fi
   if [[ -n "$signing_sha1" ]]; then
+    if [[ -f "$app/Contents/Helpers/dito-updater" ]]; then
+      codesign --force --sign "$signing_sha1" "$app/Contents/Helpers/dito-updater"
+    fi
     codesign --force --identifier "$bundle_id" --sign "$signing_sha1" "$app"
   fi
   if [[ -n "$stable_app" ]]; then
@@ -179,7 +187,7 @@ PLIST
   env_args=()
   if [[ -n "${RUST_LOG:-}" ]]; then env_args=(--env "RUST_LOG=$RUST_LOG"); fi
   # The wrapper has no film files of its own: the app plays them from the checkout.
-  env_args+=(--env "DITO_INTRO_DIR=$checkout/assets/intro")
+  env_args+=(--env "DITO_INTRO_DIR=$checkout/assets/intro" --env "DITO_DEV_BIN_DIR=$bin_dir")
   if [[ -n "${DITO_INTRO:-}" ]]; then env_args+=(--env "DITO_INTRO=$DITO_INTRO"); fi
   open -W -n "$app" --stdout "$log" --stderr "$errors" ${env_args[@]+"${env_args[@]}"} --args "$@"
   rc=$?

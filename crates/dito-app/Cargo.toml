@@ -36,6 +36,7 @@ raw-window-handle = "0.6"
 pulldown-cmark = { version = "0.13", default-features = false }
 anyhow.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 rust-embed = "8"

@@ -15,11 +15,17 @@ UV_PYTHON_DOWNLOADS = "never"
 
 [tasks.dev]
 description = "Run the app against real microphone, models and providers (debug build)"
-run = "cargo run -p dito-app -- --open-settings"
+run = [
+  "cargo build -p dito-updater --bin dito-updater",
+  "cargo run -p dito-app -- --open-settings",
+]
 
 [tasks."dev:mock"]
 description = "Run the app with mock cloud, microphone and data; never types into other apps"
-run = "cargo run -p dito-app --features mock -- --mock --log-sink --open-settings"
+run = [
+  "cargo build -p dito-updater --bin dito-updater",
+  "cargo run -p dito-app --features mock -- --mock --log-sink --open-settings",
+]
 
 [tasks.bundle]
 description = "Build the optimized release bundle at target/bundle/Dito.app"
@@ -76,7 +82,7 @@ run = [
 [tasks."lint:rust:ci"]
 description = "Clippy for the CI crate set with mock and screenshots, then dito-runtimes with only its pure-Rust features"
 run = [
-  "cargo clippy --locked -p dito-core -p dito-audio -p dito-platform -p dito-local -p dito-testkit -p dito-ui -p dito-app --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots --all-targets -- -D warnings",
+  "cargo clippy --locked -p dito-core -p dito-audio -p dito-platform -p dito-local -p dito-testkit -p dito-ui -p dito-app -p dito-updater --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots --all-targets -- -D warnings",
   "cargo clippy --locked -p dito-runtimes --no-default-features --all-targets -- -D warnings",
   "cargo clippy --locked -p dito-runtimes --no-default-features --features nemo,prism --all-targets -- -D warnings",
 ]

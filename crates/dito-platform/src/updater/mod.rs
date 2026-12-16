@@ -6,14 +6,19 @@ pub mod preflight;
 pub mod staging;
 pub mod swap;
 
-pub use busy::{BUSY_FILE_NAME, BusyState, busy_path, read_busy_state, write_busy_state};
+pub use busy::{
+    BUSY_FILE_NAME, BUSY_STALE_AFTER, BusyState, busy_path, clear_busy_state, is_main_app_busy, is_pid_alive,
+    read_busy_state, write_busy_state,
+};
 pub use preflight::{
-    Installability, UnsupportedReason, assess_current_app, assess_installability, current_app_bundle_path,
+    Installability, UnsupportedReason, assess_current_app, assess_installability, bundle_identifier_at,
+    current_app_bundle_path,
 };
 pub use staging::{
     MountedDmg, RELEASE_BUNDLE_ID, RELEASE_TEAM_ID, StagingError, copy_app_from_mount, mount_dmg_readonly,
     stage_release, verify_staged_app,
 };
 pub use swap::{
-    SwapBackup, SwapError, atomic_swap_app, relaunch_app, request_app_quit, spawn_detached_updater, wait_for_pid_exit,
+    SwapBackup, SwapError, activate_app, atomic_swap_app, atomic_swap_app_checked, relaunch_app, request_app_quit,
+    running_pids_for_app, spawn_detached_updater, unexpected_running_pids, wait_for_pid_exit,
 };

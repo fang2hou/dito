@@ -36,28 +36,40 @@ pub fn feed_url_from(env_value: Option<&str>) -> Option<String> {
     }
 }
 
+fn parse_safe_url(url: &str) -> Option<reqwest::Url> {
+    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let after_scheme = url.get(parsed.scheme().len()..)?;
+    if !after_scheme.starts_with("://") || after_scheme[3..].starts_with(['/', '\\']) {
+        return None;
+    }
+    Some(parsed)
+}
+
 /// HTTPS anywhere, plain HTTP only on loopback for tests and local mirrors.
 pub fn is_allowed_url(url: &str) -> bool {
-    if url.is_empty() || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return false;
-    }
-    let Ok(parsed) = reqwest::Url::parse(url) else {
+    let Some(parsed) = parse_safe_url(url) else {
         return false;
     };
-    if !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
-    let Some(after_scheme) = url.get(parsed.scheme().len()..) else {
-        return false;
-    };
-    if !after_scheme.starts_with("://") || after_scheme[3..].starts_with(['/', '\\']) {
-        return false;
-    }
     match parsed.scheme() {
         "https" => parsed.host_str().is_some_and(|host| !host.is_empty()),
         "http" => matches!(parsed.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")),
         _ => false,
     }
+}
+
+/// Strict HTTPS-only validation for URLs opened in the user's browser (release notes and manual download links).
+/// Loopback plain HTTP is never permitted here.
+pub fn is_https_browser_url(url: &str) -> bool {
+    let Some(parsed) = parse_safe_url(url) else {
+        return false;
+    };
+    parsed.scheme() == "https" && parsed.host_str().is_some_and(|host| !host.is_empty())
 }
 
 /// Rejects any redirect target outside `is_allowed_url` (including HTTPS downgrades to non-loopback HTTP).
@@ -268,6 +280,22 @@ mod tests {
             "",
         ] {
             assert!(!is_allowed_url(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn browser_urls_require_https_and_reject_loopback_http() {
+        assert!(is_https_browser_url("https://github.com/fang2hou/dito/releases/tag/v1.0.0-alpha.2"));
+        for refused in [
+            "http://127.0.0.1:8080/releases",
+            "http://localhost/releases",
+            "http://[::1]:8080/releases",
+            "http://example.com/releases",
+            "https://user:pass@github.com/fang2hou/dito",
+            "file:///etc/hosts",
+            "",
+        ] {
+            assert!(!is_https_browser_url(refused), "{refused}");
         }
     }
 
