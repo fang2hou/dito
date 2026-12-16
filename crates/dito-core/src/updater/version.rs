@@ -1,8 +1,12 @@
 use semver::Version;
 
+use std::cmp::Ordering;
+
+use super::client::is_allowed_url;
 use super::types::{AvailableRelease, ManifestRelease, ReleaseManifest};
 use crate::config::UpdateChannel;
 
+const ASSET_SUFFIX: &str = "-macos-arm64.dmg";
 const MAX_NOTE_LINES: usize = 5;
 
 /// The version this binary was built as. `Info.plist` carries only the numeric form, so it is never the source.
@@ -15,9 +19,11 @@ pub fn parse_release_tag(tag: &str) -> Option<Version> {
     Version::parse(tag.strip_prefix('v').unwrap_or(tag)).ok()
 }
 
-/// The SemVer-greatest entry among the channels `channel` accepts that is strictly newer than `current`, so switching
-/// to a more stable channel never offers a downgrade. An entry whose version is not SemVer, or whose prerelease label
-/// belongs to another channel than the one it is listed under, is skipped.
+/// The entry of highest SemVer precedence among the channels `channel` accepts that is strictly newer than `current`,
+/// so switching to a more stable channel never offers a downgrade. Build metadata has no precedence, so `1.0.0+mirror`
+/// is not newer than `1.0.0`. An entry is skipped before ranking when its version is not SemVer, its prerelease label
+/// belongs to another channel than the one it is listed under, or it cannot be installed, so it never hides an
+/// installable release of another accepted channel.
 pub fn select_latest_update(
     current: &Version,
     manifest: &ReleaseManifest,
@@ -29,11 +35,21 @@ pub fn select_latest_update(
         .filter_map(|listed| {
             let release = manifest.channels.get(listed)?;
             let version = parse_release_tag(&release.version)?;
-            (UpdateChannel::of_version(&version) == listed).then_some((version, listed, release))
+            (UpdateChannel::of_version(&version) == listed && is_installable(release))
+                .then_some((version, listed, release))
         })
-        .filter(|(version, ..)| version > current)
-        .max_by(|(a, ..), (b, ..)| a.cmp(b))
+        .filter(|(version, ..)| version.cmp_precedence(current) == Ordering::Greater)
+        .max_by(|(a, ..), (b, ..)| a.cmp_precedence(b))
         .map(|(version, listed, release)| available(version, listed, release))
+}
+
+/// An arm64 disk image at a URL the downloader accepts, and a SHA-256 to check it against: a well-formed digest, or a
+/// checksum file at an accepted URL. The download repeats these checks.
+fn is_installable(release: &ManifestRelease) -> bool {
+    let asset = &release.asset;
+    let checksum = asset.sha256.as_deref().is_some_and(is_sha256_hex)
+        || release.checksums_url.as_deref().is_some_and(is_allowed_url);
+    asset.name.ends_with(ASSET_SUFFIX) && is_allowed_url(&asset.url) && checksum
 }
 
 fn available(version: Version, channel: UpdateChannel, release: &ManifestRelease) -> AvailableRelease {
@@ -164,6 +180,38 @@ mod tests {
         mislabeled.channels.beta = Some(entry("1.5.0-rc.1"));
         let rc = select_latest_update(&v("1.0.0"), &mislabeled, Alpha).unwrap();
         assert_eq!((rc.version.as_str(), rc.channel), ("1.5.0-rc.1", UpdateChannel::Beta));
+    }
+
+    #[test]
+    fn build_metadata_never_makes_an_equal_version_newer() {
+        let mirrored = manifest(Some("1.0.0+mirror"), None, None);
+        assert_eq!(pick("1.0.0", &mirrored, UpdateChannel::Stable), None);
+        assert_eq!(pick("1.0.0+local", &mirrored, UpdateChannel::Stable), None);
+        assert_eq!(pick("0.9.0", &mirrored, UpdateChannel::Stable).as_deref(), Some("1.0.0+mirror"));
+    }
+
+    #[test]
+    fn an_uninstallable_entry_never_hides_an_installable_one() {
+        let usable = |m: &ReleaseManifest| pick("0.9.0", m, UpdateChannel::Beta);
+        let mut all = manifest(Some("1.0.0"), Some("1.1.0-beta.1"), None);
+        assert_eq!(usable(&all).as_deref(), Some("1.1.0-beta.1"));
+
+        all.channels.beta.as_mut().unwrap().asset.url = "http://example.com/beta.dmg".into();
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "refused download URL");
+
+        all = manifest(Some("1.0.0"), Some("1.1.0-beta.1"), None);
+        all.channels.beta.as_mut().unwrap().asset.name = "Dito-v1.1.0-beta.1-macos-x86_64.dmg".into();
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "not an arm64 disk image");
+
+        all = manifest(Some("1.0.0"), Some("1.1.0-beta.1"), None);
+        all.channels.beta.as_mut().unwrap().checksums_url = None;
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "no checksum at all");
+        all.channels.beta.as_mut().unwrap().asset.sha256 = Some("abc".into());
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "a malformed digest is no checksum");
+        all.channels.beta.as_mut().unwrap().checksums_url = Some("file:///tmp/SHA256SUMS.txt".into());
+        assert_eq!(usable(&all).as_deref(), Some("1.0.0"), "refused checksum URL");
+        all.channels.beta.as_mut().unwrap().asset.sha256 = Some(DIGEST.into());
+        assert_eq!(usable(&all).as_deref(), Some("1.1.0-beta.1"), "a digest alone is enough");
     }
 
     #[test]

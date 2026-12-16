@@ -15,8 +15,8 @@ use dito_core::updater::{
     default_feed_url, fetch_manifest, select_latest_update, updater_http_client, write_atomically,
 };
 use dito_platform::updater::{
-    activate_app, busy_path, clear_busy_state, current_app_bundle_path, is_pid_alive, spawn_detached_updater,
-    write_busy_state,
+    activate_app, busy_path, claim_offer, clear_busy_state, current_app_bundle_path, is_pid_alive, offer_claim_path,
+    spawn_detached_updater, terminate_pid, write_busy_state,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -54,6 +54,14 @@ struct UpdaterInner {
     next_check_id: u64,
     in_flight: Option<(u64, CancellationToken)>,
     last_manifest: Option<ReleaseManifest>,
+    /// The channel changed while a check was in flight; a silent failure of that check still applies it.
+    channel_changed_in_flight: bool,
+}
+
+/// The open helper and the release it offers.
+struct OpenHelper {
+    pid: u32,
+    version: String,
 }
 
 pub struct UpdaterService {
@@ -64,7 +72,7 @@ pub struct UpdaterService {
     /// Single synchronization boundary shared by check starts, check commits, and preference refreshes so
     /// the update channel is always read and published atomically with `in_flight` and `last_manifest`.
     state: Mutex<UpdaterInner>,
-    helper_pid: Mutex<Option<u32>>,
+    helper: Mutex<Option<OpenHelper>>,
     busy_stop: CancellationToken,
     /// Serializes busy-file writes with quit cleanup (`true` once stopped) so a late write can never recreate the file.
     busy_stopped: Arc<Mutex<bool>>,
@@ -79,7 +87,7 @@ impl UpdaterService {
             rt,
             tx,
             state: Mutex::new(UpdaterInner::default()),
-            helper_pid: Mutex::new(None),
+            helper: Mutex::new(None),
             busy_stop: CancellationToken::new(),
             busy_stopped: Arc::new(Mutex::new(false)),
         })
@@ -160,6 +168,7 @@ impl UpdaterService {
             return;
         }
         inner.in_flight = None;
+        let channel_changed = std::mem::take(&mut inner.channel_changed_in_flight);
 
         match result {
             Ok(manifest) => {
@@ -171,12 +180,15 @@ impl UpdaterService {
                     None => UpdateSnapshot::UpToDate,
                 };
                 inner.last_manifest = Some(manifest);
-                self.tx.send_replace(next);
+                self.publish(next);
             }
             Err(UpdateError::Cancelled) => {}
             Err(error) => {
                 if silent {
                     tracing::debug!("background update check skipped: {error}");
+                    if channel_changed {
+                        self.reevaluate(&inner);
+                    }
                 } else {
                     tracing::warn!("update check failed: {error}");
                     self.tx.send_replace(UpdateSnapshot::Error(error));
@@ -190,12 +202,19 @@ impl UpdaterService {
     }
 
     /// Re-evaluates the latest known manifest against the newly persisted update channel under `self.state`. If a
-    /// check is in flight, it shares the same lock and will read the updated config on commit.
+    /// check is in flight, it shares the same lock and reads the updated config on commit, or applies the change to the
+    /// last manifest when it fails silently.
     pub fn on_channel_changed(&self) {
-        let inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut inner = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if inner.in_flight.is_some() {
+            inner.channel_changed_in_flight = true;
             return;
         }
+        self.reevaluate(&inner);
+    }
+
+    /// The live channel applied to the last manifest of this feed, from memory or the disk cache.
+    fn reevaluate(&self, inner: &UpdaterInner) {
         let channel = self.channel();
         let disk_manifest = if inner.last_manifest.is_none() {
             default_feed_url().and_then(|feed_url| {
@@ -209,14 +228,57 @@ impl UpdaterService {
                 Some(release) => UpdateSnapshot::Available(Box::new(release)),
                 None => UpdateSnapshot::UpToDate,
             };
-            self.tx.send_replace(next);
+            self.publish(next);
             return;
         }
         let current_snapshot = self.tx.borrow().clone();
         if let Some(release) = current_snapshot.available()
             && !channel.accepts(release.channel)
         {
-            self.tx.send_replace(UpdateSnapshot::Idle);
+            self.publish(UpdateSnapshot::Idle);
+        }
+    }
+
+    /// Publishes a check result or a channel refresh, and closes an open helper whose offer it replaced.
+    fn publish(&self, next: UpdateSnapshot) {
+        let offered = next.available().map(|release| release.version.clone());
+        self.tx.send_replace(next);
+        self.settle_helper(offered.as_deref());
+    }
+
+    fn work_dir(&self) -> PathBuf {
+        self.data_dir.join("updater")
+    }
+
+    /// Returns the pid of the helper left open: one that offers `keep`, or one whose user already started the
+    /// download, which is never interrupted. Any other open helper offers a release that is no longer selected; Dito
+    /// claims its offer, so it can no longer start, and closes it.
+    fn settle_helper(&self, keep: Option<&str>) -> Option<u32> {
+        let mut slot = self.helper.lock().unwrap_or_else(|e| e.into_inner());
+        let helper = slot.as_ref()?;
+        let pid = helper.pid;
+        let claim = offer_claim_path(&self.work_dir(), pid);
+        if !is_pid_alive(pid) {
+            let _ = std::fs::remove_file(&claim);
+            *slot = None;
+            return None;
+        }
+        if keep == Some(helper.version.as_str()) {
+            return Some(pid);
+        }
+        match claim_offer(&claim) {
+            Ok(true) => {
+                tracing::info!(pid, version = %helper.version, "closing the updater offering a release no longer selected");
+                terminate_pid(pid);
+                let _ = std::fs::remove_file(&claim);
+                *slot = None;
+                None
+            }
+            Ok(false) => Some(pid),
+            Err(error) => {
+                tracing::warn!(pid, "could not claim the open updater's offer: {error}");
+                Some(pid)
+            }
         }
     }
 
@@ -225,15 +287,9 @@ impl UpdaterService {
         let Some(release) = self.snapshot().available().cloned() else {
             return;
         };
-        {
-            let mut pid_slot = self.helper_pid.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(pid) = *pid_slot {
-                if is_pid_alive(pid) {
-                    let _ = activate_app(pid);
-                    return;
-                }
-                *pid_slot = None;
-            }
+        if let Some(pid) = self.settle_helper(Some(&release.version)) {
+            let _ = activate_app(pid);
+            return;
         }
 
         let bundle = current_app_bundle_path();
@@ -246,7 +302,8 @@ impl UpdaterService {
         };
 
         let target_app = bundle.or(exe).unwrap_or_default();
-        let work_dir = self.data_dir.join("updater");
+        let work_dir = self.work_dir();
+        let version = release.version.clone();
         let cfg = self.cfg.get();
         let payload = UpdaterLaunchPayload {
             release,
@@ -267,7 +324,7 @@ impl UpdaterService {
         let log_path = work_dir.join("updater.log");
         match spawn_detached_updater(&helper_src, &work_dir, &args, &log_path) {
             Ok(pid) => {
-                *self.helper_pid.lock().unwrap_or_else(|e| e.into_inner()) = Some(pid);
+                *self.helper.lock().unwrap_or_else(|e| e.into_inner()) = Some(OpenHelper { pid, version });
                 tracing::info!(pid, helper = %helper_src.display(), "launched standalone updater");
             }
             Err(error) => {
@@ -586,5 +643,70 @@ mod tests {
         cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
         svc.on_channel_changed();
         assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
+    }
+
+    #[tokio::test]
+    async fn a_channel_change_during_a_silently_failing_check_still_applies() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        svc.state.lock().unwrap().last_manifest = Some(alpha_manifest("9.0.0-alpha.1"));
+        let start = |svc: &UpdaterService, id| {
+            let token = CancellationToken::new();
+            svc.state.lock().unwrap().in_flight = Some((id, token.clone()));
+            token
+        };
+
+        let token = start(&svc, 1);
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
+        svc.on_channel_changed();
+        svc.commit_check_result(1, &token, Err(UpdateError::Network("timeout".into())), true);
+        assert_eq!(svc.snapshot().available().map(|r| r.version.as_str()), Some("9.0.0-alpha.1"));
+
+        let token = start(&svc, 2);
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Stable)).unwrap();
+        svc.on_channel_changed();
+        svc.commit_check_result(2, &token, Err(UpdateError::Network("timeout".into())), false);
+        assert_eq!(
+            svc.snapshot(),
+            UpdateSnapshot::Error(UpdateError::Network("timeout".into())),
+            "a manual check reports"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stale_helper_closes_unless_its_download_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        cfg.update(|c| c.general.update_channel = Some(UpdateChannel::Alpha)).unwrap();
+        let svc = UpdaterService::new(dir.path().to_path_buf(), cfg.clone(), tokio::runtime::Handle::current());
+        let offered = |version: &str| {
+            let release =
+                select_latest_update(&current_version(), &alpha_manifest(version), UpdateChannel::Alpha).unwrap();
+            UpdateSnapshot::Available(Box::new(release))
+        };
+        let open = |child: &std::process::Child| {
+            *svc.helper.lock().unwrap() = Some(OpenHelper { pid: child.id(), version: "9.0.0-alpha.1".into() });
+        };
+        let sleeper = || std::process::Command::new("/bin/sleep").arg("30").spawn().unwrap();
+
+        let mut unstarted = sleeper();
+        open(&unstarted);
+        svc.publish(offered("9.0.0-alpha.1"));
+        assert!(unstarted.try_wait().unwrap().is_none(), "the same offer keeps its window");
+        svc.publish(offered("9.0.0-alpha.2"));
+        assert!(!unstarted.wait().unwrap().success(), "a stale unstarted offer is closed");
+        assert!(svc.helper.lock().unwrap().is_none());
+        assert!(!offer_claim_path(&svc.work_dir(), unstarted.id()).exists());
+
+        let mut started = sleeper();
+        open(&started);
+        assert!(claim_offer(&offer_claim_path(&svc.work_dir(), started.id())).unwrap());
+        svc.publish(UpdateSnapshot::UpToDate);
+        assert!(started.try_wait().unwrap().is_none(), "a started download is never interrupted");
+        assert_eq!(svc.settle_helper(Some("9.0.0-alpha.2")), Some(started.id()), "Open Update focuses it");
+        started.kill().unwrap();
+        started.wait().unwrap();
     }
 }

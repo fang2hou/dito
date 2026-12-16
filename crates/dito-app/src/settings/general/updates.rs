@@ -54,7 +54,7 @@ impl GeneralPage {
                 );
                 (
                     SharedString::from(fmt::updater_version_available(c.lang, &release.version)),
-                    release.channel,
+                    Some(release.channel),
                     SharedString::from(fmt::updater_current_version(c.lang, current)),
                     p.muted,
                     control,
@@ -72,7 +72,7 @@ impl GeneralPage {
                 );
                 (
                     SharedString::from(format!("Dito v{current}")),
-                    current_channel,
+                    None,
                     c.t(Tr::UpdaterCheckingSubtitle),
                     p.muted,
                     control,
@@ -90,7 +90,7 @@ impl GeneralPage {
                 );
                 (
                     SharedString::from(format!("Dito v{current}")),
-                    current_channel,
+                    Some(current_channel),
                     c.t(Tr::UpdaterUpToDate),
                     p.muted,
                     control,
@@ -108,7 +108,7 @@ impl GeneralPage {
                 );
                 (
                     SharedString::from(format!("Dito v{current}")),
-                    current_channel,
+                    Some(current_channel),
                     c.t(check_error_key(&error)),
                     p.button_danger_text,
                     control,
@@ -118,7 +118,7 @@ impl GeneralPage {
 
         let mut title_line =
             div().flex().items_center().gap(px(8.)).child(ui::text(title, 14., FontWeight::MEDIUM, p.text));
-        if let Some((label, tone)) = channel_badge(channel) {
+        if let Some((label, tone)) = channel.and_then(channel_badge) {
             title_line = title_line.child(ui::status_chip(&p, c.t(label), tone));
         }
 

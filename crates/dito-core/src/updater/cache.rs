@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use super::types::ReleaseManifest;
+use super::types::{MANIFEST_SCHEMA, ReleaseManifest};
 
 pub const CACHE_FILE_NAME: &str = "updater_cache.json";
 
@@ -21,9 +21,10 @@ pub fn cache_path(data_dir: &Path) -> PathBuf {
     data_dir.join(CACHE_FILE_NAME)
 }
 
+/// A cache of another manifest schema reads as no cache, as the network check would refuse it.
 pub fn load(path: &Path) -> Option<UpdateCache> {
     let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    serde_json::from_slice::<UpdateCache>(&bytes).ok().filter(|cache| cache.manifest.schema == MANIFEST_SCHEMA)
 }
 
 pub fn store(path: &Path, cache: &UpdateCache) -> std::io::Result<()> {
@@ -59,13 +60,21 @@ mod tests {
         let cache = UpdateCache {
             etag: Some("W/\"abc\"".into()),
             feed_url: "https://example.com/releases/v1.json".into(),
-            manifest: ReleaseManifest { schema: 1, generated_at: None, channels: ManifestChannels::default() },
+            manifest: ReleaseManifest {
+                schema: MANIFEST_SCHEMA,
+                generated_at: None,
+                channels: ManifestChannels::default(),
+            },
             checked_at_unix: 7,
         };
         store(&path, &cache).unwrap();
-        assert_eq!(load(&path), Some(cache));
+        assert_eq!(load(&path).as_ref(), Some(&cache));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file is left behind");
         std::fs::write(&path, b"{ not json").unwrap();
+        assert_eq!(load(&path), None);
+        let mut other_schema = cache.clone();
+        other_schema.manifest.schema = MANIFEST_SCHEMA + 1;
+        store(&path, &other_schema).unwrap();
         assert_eq!(load(&path), None);
     }
 }

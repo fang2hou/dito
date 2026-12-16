@@ -109,7 +109,7 @@ fn manifest_json(base: &str) -> String {
                 "published_at": null,
                 "html_url": "",
                 "notes": "",
-                "asset": { "name": "Dito-v10.0.0-beta.1-macos-arm64.dmg", "url": format!("{base}/beta.dmg"), "size": 1, "sha256": null },
+                "asset": { "name": "Dito-v10.0.0-beta.1-macos-arm64.dmg", "url": format!("{base}/beta.dmg"), "size": 1, "sha256": "b".repeat(64) },
                 "checksums_url": null
             },
             "alpha": null

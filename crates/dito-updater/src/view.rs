@@ -8,7 +8,8 @@ use dito_core::i18n::{Lang, Tr};
 use dito_core::updater::{UpdaterLaunchPayload, is_https_browser_url};
 use dito_platform::system::HudNativeWindow;
 use dito_platform::updater::{
-    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy,
+    BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, claim_offer, is_main_app_busy,
+    offer_claim_path,
 };
 use dito_ui::{
     BannerTone, BtnKind, BtnSize, Ic, MotionScope, Palette, StatusTone, button, cbk, disabled_button, drag_area, hex,
@@ -41,6 +42,7 @@ pub struct UpdaterView {
     quit_after_cancel: bool,
     motion: MotionScope,
     close_enabled: bool,
+    offer_claimed: bool,
     _busy_poll: Option<Task<()>>,
     _worker: Option<Task<()>>,
     _appearance: Subscription,
@@ -68,6 +70,7 @@ impl UpdaterView {
             quit_after_cancel: false,
             motion: MotionScope::new(),
             close_enabled: true,
+            offer_claimed: false,
             _busy_poll: None,
             _worker: None,
             _appearance: appearance,
@@ -121,9 +124,28 @@ impl UpdaterView {
         }
     }
 
+    /// False when Dito already withdrew this offer because the selected release changed; Dito then closes this window.
+    fn claim_offer(&mut self) -> bool {
+        if self.offer_claimed {
+            return true;
+        }
+        match claim_offer(&offer_claim_path(&self.work_dir, std::process::id())) {
+            Ok(claimed) => self.offer_claimed = claimed,
+            Err(error) => {
+                tracing::warn!("could not claim the update offer, starting anyway: {error}");
+                self.offer_claimed = true;
+            }
+        }
+        self.offer_claimed
+    }
+
     fn start_download(&mut self, cx: &mut Context<Self>) {
         // Never overlap two workers touching the same `.part` file or staging directory.
         if self._worker.is_some() {
+            return;
+        }
+        if !self.claim_offer() {
+            cx.quit();
             return;
         }
         self._busy_poll = None;
