@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 20;
+pub const SCHEMA_VERSION: u32 = 21;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -39,6 +39,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     rex_defaults,
     mouse_button_shortcuts,
     polish_escalation,
+    update_checks,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -468,10 +469,33 @@ fn mouse_button_shortcuts(_table: &mut Table) {}
 /// nothing is rewritten; the version bump lets an older build refuse the file instead of dropping the table.
 fn polish_escalation(_table: &mut Table) {}
 
+/// 20 to 21: `general` gains `auto_check_updates` (on) and an optional `include_prereleases` (absent: follow the
+/// running build), so nothing is rewritten; the version bump lets an older build refuse the file instead of dropping
+/// the choices.
+fn update_checks(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::{CloudAsrConfigurations, Config, ConfigStore, PolishEscalation, TextModelRef};
+
+    #[test]
+    fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "schema_version = 20\nonboarded = true\n[general]\nshortcut = 'Fn'\n";
+        std::fs::write(&path, original).unwrap();
+
+        let upgraded = ConfigStore::open(&path).unwrap().get();
+        assert!(upgraded.onboarded);
+        assert_eq!(upgraded.general.shortcut, "Fn", "the rest of the table is untouched");
+        assert!(upgraded.general.auto_check_updates);
+        assert_eq!(upgraded.general.include_prereleases, None);
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v20.bak")).unwrap(), original);
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(written.starts_with("schema_version = 21\n"), "{written}");
+        assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
+    }
 
     #[test]
     fn version_nineteen_gains_tiered_polish_switched_off_and_keeps_its_backup() {
@@ -486,7 +510,7 @@ mod tests {
         assert_eq!(upgraded.polish.escalation, PolishEscalation::default());
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v19.bak")).unwrap(), original);
         let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.starts_with("schema_version = 20\n"));
+        assert!(written.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")));
         assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
     }
 
@@ -510,7 +534,7 @@ mod tests {
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("[polish.escalation]"), "the table is written where a user can find it:\n{text}");
-        assert!(!dir.path().join("config.toml.v20.bak").exists(), "a current file is never backed up");
+        assert!(!dir.path().join("config.toml.v21.bak").exists(), "a current file is never backed up");
     }
 
     #[test]

@@ -30,6 +30,9 @@ aws-sdk-bedrockruntime = { version = "1", default-features = false, features = [
 aws-smithy-types = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 quick-xml = "0.42"
+semver.workspace = true
+sha2.workspace = true
+hex.workspace = true
 
 [build-dependencies]
 toml = { version = "1", features = ["preserve_order"] }

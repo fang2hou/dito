@@ -6,6 +6,7 @@ pub mod insert;
 pub mod keymap;
 pub mod permissions;
 pub mod system;
+pub mod updater;
 
 pub use audio::MacMusicMute;
 pub use hotkey::{Action, HotkeyError, HotkeyService, Shortcut};
