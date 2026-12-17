@@ -84,7 +84,7 @@ nav.prompts = { ja = "プロンプト", en = "Prompts", zh = "提示词", zh_han
 nav.history = { ja = "履歴", en = "History", zh = "历史", zh_hant = "歷史記錄", ko = "기록", mn = "Түүх", fr = "Historique" }
 nav.stats = { ja = "統計", en = "Stats", zh = "统计", zh_hant = "統計", ko = "통계", mn = "Статистик", fr = "Statistiques" }
 nav.status = { ja = "ステータス", en = "Status", zh = "状态", zh_hant = "狀態", ko = "상태", mn = "Төлөв", fr = "État" }
-nav.about = { ja = "Dito について", en = "About Dito", zh = "关于 Dito", zh_hant = "關於 Dito", ko = "Dito 정보", mn = "Dito-н тухай", fr = "À propos de Dito" }
+nav.about = { ja = "Dito について", en = "About Dito", zh = "关于 Dito", zh_hant = "關於 Dito", ko = "Dito 정보", mn = "Dito-гийн тухай", fr = "À propos de Dito" }
 
 general.dictation = { ja = "音声入力", en = "Dictation", zh = "语音输入", zh_hant = "語音輸入", ko = "음성 입력", mn = "Дуугаар оруулах", fr = "Dictée" }
 general.shortcut = { ja = "ショートカット", en = "Shortcut", zh = "快捷键", zh_hant = "快速鍵", ko = "단축키", mn = "Товчлуур", fr = "Raccourci" }
@@ -814,7 +814,7 @@ updater.group_title = { ja = "アップデート", en = "Updates", zh = "更新"
 about.open_source = { ja = "オープンソース", en = "Open source", zh = "开源", zh_hant = "開放原始碼", ko = "오픈 소스", mn = "Нээлттэй эх", fr = "Open source" }
 about.license = { ja = "ライセンス", en = "License", zh = "许可证", zh_hant = "授權條款", ko = "라이선스", mn = "Лиценз", fr = "Licence" }
 about.license_summary = { ja = "MIT License（Copyright (c) 2026 Zhou Fang）", en = "MIT License (Copyright (c) 2026 Zhou Fang)", zh = "MIT License（Copyright (c) 2026 Zhou Fang）", zh_hant = "MIT License（Copyright (c) 2026 Zhou Fang）", ko = "MIT License (Copyright (c) 2026 Zhou Fang)", mn = "MIT License (Copyright (c) 2026 Zhou Fang)", fr = "Licence MIT (Copyright (c) 2026 Zhou Fang)" }
-about.view_license = { ja = "ライセンスを見る", en = "View license", zh = "查看许可证", zh_hant = "查看授權條款", ko = "라이선스 보기", mn = "Лиценз харах", fr = "Voir la licence" }
+about.view_license = { ja = "ライセンスを見る", en = "View license", zh = "查看许可证", zh_hant = "檢視授權條款", ko = "라이선스 보기", mn = "Лиценз харах", fr = "Voir la licence" }
 about.source_code = { ja = "ソースコード", en = "Source code", zh = "源代码", zh_hant = "原始碼", ko = "소스 코드", mn = "Эх код", fr = "Code source" }
 about.open_github = { ja = "GitHub で開く", en = "Open on GitHub", zh = "在 GitHub 上打开", zh_hant = "在 GitHub 上開啟", ko = "GitHub에서 열기", mn = "GitHub дээр нээх", fr = "Ouvrir sur GitHub" }
 updater.up_to_date = { ja = "最新の状態です", en = "Up to date", zh = "已是最新版本", zh_hant = "已是最新版本", ko = "최신 상태입니다", mn = "Хамгийн сүүлийн хувилбар байна", fr = "À jour" }

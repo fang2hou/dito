@@ -22,7 +22,7 @@ pub(super) fn hero(c: &Ctx) -> Div {
         .flex_none()
         .rounded(px(ICON_RADIUS))
         .shadow(vec![BoxShadow {
-            color: hsla(0., 0., 0., 0.094),
+            color: hsla(0., 0., 0., if p.dark { 0.22 } else { 0.094 }),
             offset: point(px(0.), px(2.)),
             blur_radius: px(6.),
             spread_radius: px(0.),
@@ -34,8 +34,8 @@ pub(super) fn hero(c: &Ctx) -> Div {
         .flex()
         .items_end()
         .child(ui::tracked("DITO", 28., FontWeight::BOLD, p.text, 0.14))
-        // Keeps the dot's bottom on the wordmark's ink bottom, as in the sidebar brand.
-        .child(div().size(px(10.)).flex_none().rounded_full().bg(p.success).ml(px(3.)).mb(px(4.)));
+        // The design adds a 3 pt gap after the wordmark's trailing tracking and lifts the dot 3 pt off its line box.
+        .child(div().size(px(10.)).flex_none().rounded_full().bg(p.success).ml(px(3.)).mb(px(3.)));
     let brand = div()
         .flex()
         .flex_col()

@@ -51,7 +51,7 @@ impl AboutPage {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap(px(16.))
+                .gap(px(28.))
                 .child(super::hero::hero(&c))
                 .child(self.updates_group(&c, cx))
                 .child(super::open_source::open_source_group(&c)),
