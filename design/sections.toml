@@ -199,6 +199,10 @@ board = "20.12"
 item = "20.12.6"
 layer = "Release notes Markdown"
 
+[settings.about]
+board = "20.13"
+layer = "About"
+
 [settings.status]
 board = "20.08"
 layer = "Status"
