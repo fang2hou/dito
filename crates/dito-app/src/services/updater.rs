@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,8 +12,8 @@ use dito_core::controller::{DictationHandle, HudState};
 use dito_core::transcription::{SessionState, TranscriptionHandle, TranscriptionStatus};
 use dito_core::updater::{
     AvailableRelease, CurrentOffer, ReleaseManifest, UpdateError, UpdaterLaunchPayload, cache, cache_path,
-    current_version, default_feed_url, fetch_manifest, offer_path, select_latest_update, updater_http_client,
-    write_atomically, write_current_offer,
+    current_version, default_feed_url, fetch_manifest, just_updated_path, offer_path, select_latest_update,
+    take_just_updated, updater_http_client, write_atomically, write_current_offer,
 };
 use dito_platform::updater::{
     HelperInstance, activate_app, busy_path, clear_busy_state, current_app_bundle_path, helper_lock_path,
@@ -70,6 +70,8 @@ pub struct UpdaterService {
     busy_stop: CancellationToken,
     /// Serializes busy-file writes with quit cleanup (`true` once stopped) so a late write can never recreate the file.
     busy_stopped: Arc<Mutex<bool>>,
+    /// The helper finished an update to this build right before this launch; About confirms it until dismissed.
+    just_updated: AtomicBool,
 }
 
 impl UpdaterService {
@@ -85,6 +87,7 @@ impl UpdaterService {
             state: Mutex::new(UpdaterInner::default()),
             busy_stop: CancellationToken::new(),
             busy_stopped: Arc::new(Mutex::new(false)),
+            just_updated: AtomicBool::new(false),
         });
         let _ = service.record_offer(None);
         service
@@ -120,7 +123,27 @@ impl UpdaterService {
 
     /// Explicit user-triggered check from Settings.
     pub fn check_now(self: &Arc<Self>) {
+        self.dismiss_just_updated();
         self.run_check(false);
+    }
+
+    /// Consumes the helper's marker (ADR-0014): `true` once, on the first launch after an in-app update to this build.
+    pub fn take_just_updated_marker(&self) -> bool {
+        let path = just_updated_path(&self.work_dir());
+        let taken = take_just_updated(&path, env!("CARGO_PKG_VERSION"), std::time::SystemTime::now()).is_some();
+        if taken {
+            tracing::info!(version = env!("CARGO_PKG_VERSION"), "launched after an in-app update");
+            self.just_updated.store(true, Ordering::Relaxed);
+        }
+        taken
+    }
+
+    pub fn just_updated(&self) -> bool {
+        self.just_updated.load(Ordering::Relaxed)
+    }
+
+    pub fn dismiss_just_updated(&self) {
+        self.just_updated.store(false, Ordering::Relaxed);
     }
 
     fn run_check(self: &Arc<Self>, silent: bool) {

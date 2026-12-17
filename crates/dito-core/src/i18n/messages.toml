@@ -818,6 +818,7 @@ about.view_license = { ja = "ライセンスを見る", en = "View license", zh 
 about.source_code = { ja = "ソースコード", en = "Source code", zh = "源代码", zh_hant = "原始碼", ko = "소스 코드", mn = "Эх код", fr = "Code source" }
 about.open_github = { ja = "GitHub で開く", en = "Open on GitHub", zh = "在 GitHub 上打开", zh_hant = "在 GitHub 上開啟", ko = "GitHub에서 열기", mn = "GitHub дээр нээх", fr = "Ouvrir sur GitHub" }
 updater.up_to_date = { ja = "最新の状態です", en = "Up to date", zh = "已是最新版本", zh_hant = "已是最新版本", ko = "최신 상태입니다", mn = "Хамгийн сүүлийн хувилбар байна", fr = "À jour" }
+updater.updated_badge = { ja = "アップデート完了", en = "Updated", zh = "更新完成", zh_hant = "更新完成", ko = "업데이트 완료", mn = "Шинэчлэгдсэн", fr = "Mis à jour" }
 updater.check_button = { ja = "アップデートを確認", en = "Check for Updates", zh = "检查更新", zh_hant = "檢查更新", ko = "업데이트 확인", mn = "Шинэчлэл шалгах", fr = "Vérifier les mises à jour" }
 updater.checking_subtitle = { ja = "確認しています…", en = "Checking…", zh = "正在检查…", zh_hant = "正在檢查…", ko = "확인하는 중…", mn = "Шалгаж байна…", fr = "Vérification…" }
 updater.checking_button = { ja = "確認中…", en = "Checking…", zh = "检查中…", zh_hant = "檢查中…", ko = "확인 중…", mn = "Шалгаж байна…", fr = "Vérification…" }
@@ -995,6 +996,15 @@ zh_hant = "目前：v{version}"
 ko = "현재: v{version}"
 mn = "Одоогийн хувилбар: v{version}"
 fr = "Actuelle : v{version}"
+
+[fmt.updater_updated_to]
+ja = "v{version} にアップデートしました"
+en = "Updated to v{version}"
+zh = "已更新到 v{version}"
+zh_hant = "已更新至 v{version}"
+ko = "v{version} 버전으로 업데이트했습니다"
+mn = "v{version} хувилбар руу шинэчиллээ"
+fr = "Mis à jour vers v{version}"
 
 [fmt.menubar_update_available]
 ja = "アップデートがあります（v{version}）…"

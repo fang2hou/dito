@@ -40,6 +40,8 @@ impl AboutPage {
         let current_channel = UpdateChannel::of_version(&current_version());
         let snapshot = self.st.updater.snapshot();
         let st = self.st.clone();
+        let just_updated =
+            matches!(snapshot, UpdateSnapshot::Idle | UpdateSnapshot::UpToDate) && st.updater.just_updated();
 
         let (title, channel, subtitle, subtitle_color, control) = match snapshot {
             UpdateSnapshot::Available(release) => {
@@ -91,7 +93,11 @@ impl AboutPage {
                 (
                     SharedString::from(format!("Dito v{current}")),
                     Some(current_channel),
-                    c.t(Tr::UpdaterUpToDate),
+                    if just_updated {
+                        SharedString::from(fmt::updater_updated_to(c.lang, current))
+                    } else {
+                        c.t(Tr::UpdaterUpToDate)
+                    },
                     p.muted,
                     control,
                 )
@@ -120,6 +126,9 @@ impl AboutPage {
             div().flex().items_center().gap(px(8.)).child(ui::text(title, 14., FontWeight::MEDIUM, p.text));
         if let Some((label, tone)) = channel.and_then(channel_badge) {
             title_line = title_line.child(ui::status_chip(&p, c.t(label), tone));
+        }
+        if just_updated {
+            title_line = title_line.child(ui::status_chip(&p, c.t(Tr::UpdaterUpdatedBadge), ui::StatusTone::Success));
         }
 
         div()
