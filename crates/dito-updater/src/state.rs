@@ -188,7 +188,7 @@ mod tests {
             channel: dito_core::config::UpdateChannel::Alpha,
             html_url: String::new(),
             published_at: None,
-            notes: Vec::new(),
+            notes_markdown: String::new(),
             asset_name: format!("Dito-v{version}-macos-arm64.dmg"),
             asset_url: format!("https://example.com/v{version}.dmg"),
             asset_size: 1,

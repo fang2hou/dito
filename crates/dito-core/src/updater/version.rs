@@ -7,7 +7,9 @@ use super::types::{AvailableRelease, ManifestRelease, ReleaseManifest};
 use crate::config::UpdateChannel;
 
 const ASSET_SUFFIX: &str = "-macos-arm64.dmg";
-const MAX_NOTE_LINES: usize = 5;
+/// A release body longer than this is cut at its last line break before the limit, so a runaway body never bloats the
+/// offer file or the helper's layout.
+const MAX_NOTES_BYTES: usize = 16 * 1024;
 
 /// The version this binary was built as. `Info.plist` carries only the numeric form, so it is never the source.
 pub fn current_version() -> Version {
@@ -59,7 +61,7 @@ fn available(version: Version, channel: UpdateChannel, release: &ManifestRelease
         channel,
         html_url: release.html_url.clone(),
         published_at: release.published_at.clone(),
-        notes: note_lines(&release.notes),
+        notes_markdown: capped_notes(&release.notes),
         asset_name: release.asset.name.clone(),
         asset_url: release.asset.url.clone(),
         asset_size: release.asset.size,
@@ -72,19 +74,13 @@ pub(crate) fn is_sha256_hex(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The first lines of the release body with Markdown bullets and heading marks removed; blank lines are skipped.
-fn note_lines(body: &str) -> Vec<String> {
-    body.lines()
-        .map(clean_note_line)
-        .filter(|line| !line.is_empty() && !line.chars().all(|c| matches!(c, '-' | '*' | '_' | '=')))
-        .take(MAX_NOTE_LINES)
-        .map(str::to_owned)
-        .collect()
-}
-
-fn clean_note_line(line: &str) -> &str {
-    let line = line.trim().trim_start_matches('#').trim_start();
-    ["- ", "* ", "+ "].iter().find_map(|marker| line.strip_prefix(marker)).unwrap_or(line).trim()
+fn capped_notes(body: &str) -> String {
+    if body.len() <= MAX_NOTES_BYTES {
+        return body.to_owned();
+    }
+    let end = body.floor_char_boundary(MAX_NOTES_BYTES);
+    let end = body[..end].rfind('\n').filter(|&at| at > 0).unwrap_or(end);
+    body[..end].to_owned()
 }
 
 #[cfg(test)]
@@ -219,15 +215,27 @@ mod tests {
         let mut with_digest = manifest(Some("2.0.0"), None, None);
         let stable = with_digest.channels.stable.as_mut().unwrap();
         stable.asset.sha256 = Some(DIGEST.into());
-        stable.notes =
-            "## What's new\r\n\r\n- Faster polish\n---\n* **Fixed** the HUD\n  - Nested item\n\n### Fixes\nPlain line"
-                .into();
+        stable.notes = "## What's new\n\n- **Faster** polish\n<!-- generated -->".into();
         let picked = select_latest_update(&v("1.0.0"), &with_digest, UpdateChannel::Stable).unwrap();
         assert_eq!(picked.sha256.as_deref(), Some(DIGEST.to_ascii_lowercase().as_str()));
-        assert_eq!(picked.notes, ["What's new", "Faster polish", "**Fixed** the HUD", "Nested item", "Fixes"]);
+        assert_eq!(picked.notes_markdown, "## What's new\n\n- **Faster** polish\n<!-- generated -->");
 
         with_digest.channels.stable.as_mut().unwrap().asset.sha256 = Some("abc".into());
         let short = select_latest_update(&v("1.0.0"), &with_digest, UpdateChannel::Stable).unwrap();
         assert_eq!(short.sha256, None, "a malformed digest falls back to SHA256SUMS.txt");
+    }
+
+    #[test]
+    fn long_notes_are_cut_at_a_line_break_within_the_cap() {
+        let line = "- いろいろ直しました\n";
+        let body = line.repeat(MAX_NOTES_BYTES / line.len() + 10);
+        let capped = capped_notes(&body);
+        assert!(capped.len() <= MAX_NOTES_BYTES);
+        assert!(body.starts_with(&capped) && body[capped.len()..].starts_with('\n'));
+        let unbroken = "あ".repeat(MAX_NOTES_BYTES);
+        assert!(capped_notes(&unbroken).len() <= MAX_NOTES_BYTES, "a body without line breaks is cut at a char");
+        assert_eq!(capped_notes("short"), "short");
+        let leading_break = format!("\n{}", "a".repeat(MAX_NOTES_BYTES * 2));
+        assert_eq!(capped_notes(&leading_break).len(), MAX_NOTES_BYTES, "a leading break never empties the notes");
     }
 }

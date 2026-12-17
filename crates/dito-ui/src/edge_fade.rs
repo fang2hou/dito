@@ -1,6 +1,6 @@
 use gpui_kit::*;
 
-use crate::ui::hex_alpha;
+use crate::hex_alpha;
 
 #[derive(Clone, Copy)]
 pub enum Edge {

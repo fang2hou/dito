@@ -5,7 +5,6 @@ mod asr_highlight;
 mod configuration_panel;
 mod ctx;
 mod downloads_dir;
-mod edge_fade;
 mod general;
 mod history;
 mod hud_slider;
@@ -23,8 +22,8 @@ mod status;
 mod window;
 mod wordbook;
 
+pub use crate::ui::{Edge, edge_fade};
 pub use ctx::Ctx;
-pub use edge_fade::{Edge, edge_fade};
 #[cfg(feature = "screenshots")]
 pub use models::ModelsProbe;
 pub use page::Page;

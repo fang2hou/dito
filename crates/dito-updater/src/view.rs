@@ -1,6 +1,8 @@
 // design:settings/updater
 
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dito_core::config::{Appearance, UpdateChannel};
@@ -11,8 +13,9 @@ use dito_platform::updater::{
     BUSY_STALE_AFTER, Installability, assess_installability, bundle_identifier_at, is_main_app_busy, is_pid_alive,
 };
 use dito_ui::{
-    BannerTone, BtnKind, BtnSize, Ic, MotionScope, Palette, StatusTone, button, cbk, disabled_button, drag_area, hex,
-    hex_alpha, icon, notice_strip, render_with_scope, status_chip, text, tracked,
+    BannerTone, BtnKind, BtnSize, Edge, Ic, MotionScope, NoteBlock, Palette, StatusTone, baseline_in_line, button, cbk,
+    disabled_button, drag_area, edge_fade, hex, hex_alpha, icon, markdown_notes, notice_strip, parse_markdown_notes,
+    render_with_scope, status_chip, text, tracked,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -30,6 +33,9 @@ pub const WINDOW_W: f32 = 500.0;
 pub const WINDOW_H: f32 = 390.0;
 
 const BUSY_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const NOTES_MAX_H: f32 = 124.;
+const NOTES_FADE: f32 = 20.;
+const PERCENT_SLOT_W: f32 = 82.;
 
 pub struct UpdaterView {
     payload: UpdaterLaunchPayload,
@@ -37,6 +43,8 @@ pub struct UpdaterView {
     rt: tokio::runtime::Handle,
     lang: Lang,
     state: UpdaterState,
+    notes: Vec<NoteBlock>,
+    notes_scroll: ScrollHandle,
     cancel: Option<CancellationToken>,
     quit_after_cancel: bool,
     motion: MotionScope,
@@ -64,12 +72,15 @@ impl UpdaterView {
                 this.follow_current_offer(cx);
             }
         });
+        let notes = parse_notes(&payload);
         Self {
             payload,
             work_dir,
             rt,
             lang,
             state,
+            notes,
+            notes_scroll: ScrollHandle::new(),
             cancel: None,
             quit_after_cancel: false,
             motion: MotionScope::new(),
@@ -128,6 +139,13 @@ impl UpdaterView {
         }
     }
 
+    /// A link in the notes, under the same rules as the release page.
+    fn open_notes_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        if self.follow_current_offer(cx) && is_https_browser_url(url) {
+            cx.open_url(url);
+        }
+    }
+
     fn open_release_page(&self, cx: &mut App) {
         let url = &self.payload.release.html_url;
         if is_https_browser_url(url) {
@@ -145,6 +163,8 @@ impl UpdaterView {
             OfferFollow::Show(release) => {
                 tracing::info!(version = %release.version, "following the update Dito now offers");
                 self.payload.release = *release;
+                self.notes = parse_notes(&self.payload);
+                self.notes_scroll = ScrollHandle::new();
                 if matches!(self.state, UpdaterState::Error { .. }) {
                     self.state = UpdaterState::Available;
                 }
@@ -441,45 +461,9 @@ impl UpdaterView {
                 .child(version_row),
         );
 
-        let notes = &self.payload.release.notes;
         let mut notes_section = div().w_full().flex().flex_col().gap(px(8.));
-        if !notes.is_empty() {
-            let mut notes_card = div()
-                .id("updater-release-notes")
-                .w_full()
-                .max_h(px(124.))
-                .overflow_y_scroll()
-                .p(px(14.))
-                .rounded(px(12.))
-                .bg(p.sub)
-                .border_1()
-                .border_color(p.border)
-                .flex()
-                .flex_col()
-                .gap(px(8.));
-            for line in notes {
-                notes_card = notes_card.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_start()
-                        .gap(px(8.))
-                        .child(
-                            div()
-                                .w(px(5.))
-                                .pt(px(7.))
-                                .flex_none()
-                                .child(div().size(px(5.)).rounded_full().bg(p.primary)),
-                        )
-                        .child(
-                            text(line.clone(), 12.5, FontWeight::NORMAL, p.text)
-                                .line_height(relative(1.5))
-                                .flex_1()
-                                .min_w(px(0.)),
-                        ),
-                );
-            }
-            notes_section = notes_section.child(notes_card);
+        if !self.notes.is_empty() {
+            notes_section = notes_section.child(self.notes_card(p, cx));
         }
         notes_section = notes_section.child(
             div()
@@ -487,7 +471,9 @@ impl UpdaterView {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| this.open_offered_release_page(cx)))
                 .child(
-                    text(self.t(Tr::UpdaterViewReleaseNotes), 12., FontWeight::NORMAL, p.muted).line_height(px(18.)),
+                    text(self.t(Tr::UpdaterViewReleaseNotes), 12., FontWeight::MEDIUM, p.accent_text)
+                        .line_height(px(18.))
+                        .underline(),
                 ),
         );
 
@@ -518,6 +504,58 @@ impl UpdaterView {
         self.shell(p, header, self.body_pane(notes_section, footer))
     }
 
+    /// `design:settings/updater/release-notes`: the notes scroll inside the card once taller than it, with a fade at
+    /// each edge where more follows.
+    fn notes_card(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let this = cx.entity().downgrade();
+        let open: dito_ui::OpenLink = Rc::new(move |url, _, cx| {
+            let url = url.to_owned();
+            this.update(cx, |view, cx| view.open_notes_link(&url, cx)).ok();
+        });
+        let (scrolled, max_scroll) = scroll_extent(&self.notes_scroll);
+        let top = (scrolled / NOTES_FADE).clamp(0., 1.);
+        let bottom = ((max_scroll - scrolled) / NOTES_FADE).clamp(0., 1.);
+        let handle = self.notes_scroll.clone();
+        div()
+            .w_full()
+            .relative()
+            .rounded(px(12.))
+            .bg(p.sub)
+            .border_1()
+            .border_color(p.border)
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("updater-release-notes")
+                    .w_full()
+                    .max_h(px(NOTES_MAX_H - 2.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.notes_scroll)
+                    .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
+                    .p(px(14.))
+                    .child(markdown_notes("updater-release-notes-text", &self.notes, p, open)),
+            )
+            // The scroll extent settles while the notes lay out, after the fades were sized from the previous frame;
+            // when it moved, one more frame sizes them from the settled extent.
+            .child(
+                canvas(
+                    move |_, window, _| {
+                        let (now_scrolled, now_max) = scroll_extent(&handle);
+                        if (now_scrolled - scrolled).abs() > 0.5 || (now_max - max_scroll).abs() > 0.5 {
+                            window.request_animation_frame();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
+            .when(top > 0.001, |d| d.child(edge_fade(Edge::Top, p.sub, NOTES_FADE, 0.).rounded_t(px(11.)).opacity(top)))
+            .when(bottom > 0.001, |d| {
+                d.child(edge_fade(Edge::Bottom, p.sub, NOTES_FADE, 0.).rounded_b(px(11.)).opacity(bottom))
+            })
+    }
+
     fn render_downloading(&self, p: &Palette, done: u64, total: u64, cancelling: bool, cx: &mut Context<Self>) -> Div {
         let header = self.header_band(
             p,
@@ -536,29 +574,14 @@ impl UpdaterView {
         );
 
         let fraction = download_fraction(done, total);
-        let percent = format!("{}%", download_percent(done, total));
         let bytes = if total > 0 { format!("{} / {}", format_mb(done), format_mb(total)) } else { format_mb(done) };
         let version = format!("Dito v{}", self.payload.release.version);
 
         let card = progress_card(
             p,
             fraction,
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .child(text(version, 14., FontWeight::MEDIUM, p.text).line_height(px(20.)))
-                        .child(text(percent, 13., FontWeight::NORMAL, p.muted).line_height(px(18.))),
-                )
-                .child(text(bytes, 12., FontWeight::NORMAL, p.muted).line_height(px(18.))),
+            progress_label(p, version, text(bytes, 12., FontWeight::NORMAL, p.muted).font_features(tabular())),
+            percent_group(p, download_percent(done, total), p.text),
         );
 
         let cancel_btn = if cancelling {
@@ -607,13 +630,8 @@ impl UpdaterView {
         let card = progress_card(
             p,
             1.0,
-            div()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .child(text(version, 14., FontWeight::MEDIUM, p.text).line_height(px(20.)))
-                .child(text(self.t(Tr::UpdaterVerifyingStatus), 12., FontWeight::NORMAL, p.muted).line_height(px(18.))),
+            progress_label(p, version, text(self.t(Tr::UpdaterVerifyingStatus), 12., FontWeight::NORMAL, p.muted)),
+            percent_group(p, 100, p.accent_text),
         );
 
         let footer = div().w_full().h(px(36.)).flex().items_center().justify_end().child(disabled_button(
@@ -971,21 +989,77 @@ fn brand_wordmark(p: &Palette) -> Div {
 }
 
 /// Full-height clipped surface wash matching Local Models (`20.04.4`): `row_idle` surface, `model/idle_border` stroke,
-/// and 16% accent wash clipped left-to-right.
-fn progress_card(p: &Palette, fraction: f32, content: impl IntoElement) -> Div {
+/// and 16% accent wash clipped left-to-right. The percentage sits in a fixed slot at the right, so its digits never
+/// move the label.
+fn progress_card(p: &Palette, fraction: f32, label: Div, percent: Div) -> Div {
     let row_idle = if p.dark { hex("#423F38") } else { hex("#FAF9F5") };
     let idle_border = if p.dark { hex("#716B5E") } else { hex("#D4D1C9") };
     let tint = hex_alpha(p.accent, 0.16);
     div()
         .w_full()
-        .h(px(82.))
+        .h(px(72.))
         .relative()
         .rounded(px(12.))
         .bg(row_idle)
         .overflow_hidden()
         .child(progress_fill(fraction, tint))
         .child(div().absolute().inset_0().rounded(px(12.)).border_1().border_color(idle_border))
-        .child(div().size_full().px(px(18.)).py(px(16.)).flex().items_center().child(content))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(16.))
+                .child(label)
+                .child(percent),
+        )
+}
+
+fn progress_label(p: &Palette, version: String, detail: Div) -> Div {
+    div()
+        .flex_1()
+        .min_w(px(0.))
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(text(version, 14., FontWeight::MEDIUM, p.text).line_height(px(20.)).truncate())
+        .child(detail.line_height(px(18.)).truncate())
+}
+
+/// Bold tabular digits with a smaller muted unit on their baseline, right-aligned in a fixed slot.
+fn percent_group(p: &Palette, percent: u8, tone: Hsla) -> Div {
+    const DIGITS: (f32, f32) = (24., 28.);
+    const UNIT: (f32, f32) = (14., 18.);
+    let digits = percent.to_string();
+    let unit_drop = baseline_in_line(&digits, DIGITS.0, FontWeight::BOLD, DIGITS.1)
+        - baseline_in_line("%", UNIT.0, FontWeight::MEDIUM, UNIT.1);
+    div()
+        .w(px(PERCENT_SLOT_W))
+        .flex_none()
+        .flex()
+        .items_start()
+        .justify_end()
+        .gap(px(2.))
+        .child(text(digits, DIGITS.0, FontWeight::BOLD, tone).line_height(px(DIGITS.1)).font_features(tabular()))
+        .child(text("%", UNIT.0, FontWeight::MEDIUM, p.muted).line_height(px(UNIT.1)).mt(px(unit_drop)))
+}
+
+fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
+fn parse_notes(payload: &UpdaterLaunchPayload) -> Vec<NoteBlock> {
+    parse_markdown_notes(&payload.release.notes_markdown, &is_https_browser_url)
+}
+
+/// How far the notes are scrolled and how far they can scroll.
+fn scroll_extent(handle: &ScrollHandle) -> (f32, f32) {
+    let max = f32::from(handle.max_offset().y).max(0.);
+    ((-f32::from(handle.offset().y)).clamp(0., max), max)
 }
 
 fn progress_fill(fraction: f32, tint: Hsla) -> impl IntoElement {

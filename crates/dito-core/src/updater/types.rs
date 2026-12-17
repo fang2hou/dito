@@ -75,7 +75,9 @@ pub struct AvailableRelease {
     pub channel: UpdateChannel,
     pub html_url: String,
     pub published_at: Option<String>,
-    pub notes: Vec<String>,
+    /// The release body in Markdown, capped in size. An offer written before this field existed reads as empty.
+    #[serde(default)]
+    pub notes_markdown: String,
     pub asset_name: String,
     pub asset_url: String,
     pub asset_size: u64,

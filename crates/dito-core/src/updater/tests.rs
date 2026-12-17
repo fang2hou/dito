@@ -182,7 +182,11 @@ fn available(outcome: UpdateCheckOutcome) -> AvailableRelease {
 async fn a_repeated_check_is_conditional_and_reuses_the_cached_manifest() {
     let f = Fixture::start().await;
     let first = available(f.check().await.unwrap());
-    assert_eq!((first.version.as_str(), first.notes.len()), ("9.0.0", 2), "the stable channel skips the beta");
+    assert_eq!(
+        (first.version.as_str(), first.notes_markdown.as_str()),
+        ("9.0.0", "- Faster\n- Smaller"),
+        "the stable channel skips the beta"
+    );
     let cached = cache::load(&f.cache()).unwrap();
     assert_eq!((cached.etag.as_deref(), cached.feed_url.as_str()), (Some(ETAG_VALUE), f.feed_url().as_str()));
 
@@ -440,4 +444,19 @@ fn the_current_offer_round_trips_and_a_missing_file_reads_as_unknown() {
     assert_eq!(read_current_offer(&path), None, "an offer without its publisher is unreadable");
     std::fs::write(&path, b"{ torn").unwrap();
     assert_eq!(read_current_offer(&path), None);
+}
+
+#[test]
+fn an_offer_from_a_build_before_markdown_notes_still_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = offer_path(dir.path());
+    let legacy = r#"{"publisher_pid": 42, "release": {
+        "version": "1.0.1", "tag": "v1.0.1", "channel": "stable",
+        "html_url": "https://github.com/fang2hou/dito/releases/tag/v1.0.1", "published_at": null,
+        "notes": ["Faster startup", "Fixed the HUD"],
+        "asset_name": "Dito-v1.0.1-macos-arm64.dmg", "asset_url": "https://example.com/v1.0.1.dmg",
+        "asset_size": 42, "sha256": null, "checksums_url": "https://example.com/SHA256SUMS.txt"}}"#;
+    std::fs::write(&path, legacy).unwrap();
+    let release = read_current_offer(&path).and_then(|offer| offer.release).expect("the legacy offer reads");
+    assert_eq!((release.version.as_str(), release.notes_markdown.as_str()), ("1.0.1", ""));
 }

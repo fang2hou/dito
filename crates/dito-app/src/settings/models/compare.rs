@@ -21,9 +21,9 @@ use super::page::{ModalChanged, ModelsPage};
 use crate::assets::Ic;
 use crate::services::{self, Heard};
 use crate::settings::Ctx;
-use crate::settings::edge_fade::{Edge, edge_fade};
 use crate::state::AppState;
 use crate::ui::{self, BtnKind, DialogAnswer, cbk, text};
+use crate::ui::{Edge, edge_fade};
 
 const DIALOG: &str = "models-compare";
 const OPEN: &str = "models-compare-open";

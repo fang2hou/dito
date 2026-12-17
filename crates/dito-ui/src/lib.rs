@@ -12,6 +12,7 @@ mod code_block;
 mod config_tiles;
 mod copy_button;
 mod dialog;
+mod edge_fade;
 mod form_footer;
 mod glass;
 mod history_tip;
@@ -19,6 +20,7 @@ mod hover;
 mod icons;
 mod inputs;
 mod layout;
+mod markdown_notes;
 mod menu_button;
 mod menu_panel;
 mod method_label;
@@ -64,6 +66,7 @@ pub use dialog::{
     ConfirmStyle, DialogAnswer, ToolDialogHeader, confirm_dialog, confirm_dialog_with_header, dialog_button,
     dialog_with_actions, tool_settings_dialog, tool_settings_dialog_with,
 };
+pub use edge_fade::{Edge, edge_fade};
 pub use form_footer::{FooterTrash, TestButton, form_footer};
 pub use glass::{prepare as prepare_card_backdrop, wordmark as page_wordmark};
 pub use history_tip::history_tip;
@@ -82,6 +85,7 @@ pub use layout::{
     StatusTone, card, card_segment, drag_area, group, page_title, row, row_described, row_described_lines,
     source_label, status_chip, status_tag, tinted_tag,
 };
+pub use markdown_notes::{NoteBlock, NoteSpan, NoteStyle, OpenLink, markdown_notes, parse_markdown_notes};
 pub use menu_button::{menu_button, menu_button_on};
 pub use method_label::{MethodKind, MethodSize, method_label};
 pub use modal::modal_layer;
