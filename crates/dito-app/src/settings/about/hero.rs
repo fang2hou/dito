@@ -34,8 +34,9 @@ pub(super) fn hero(c: &Ctx) -> Div {
         .flex()
         .items_end()
         .child(ui::tracked("DITO", 28., FontWeight::BOLD, p.text, 0.14))
-        // The design adds a 3 pt gap after the wordmark's trailing tracking and lifts the dot 3 pt off its line box.
-        .child(div().size(px(10.)).flex_none().rounded_full().bg(p.success).ml(px(3.)).mb(px(3.)));
+        // The trailing tracking is the space before the dot, as in the sidebar brand; the dot sits 3 pt above the line
+        // box bottom.
+        .child(div().size(px(10.)).flex_none().rounded_full().bg(p.success).mb(px(3.)));
     let brand = div()
         .flex()
         .flex_col()
