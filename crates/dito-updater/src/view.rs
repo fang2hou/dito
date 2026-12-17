@@ -224,6 +224,7 @@ impl UpdaterView {
                         false
                     }
                     DownloadEvent::Failed(error) => {
+                        tracing::warn!("download or verification failed: {error}");
                         view.cancel = None;
                         view._worker = None;
                         if view.quit_after_cancel {

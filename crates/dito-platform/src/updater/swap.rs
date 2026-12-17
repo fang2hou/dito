@@ -116,6 +116,16 @@ pub fn unexpected_running_pids(running_pids: &[u32], expected_main_pid: u32) -> 
     running_pids.iter().copied().filter(|&pid| pid != expected_main_pid).collect()
 }
 
+/// Live PIDs running `target_app` other than `exited_main_pid`. Launch Services drops an exited process from its list
+/// asynchronously, so right after the main app quits the list can still name it or another process that just died.
+pub fn live_running_pids_besides(target_app: &Path, exited_main_pid: u32) -> Vec<u32> {
+    live_pids_besides(&running_pids_for_app(target_app), exited_main_pid, super::is_pid_alive)
+}
+
+pub fn live_pids_besides(running_pids: &[u32], exited_main_pid: u32, is_alive: impl Fn(u32) -> bool) -> Vec<u32> {
+    running_pids.iter().copied().filter(|&pid| pid != exited_main_pid && is_alive(pid)).collect()
+}
+
 /// Asks the app to quit as if the user chose Quit, so it can finish a recording and save. Returns whether the
 /// request was delivered; it is never a forced kill.
 pub fn request_app_quit(pid: u32) -> bool {
@@ -491,5 +501,14 @@ mod tests {
         assert!(unexpected_running_pids(&[100], 100).is_empty());
         assert_eq!(unexpected_running_pids(&[200], 100), vec![200]);
         assert_eq!(unexpected_running_pids(&[100, 200], 100), vec![200]);
+    }
+
+    #[test]
+    fn live_pids_besides_ignores_the_exited_main_pid_and_dead_pids() {
+        let alive = |pid| pid != 300;
+        assert!(live_pids_besides(&[], 100, alive).is_empty());
+        assert!(live_pids_besides(&[100], 100, alive).is_empty());
+        assert!(live_pids_besides(&[300], 100, alive).is_empty());
+        assert_eq!(live_pids_besides(&[100, 200, 300], 100, alive), vec![200]);
     }
 }
