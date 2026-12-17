@@ -6,8 +6,8 @@ use dito_core::updater::{
     download_verified_with_phase, resolve_sha256, updater_http_client,
 };
 use dito_platform::updater::{
-    BUSY_STALE_AFTER, SwapError, atomic_swap_app_checked, is_main_app_busy, is_pid_alive, relaunch_app,
-    request_app_quit, running_pids_for_app, stage_release, unexpected_running_pids, wait_for_pid_exit,
+    BUSY_STALE_AFTER, SwapError, atomic_swap_app_checked, is_main_app_busy, is_pid_alive, live_running_pids_besides,
+    relaunch_app, request_app_quit, running_pids_for_app, stage_release, unexpected_running_pids, wait_for_pid_exit,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -181,7 +181,7 @@ pub fn spawn_install(
         }
 
         // Guard against a fresh Dito launch that started while the original process was exiting.
-        let still_running = running_pids_for_app(&payload.target_app);
+        let still_running = live_running_pids_besides(&payload.target_app, payload.main_pid);
         if !still_running.is_empty() {
             tracing::warn!(
                 ?still_running,
@@ -200,10 +200,11 @@ pub fn spawn_install(
 
         let _ = tx.send(InstallEvent::Step(InstallStep::SwappingBundle));
         let target_for_check = payload.target_app.clone();
+        let main_pid = payload.main_pid;
         // Re-check running instances strictly after sibling ditto and immediately before the first rename so a launch
         // from Dock or Finder during staging never gets overwritten mid-flight.
         let backup = match atomic_swap_app_checked(&staged_app, &payload.target_app, move || {
-            let running = running_pids_for_app(&target_for_check);
+            let running = live_running_pids_besides(&target_for_check, main_pid);
             if running.is_empty() {
                 Ok(())
             } else {
@@ -253,6 +254,12 @@ pub fn spawn_install(
         let _ = std::fs::remove_dir_all(&staged_app);
         let dmg = dmg_path_in(&work_dir, &payload.release);
         let _ = std::fs::remove_file(&dmg);
+        tracing::info!(
+            target = %payload.target_app.display(),
+            from = env!("CARGO_PKG_VERSION"),
+            to = %payload.release.version,
+            "swapped and relaunched Dito"
+        );
         std::thread::sleep(POST_RELAUNCH_PAUSE);
         let _ = tx.send(InstallEvent::Completed);
     });
