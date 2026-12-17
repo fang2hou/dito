@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream};
 
 use crate::{Palette, Script, selectable_runs};
 
@@ -47,12 +47,14 @@ pub enum NoteBlock {
 pub fn parse_markdown_notes(src: &str, allow_link: &dyn Fn(&str) -> bool) -> Vec<NoteBlock> {
     let mut b = Builder {
         stack: vec![Frame::Blocks(Vec::new())],
-        style: NoteStyle::default(),
+        bold: 0,
+        italic: 0,
         link: None,
         in_code_block: false,
         allow_link,
     };
-    for event in Parser::new_ext(src, Options::ENABLE_STRIKETHROUGH) {
+    // The parser splits text at every byte that might open emphasis or a link; merged, a bare URL stays one piece.
+    for event in TextMergeStream::new(Parser::new_ext(src, Options::empty())) {
         match event {
             Event::Start(tag) => b.start(tag),
             Event::End(end) => b.end(end),
@@ -83,7 +85,8 @@ struct LinkFrame {
 
 struct Builder<'a> {
     stack: Vec<Frame>,
-    style: NoteStyle,
+    bold: u8,
+    italic: u8,
     link: Option<LinkFrame>,
     in_code_block: bool,
     allow_link: &'a dyn Fn(&str) -> bool,
@@ -108,8 +111,8 @@ impl Builder<'_> {
                 self.stack.push(Frame::Items { start, items: Vec::new() });
             }
             Tag::Item => self.stack.push(Frame::Blocks(Vec::new())),
-            Tag::Emphasis => self.style.italic = true,
-            Tag::Strong => self.style.bold = true,
+            Tag::Emphasis => self.italic += 1,
+            Tag::Strong => self.bold += 1,
             Tag::Link { dest_url, .. } => {
                 let allowed = (self.allow_link)(&dest_url);
                 self.link = Some(LinkFrame { dest: dest_url.into_string(), allowed });
@@ -149,8 +152,8 @@ impl Builder<'_> {
                     items.push(blocks);
                 }
             }
-            TagEnd::Emphasis => self.style.italic = false,
-            TagEnd::Strong => self.style.bold = false,
+            TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
+            TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
             TagEnd::Link => self.link = None,
             _ => {}
         }
@@ -161,7 +164,7 @@ impl Builder<'_> {
             // Tight list items carry their words without a paragraph around them.
             self.stack.push(Frame::Spans(Vec::new()));
         }
-        let style = NoteStyle { code, ..self.style };
+        let style = NoteStyle { bold: self.bold > 0, italic: self.italic > 0, code };
         let Some(Frame::Spans(spans)) = self.stack.last_mut() else { return };
         if let Some(link) = &self.link {
             if !link.allowed {
@@ -258,7 +261,7 @@ fn heading_level(level: HeadingLevel) -> u8 {
 }
 
 /// Byte ranges of the bare `https://` URLs in `text`. A URL ends at whitespace or the first non-ASCII character, and
-/// sentence punctuation or an unmatched closing parenthesis at its end stays outside.
+/// sentence punctuation or an unmatched closing parenthesis or bracket at its end stays outside.
 fn bare_urls(text: &str) -> Vec<Range<usize>> {
     const SCHEME: &str = "https://";
     let mut found = Vec::new();
@@ -272,10 +275,13 @@ fn bare_urls(text: &str) -> Vec<Range<usize>> {
         let mut url = &text[start..start + len];
         loop {
             let trimmed = url.trim_end_matches(['.', ',', ':', ';', '!', '?', '\'', '*', '_']);
-            let trimmed = match trimmed.strip_suffix(')') {
-                Some(inner) if trimmed.matches('(').count() < trimmed.matches(')').count() => inner,
-                _ => trimmed,
-            };
+            let trimmed = [('(', ')'), ('[', ']')]
+                .into_iter()
+                .find_map(|(open, close)| {
+                    let inner = trimmed.strip_suffix(close)?;
+                    (trimmed.matches(open).count() < trimmed.matches(close).count()).then_some(inner)
+                })
+                .unwrap_or(trimmed);
             if trimmed.len() == url.len() {
                 break;
             }
@@ -313,7 +319,8 @@ fn pull_request_label(url: &str) -> Option<String> {
 
 fn compare_label(url: &str) -> Option<String> {
     let range = github_path(url, "compare")?;
-    range.contains("...").then(|| range.to_owned())
+    let (from, to) = range.split_once("...")?;
+    (!from.is_empty() && !to.is_empty()).then(|| range.to_owned())
 }
 
 /// Opens a clicked link; the caller decides how, after its own checks.
@@ -509,6 +516,9 @@ mod tests {
         for kept in [
             "https://github.com/fang2hou/dito/pull/abc",
             "https://github.com/fang2hou/dito/compare/main",
+            "https://github.com/fang2hou/dito/compare/...",
+            "https://github.com/fang2hou/dito/compare/v1.0...",
+            "https://github.com/fang2hou/dito/compare/...v1.0",
             "https://github.com/fang2hou/dito/releases/tag/v1.0.0",
             "https://example.com/fang2hou/dito/pull/1",
             "https://github.com//dito/pull/1",
@@ -597,6 +607,44 @@ mod tests {
                 link: None,
             }])
         );
+    }
+
+    #[test]
+    fn urls_with_markdown_punctuation_stay_whole() {
+        for url in [
+            "https://a.example/wiki/A_(b)",
+            "https://example.com/~user/notes",
+            "https://example.com/api?ids[0]=1",
+            "https://a.example/x?a=1&amp;b=2",
+        ] {
+            let shown = url.replace("&amp;", "&");
+            assert_eq!(parse(url), [NoteBlock::Paragraph(vec![link(&shown, &shown)])], "{url}");
+        }
+        let pr = "https://github.com/org/_repo/pull/42";
+        assert_eq!(parse(pr), [NoteBlock::Paragraph(vec![link("#42", pr)])]);
+        assert_eq!(parse(&format!("[{pr}]({pr})")), [NoteBlock::Paragraph(vec![link("#42", pr)])]);
+        assert_eq!(
+            parse("[https://a.example/x]"),
+            [NoteBlock::Paragraph(vec![plain("["), link("https://a.example/x", "https://a.example/x"), plain("]"),])]
+        );
+    }
+
+    #[test]
+    fn nested_emphasis_keeps_its_style_to_the_outer_end() {
+        let italic = NoteStyle { italic: true, ..NoteStyle::default() };
+        let bold = NoteStyle { bold: true, ..NoteStyle::default() };
+        let span = |text: &str, style| NoteSpan { text: text.into(), style, link: None };
+        assert_eq!(
+            parse("*outer _inner_ tail* end"),
+            [NoteBlock::Paragraph(vec![span("outer inner tail", italic), plain(" end"),])]
+        );
+        assert_eq!(parse("**outer __inner__ tail**"), [NoteBlock::Paragraph(vec![span("outer inner tail", bold)])]);
+        assert_eq!(parse("~~gone~~"), [NoteBlock::Paragraph(vec![plain("~~gone~~")])], "no strikethrough");
+    }
+
+    #[test]
+    fn soft_and_hard_breaks_become_line_breaks() {
+        assert_eq!(parse("one\ntwo  \nthree\\\nfour"), [NoteBlock::Paragraph(vec![plain("one\ntwo\nthree\nfour")])]);
     }
 
     #[test]

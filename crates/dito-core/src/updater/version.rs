@@ -79,7 +79,7 @@ fn capped_notes(body: &str) -> String {
         return body.to_owned();
     }
     let end = body.floor_char_boundary(MAX_NOTES_BYTES);
-    let end = body[..end].rfind('\n').unwrap_or(end);
+    let end = body[..end].rfind('\n').filter(|&at| at > 0).unwrap_or(end);
     body[..end].to_owned()
 }
 
@@ -235,5 +235,7 @@ mod tests {
         let unbroken = "あ".repeat(MAX_NOTES_BYTES);
         assert!(capped_notes(&unbroken).len() <= MAX_NOTES_BYTES, "a body without line breaks is cut at a char");
         assert_eq!(capped_notes("short"), "short");
+        let leading_break = format!("\n{}", "a".repeat(MAX_NOTES_BYTES * 2));
+        assert_eq!(capped_notes(&leading_break).len(), MAX_NOTES_BYTES, "a leading break never empties the notes");
     }
 }
