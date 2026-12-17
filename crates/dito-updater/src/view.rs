@@ -121,8 +121,8 @@ impl UpdaterView {
         SharedString::new_static(self.lang.tr(key))
     }
 
-    /// The manual fallback follows the current offer first, so a stale window never opens an obsolete release.
-    fn open_manual_download(&mut self, cx: &mut Context<Self>) {
+    /// Follows the current offer first, so a stale window never opens the page of an obsolete release.
+    fn open_offered_release_page(&mut self, cx: &mut Context<Self>) {
         if self.follow_current_offer(cx) {
             self.open_release_page(cx);
         }
@@ -484,7 +484,7 @@ impl UpdaterView {
             div()
                 .id("updater-release-notes-link")
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| this.open_release_page(cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_offered_release_page(cx)))
                 .child(
                     text(self.t(Tr::UpdaterViewReleaseNotes), 12., FontWeight::NORMAL, p.muted).line_height(px(18.)),
                 ),
@@ -825,7 +825,7 @@ impl UpdaterView {
                 &self.t(Tr::UpdaterDownloadOnGithub),
                 BtnKind::Primary,
                 None,
-                cbk(cx, |this: &mut Self, _, cx| this.open_manual_download(cx)),
+                cbk(cx, |this: &mut Self, _, cx| this.open_offered_release_page(cx)),
             ));
 
         self.shell(p, header, self.body_pane(notice, footer))
@@ -860,7 +860,7 @@ impl UpdaterView {
                 &self.t(Tr::UpdaterManualDownload),
                 BtnKind::Secondary,
                 None,
-                cbk(cx, |this: &mut Self, _, cx| this.open_manual_download(cx)),
+                cbk(cx, |this: &mut Self, _, cx| this.open_offered_release_page(cx)),
             ))
             .child(
                 div()
