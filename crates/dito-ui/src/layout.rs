@@ -58,25 +58,25 @@ pub fn row_described(
     control: impl IntoElement,
     last: bool,
 ) -> Div {
-    described(p, title, description, control, last).h(px(CONTROL_H + 28.))
+    described(p, title, [description.into()], control, last).h(px(CONTROL_H + 28.))
 }
 
-/// [`row_described`] for an explanation that may wrap: the row grows with it, keeping the fixed row's padding for one
-/// line.
-pub fn row_described_wrapping(
+/// [`row_described`] for several muted lines under the title: the row grows with them, keeping the fixed row's
+/// padding for one line.
+pub fn row_described_lines(
     p: &Palette,
     title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
+    lines: impl IntoIterator<Item = SharedString>,
     control: impl IntoElement,
     last: bool,
 ) -> Div {
-    described(p, title, description, control, last).py(px(14.))
+    described(p, title, lines, control, last).py(px(14.))
 }
 
 fn described(
     p: &Palette,
     title: impl Into<SharedString>,
-    description: impl Into<SharedString>,
+    lines: impl IntoIterator<Item = SharedString>,
     control: impl IntoElement,
     last: bool,
 ) -> Div {
@@ -95,7 +95,7 @@ fn described(
                 .flex_col()
                 .gap(px(2.))
                 .child(text(title, 14., FontWeight::MEDIUM, p.text))
-                .child(text(description, 12., FontWeight::NORMAL, p.muted)),
+                .children(lines.into_iter().map(|line| text(line, 12., FontWeight::NORMAL, p.muted))),
         )
         .child(div().flex().items_center().gap(px(8.)).flex_none().child(control));
     if !last {
