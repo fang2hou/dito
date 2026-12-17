@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use dito_core::updater::{
     AvailableRelease, DownloadProgress, DownloadRequest, UpdateError, UpdaterLaunchPayload,
-    download_verified_with_phase, resolve_sha256, updater_http_client,
+    download_verified_with_phase, just_updated_path, remove_just_updated, resolve_sha256, updater_http_client,
+    write_just_updated,
 };
 use dito_platform::updater::{
     BUSY_STALE_AFTER, SwapError, atomic_swap_app_checked, is_main_app_busy, is_pid_alive, live_running_pids_besides,
@@ -231,8 +232,14 @@ pub fn spawn_install(
         };
 
         let _ = tx.send(InstallEvent::Step(InstallStep::Relaunching));
+        // Written before the relaunch, which reads it at startup to confirm the update once.
+        let marker = just_updated_path(&work_dir);
+        if let Err(error) = write_just_updated(&marker, &payload.release.version, std::time::SystemTime::now()) {
+            tracing::warn!(path = %marker.display(), "could not record the finished update: {error}");
+        }
         if let Err(error) = relaunch_app(&payload.target_app) {
             tracing::error!(target = %payload.target_app.display(), "relaunch failed: {error}");
+            remove_just_updated(&marker);
             let reported = match backup.rollback(&payload.target_app) {
                 Ok(()) => UpdateError::SwapRolledBack(error.to_string()),
                 Err(rollback_error) => {

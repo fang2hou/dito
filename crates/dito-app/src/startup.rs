@@ -144,7 +144,8 @@ fn set_dock_menu(lang: Lang, cx: &mut App) {
 }
 
 /// Starting Dito means the user wants to dictate, so every other window waits for a request from the menu bar, the
-/// Dock or a second launch.
+/// Dock or a second launch. The exceptions are setup, a missing permission, and the first launch after an in-app update,
+/// which opens About once to confirm it (ADR-0014).
 #[derive(Debug, PartialEq, Eq)]
 enum LaunchWindow {
     Onboarding,
@@ -154,6 +155,7 @@ enum LaunchWindow {
 fn launch_window(
     onboarded: bool,
     open_settings: bool,
+    just_updated: bool,
     accessibility: Status,
     microphone: Status,
 ) -> Option<LaunchWindow> {
@@ -163,6 +165,8 @@ fn launch_window(
         Some(LaunchWindow::Settings(settings::Page::General))
     } else if microphone == Status::Denied {
         Some(LaunchWindow::Settings(settings::Page::Status))
+    } else if just_updated {
+        Some(LaunchWindow::Settings(settings::Page::About))
     } else if open_settings {
         Some(LaunchWindow::Settings(settings::Page::General))
     } else {
@@ -187,6 +191,7 @@ fn open_first_window(st: &Arc<AppState>, cx: &mut App) {
     let window = launch_window(
         st.cfg.get().onboarded,
         st.opts.open_settings,
+        st.updater.take_just_updated_marker(),
         permissions::status(Permission::Accessibility),
         permissions::status(Permission::Microphone),
     );
@@ -285,31 +290,52 @@ mod tests {
 
     #[test]
     fn a_normal_launch_opens_nothing() {
-        assert_eq!(launch_window(true, false, OK, OK), None);
-        assert_eq!(launch_window(true, false, OK, Status::NotDetermined), None, "the system asks on first recording");
+        assert_eq!(launch_window(true, false, false, OK, OK), None);
+        assert_eq!(
+            launch_window(true, false, false, OK, Status::NotDetermined),
+            None,
+            "the system asks on first recording"
+        );
     }
 
     #[test]
     fn first_run_opens_onboarding_whatever_the_permissions() {
-        assert_eq!(launch_window(false, false, OK, OK), Some(LaunchWindow::Onboarding));
-        assert_eq!(launch_window(false, false, Status::Denied, Status::Denied), Some(LaunchWindow::Onboarding));
+        assert_eq!(launch_window(false, false, false, OK, OK), Some(LaunchWindow::Onboarding));
+        assert_eq!(launch_window(false, false, false, Status::Denied, Status::Denied), Some(LaunchWindow::Onboarding));
     }
 
     #[test]
     fn a_missing_permission_opens_the_page_that_explains_it() {
         let general = Some(LaunchWindow::Settings(settings::Page::General));
         let status = Some(LaunchWindow::Settings(settings::Page::Status));
-        assert_eq!(launch_window(true, false, Status::Denied, OK), general);
-        assert_eq!(launch_window(true, false, OK, Status::Denied), status);
+        assert_eq!(launch_window(true, false, false, Status::Denied, OK), general);
+        assert_eq!(launch_window(true, false, false, OK, Status::Denied), status);
         assert_eq!(
-            launch_window(true, false, Status::Denied, Status::Denied),
+            launch_window(true, false, false, Status::Denied, Status::Denied),
             general,
             "the General banner comes first"
         );
     }
 
     #[test]
+    fn the_first_launch_after_an_in_app_update_opens_about() {
+        let about = Some(LaunchWindow::Settings(settings::Page::About));
+        assert_eq!(launch_window(true, false, true, OK, OK), about);
+        assert_eq!(launch_window(true, true, true, OK, OK), about, "over the dev flag");
+        assert_eq!(launch_window(false, false, true, OK, OK), Some(LaunchWindow::Onboarding));
+        assert_eq!(
+            launch_window(true, false, true, Status::Denied, OK),
+            Some(LaunchWindow::Settings(settings::Page::General)),
+            "a missing permission still comes first"
+        );
+        assert_eq!(
+            launch_window(true, false, true, OK, Status::Denied),
+            Some(LaunchWindow::Settings(settings::Page::Status))
+        );
+    }
+
+    #[test]
     fn the_dev_flag_opens_settings() {
-        assert_eq!(launch_window(true, true, OK, OK), Some(LaunchWindow::Settings(settings::Page::General)));
+        assert_eq!(launch_window(true, true, false, OK, OK), Some(LaunchWindow::Settings(settings::Page::General)));
     }
 }
