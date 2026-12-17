@@ -4,7 +4,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::models;
-use super::{Page, general, history, prompts, stats, status, wordbook};
+use super::{Page, about, general, history, prompts, stats, status, wordbook};
 use crate::app_shell::{self, Chrome, NavBadge, NavHost, ShellView, WindowDestination};
 use crate::services;
 use crate::state::AppState;
@@ -21,6 +21,7 @@ pub struct Settings {
     history: Entity<history::HistoryPage>,
     stats: Entity<stats::StatsPage>,
     status: Entity<status::StatusPage>,
+    about: Entity<about::AboutPage>,
 }
 
 #[cfg(feature = "screenshots")]
@@ -39,6 +40,7 @@ impl Settings {
             history: cx.new(|cx| history::HistoryPage::new(s.clone(), window, cx)),
             stats: cx.new(|cx| stats::StatsPage::new(s.clone(), cx)),
             status: cx.new(|cx| status::StatusPage::new(s.clone(), window, cx)),
+            about: cx.new(|cx| about::AboutPage::new(s.clone(), cx)),
             chrome: Chrome::new(st),
             page,
         };
@@ -112,6 +114,7 @@ impl Settings {
             Page::History => self.history.update(cx, |h, _| h.reset_motion()),
             Page::Stats => self.stats.update(cx, |s, _| s.reset_motion()),
             Page::Status => self.status.update(cx, |s, _| s.reset_motion()),
+            Page::About => self.about.update(cx, |a, _| a.reset_motion()),
         }
     }
 
@@ -125,6 +128,7 @@ impl Settings {
             Page::History => self.history.read(cx).motion_scope(),
             Page::Stats => self.stats.read(cx).motion_scope(),
             Page::Status => self.status.read(cx).motion_scope(),
+            Page::About => self.about.read(cx).motion_scope(),
         }
     }
 }
@@ -162,7 +166,7 @@ impl NavHost for Settings {
 
     // design:settings/sidebar/update-indicator
     fn nav_badge(&self, page: Page, p: &Palette) -> Option<NavBadge> {
-        (page == Page::General && self.chrome.st().updater.snapshot().is_available()).then_some(NavBadge {
+        (page == Page::About && self.chrome.st().updater.snapshot().is_available()).then_some(NavBadge {
             color: p.primary,
             size: 6.,
             show_on_rail: true,
@@ -189,6 +193,7 @@ impl Settings {
             Page::History => self.history_view(window),
             Page::Stats => self.stats.clone().into_any_element(),
             Page::Status => self.status.clone().into_any_element(),
+            Page::About => self.about.clone().into_any_element(),
         }
     }
 

@@ -1,5 +1,6 @@
 //! The settings window: sidebar shell plus one view per page.
 
+mod about;
 pub(crate) mod asr_editor;
 mod asr_highlight;
 mod configuration_panel;

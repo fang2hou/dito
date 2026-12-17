@@ -2,6 +2,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::button::CONTROL_H;
+use super::callbacks::{Cb, click_cb};
 use super::primitives::{icon, white};
 use super::typography::text;
 use crate::{Ic, Palette};
@@ -191,4 +192,17 @@ pub fn page_title(p: &Palette, s: impl Into<SharedString>) -> Div {
 /// for clicks on everything inside it.
 pub fn drag_area(id: impl Into<ElementId>) -> Stateful<Div> {
     div().id(id).on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
+}
+
+/// An underlined accent link that opens something outside the window, as in `design:settings/about`.
+pub fn text_link(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, on_click: Cb) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .flex_none()
+        .cursor_pointer()
+        .role(Role::Link)
+        .aria_label(label.clone())
+        .on_click(click_cb(on_click))
+        .child(text(label, 13., FontWeight::MEDIUM, p.accent_text).line_height(px(20.)).underline())
 }
