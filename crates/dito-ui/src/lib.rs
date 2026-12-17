@@ -79,7 +79,7 @@ pub use inputs::{
     ring_overlay, text_area, text_input, with_ring,
 };
 pub use layout::{
-    StatusTone, card, card_segment, drag_area, group, page_title, row, row_described, row_described_wrapping,
+    StatusTone, card, card_segment, drag_area, group, page_title, row, row_described, row_described_lines,
     source_label, status_chip, status_tag, tinted_tag,
 };
 pub use menu_button::{menu_button, menu_button_on};

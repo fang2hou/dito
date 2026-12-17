@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use dito_core::config::UpdateChannel;
-use dito_core::i18n::{Lang, Tr, fmt};
+use dito_core::i18n::{Tr, fmt};
 use dito_core::updater::{UpdateError, current_version};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -164,12 +164,19 @@ impl GeneralPage {
                 cx.notify();
             }),
         );
-        let description = channel_description(
-            c.lang,
-            &c.t(channel_description_key(selected)),
-            &c.t(Tr::UpdaterChannelNoDowngradeHint),
-        );
-        ui::row_described_wrapping(&c.p, c.t(Tr::UpdaterChannel), description, control, true)
+        let hint = c.t(channel_hint_key(selected));
+        let installed = UpdateChannel::of_version(&current_version());
+        if shows_no_downgrade(installed, selected) {
+            ui::row_described_lines(
+                &c.p,
+                c.t(Tr::UpdaterChannel),
+                [hint, c.t(Tr::UpdaterChannelNoDowngrade)],
+                control,
+                true,
+            )
+        } else {
+            ui::row_described(&c.p, c.t(Tr::UpdaterChannel), hint, control, true)
+        }
     }
 }
 
@@ -181,18 +188,18 @@ fn channel_label(channel: UpdateChannel) -> Tr {
     }
 }
 
-fn channel_description_key(channel: UpdateChannel) -> Tr {
+fn channel_hint_key(channel: UpdateChannel) -> Tr {
     match channel {
-        UpdateChannel::Stable => Tr::UpdaterChannelStableDesc,
-        UpdateChannel::Beta => Tr::UpdaterChannelBetaDesc,
-        UpdateChannel::Alpha => Tr::UpdaterChannelAlphaDesc,
+        UpdateChannel::Stable => Tr::UpdaterChannelHintStable,
+        UpdateChannel::Beta => Tr::UpdaterChannelHintBeta,
+        UpdateChannel::Alpha => Tr::UpdaterChannelHintAlpha,
     }
 }
 
-/// Two sentences in one paragraph: Japanese and Chinese run full-width sentences together, the others use a space.
-fn channel_description(lang: Lang, description: &str, hint: &str) -> String {
-    let separator = if matches!(lang, Lang::Ja | Lang::Zh | Lang::ZhHant) { "" } else { " " };
-    format!("{description}{separator}{hint}")
+/// Selecting a channel more stable than the installed build never downgrades; the row says so until the installed
+/// build is on the selected channel or a less stable one.
+fn shows_no_downgrade(installed: UpdateChannel, selected: UpdateChannel) -> bool {
+    selected < installed
 }
 
 /// The channel badge of `design:settings/updater`; Stable shows none.
@@ -209,5 +216,22 @@ fn check_error_key(error: &UpdateError) -> Tr {
         UpdateError::RateLimited => Tr::UpdaterErrorRateLimit,
         UpdateError::Network(_) => Tr::UpdaterErrorNetwork,
         _ => Tr::UpdaterErrorGeneric,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dito_core::config::UpdateChannel::{Alpha, Beta, Stable};
+
+    use super::shows_no_downgrade;
+
+    #[test]
+    fn no_downgrade_line_shows_only_for_a_more_stable_selection() {
+        assert!(shows_no_downgrade(Alpha, Stable));
+        assert!(shows_no_downgrade(Alpha, Beta));
+        assert!(shows_no_downgrade(Beta, Stable));
+        assert!(!shows_no_downgrade(Alpha, Alpha));
+        assert!(!shows_no_downgrade(Stable, Beta));
+        assert!(!shows_no_downgrade(Stable, Stable));
     }
 }
