@@ -137,11 +137,6 @@ board = "20.01"
 item = "20.01.8"
 layer = "Multiple shortcuts"
 
-[settings.general.updates]
-board = "20.01"
-item = "20.01.9"
-layer = "Updates"
-
 [settings.wordbook.failure-banner]
 board = "20.02"
 item = "20.02.4"

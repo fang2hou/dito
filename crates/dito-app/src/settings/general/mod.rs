@@ -7,6 +7,5 @@ mod page;
 mod probe;
 mod setup;
 mod system;
-mod updates;
 
 pub use page::GeneralPage;

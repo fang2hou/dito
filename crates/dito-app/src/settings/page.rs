@@ -12,6 +12,7 @@ pub enum Page {
     History,
     Stats,
     Status,
+    About,
 }
 
 impl Page {
@@ -24,12 +25,21 @@ impl Page {
             Self::History => "History",
             Self::Stats => "Stats",
             Self::Status => "Status",
+            Self::About => "About",
         }
     }
 
     /// In sidebar order.
-    pub const ALL: [Page; 7] =
-        [Self::General, Self::Models, Self::Wordbook, Self::Prompts, Self::History, Self::Stats, Self::Status];
+    pub const ALL: [Page; 8] = [
+        Self::General,
+        Self::Models,
+        Self::Wordbook,
+        Self::Prompts,
+        Self::History,
+        Self::Stats,
+        Self::Status,
+        Self::About,
+    ];
 }
 
 impl NavPage for Page {
@@ -42,6 +52,7 @@ impl NavPage for Page {
             Self::History => Tr::NavHistory,
             Self::Stats => Tr::NavStats,
             Self::Status => Tr::NavStatus,
+            Self::About => Tr::NavAbout,
         }
     }
 
@@ -54,6 +65,7 @@ impl NavPage for Page {
             Self::History => Ic::Clock,
             Self::Stats => Ic::Chart,
             Self::Status => Ic::Activity,
+            Self::About => Ic::Info,
         }
     }
 
@@ -69,7 +81,7 @@ impl NavPage for Page {
 /// The sidebar's sections, each a header and its pages, in order.
 static SECTIONS: [(Tr, &[Page]); 2] = [
     (Tr::NavSettings, &[Page::General, Page::Models, Page::Wordbook, Page::Prompts]),
-    (Tr::NavActivity, &[Page::History, Page::Stats, Page::Status]),
+    (Tr::NavActivity, &[Page::History, Page::Stats, Page::Status, Page::About]),
 ];
 
 #[cfg(test)]

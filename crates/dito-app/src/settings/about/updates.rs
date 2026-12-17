@@ -1,4 +1,4 @@
-// design:settings/general/updates
+// design:settings/about
 
 use std::rc::Rc;
 
@@ -8,13 +8,13 @@ use dito_core::updater::{UpdateError, current_version};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::page::GeneralPage;
+use super::page::AboutPage;
 use crate::services::{self, UpdateSnapshot};
 use crate::settings::Ctx;
 use crate::theme::Palette;
 use crate::ui;
 
-impl GeneralPage {
+impl AboutPage {
     pub(super) fn updates_group(&self, c: &Ctx, cx: &mut Context<Self>) -> impl IntoElement {
         let p = c.p;
         ui::group(
@@ -203,7 +203,7 @@ fn shows_no_downgrade(installed: UpdateChannel, selected: UpdateChannel) -> bool
 }
 
 /// The channel badge of `design:settings/updater`; Stable shows none.
-fn channel_badge(channel: UpdateChannel) -> Option<(Tr, ui::StatusTone)> {
+pub(super) fn channel_badge(channel: UpdateChannel) -> Option<(Tr, ui::StatusTone)> {
     match channel {
         UpdateChannel::Stable => None,
         UpdateChannel::Beta => Some((Tr::UpdaterChannelBeta, ui::StatusTone::Info)),

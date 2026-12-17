@@ -86,6 +86,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 | 履歴 (History) | Search and filter by period, text or app; entries from configured apps carry the app name and the rest read as Other; each entry shows the polished text and the original; transcribe again, polish again, copy, play audio, delete |
 | 統計 (Stats) | Time saved first, then characters, recordings and speaking speed; characters per day as a week of tiles, a month calendar or a heatmap since first use, following the period, top apps and languages |
 | ステータス (Status) | Whether dictation works right now: a verdict, then shortcut, microphone, speech recognition, polishing and insertion in order, each with what it uses or how long it takes, and the reason and one fix when it fails; the システムオーディオ録音 permission for transcription is listed too but never blocks dictation |
+| Dito について (About) | The app icon, wordmark, tagline and installed version with its channel; the update checks and preferences; the license and source code links (`design:settings/about`) |
 
 The sidebar groups pages under 設定 (Settings) and 利用状況 (Activity). It shows a health dot (green when ready, red with the reason when a local model is stopped) and collapses to a rail in narrow windows.
 
@@ -107,8 +108,8 @@ A waveform icon showing the engine status and today's character count, with shor
 
 ## Updates
 
-- Dito checks the release manifest on GitHub Pages silently at launch when auto-check is enabled, without opening any window or sending usage data. Preferences (auto-check on launch and the update channel: Stable, Beta or Alpha, each also taking every more stable channel, never downgrading) and manual checks live in General under アップデート (`design:settings/general/updates`).
-- While an update is available, a 6 pt gold indicator appears on 一般 in both the expanded sidebar and the collapsed rail (`design:settings/sidebar/update-indicator`), leaving the brand health dot strictly for engine health.
+- Dito checks the release manifest on GitHub Pages silently at launch when auto-check is enabled, without opening any window or sending usage data. Preferences (auto-check on launch and the update channel: Stable, Beta or Alpha, each also taking every more stable channel, never downgrading) and manual checks live on the Dito について page under アップデート (`design:settings/about`), its only home.
+- While an update is available, a 6 pt gold indicator appears on Dito について in both the expanded sidebar and the collapsed rail (`design:settings/sidebar/update-indicator`), leaving the brand health dot strictly for engine health.
 - Installing runs in a standalone signed helper window (`Contents/Helpers/dito-updater`, `design:settings/updater`) copied outside the app bundle so it stays visible while Dito quits, replaces the bundle atomically with rollback on failure, and relaunches. Every downloaded disk image is verified by SHA-256, Developer ID code signature, Team ID and Gatekeeper assessment before installation, and restarting is blocked while dictation or meeting transcription is active.
 
 ## Dock

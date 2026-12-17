@@ -83,7 +83,7 @@ pub use inputs::{
 };
 pub use layout::{
     StatusTone, card, card_segment, drag_area, group, page_title, row, row_described, row_described_lines,
-    source_label, status_chip, status_tag, tinted_tag,
+    source_label, status_chip, status_tag, text_link, tinted_tag,
 };
 pub use markdown_notes::{NoteBlock, NoteSpan, NoteStyle, OpenLink, markdown_notes, parse_markdown_notes};
 pub use menu_button::{menu_button, menu_button_on};

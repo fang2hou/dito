@@ -46,7 +46,6 @@ impl GeneralPage {
         });
 
         ui::notify_on_change(st.hotkeys.unavailable.subscribe(), cx);
-        ui::notify_on_change(st.updater.subscribe(), cx);
 
         // Permissions change outside the app; poll lightly while the window exists.
         let permission_poll = cx.spawn(async move |this, cx| {
@@ -163,7 +162,6 @@ impl GeneralPage {
                 .child(self.command_group(&c, cx))
                 .child(self.hud_group(&c, cx))
                 .child(self.system_group(&c, cx))
-                .child(self.updates_group(&c, cx))
                 .child(self.setup_group(&c, cx)),
         )
     }

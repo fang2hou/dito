@@ -84,6 +84,7 @@ nav.prompts = { ja = "プロンプト", en = "Prompts", zh = "提示词", zh_han
 nav.history = { ja = "履歴", en = "History", zh = "历史", zh_hant = "歷史記錄", ko = "기록", mn = "Түүх", fr = "Historique" }
 nav.stats = { ja = "統計", en = "Stats", zh = "统计", zh_hant = "統計", ko = "통계", mn = "Статистик", fr = "Statistiques" }
 nav.status = { ja = "ステータス", en = "Status", zh = "状态", zh_hant = "狀態", ko = "상태", mn = "Төлөв", fr = "État" }
+nav.about = { ja = "Dito について", en = "About Dito", zh = "关于 Dito", zh_hant = "關於 Dito", ko = "Dito 정보", mn = "Dito-н тухай", fr = "À propos de Dito" }
 
 general.dictation = { ja = "音声入力", en = "Dictation", zh = "语音输入", zh_hant = "語音輸入", ko = "음성 입력", mn = "Дуугаар оруулах", fr = "Dictée" }
 general.shortcut = { ja = "ショートカット", en = "Shortcut", zh = "快捷键", zh_hant = "快速鍵", ko = "단축키", mn = "Товчлуур", fr = "Raccourci" }
@@ -810,6 +811,12 @@ local_api.describe_list_models = { ja = "使えるモデルと、インストー
 local_api.describe_resource = { ja = "モデル ID、機能、対応形式を JSON で返します。", en = "Returns the model IDs, capabilities and supported formats as JSON.", zh = "以 JSON 返回模型 ID、功能和支持的格式。", zh_hant = "以 JSON 傳回模型 ID、功能和支援的格式。", ko = "모델 ID, 기능, 지원 형식을 JSON으로 반환합니다.", mn = "Загварын ID, боломж, дэмждэг форматыг JSON-оор буцаана.", fr = "Renvoie les identifiants des modèles, leurs capacités et les formats pris en charge en JSON." }
 
 updater.group_title = { ja = "アップデート", en = "Updates", zh = "更新", zh_hant = "更新", ko = "업데이트", mn = "Шинэчлэл", fr = "Mises à jour" }
+about.open_source = { ja = "オープンソース", en = "Open source", zh = "开源", zh_hant = "開放原始碼", ko = "오픈 소스", mn = "Нээлттэй эх", fr = "Open source" }
+about.license = { ja = "ライセンス", en = "License", zh = "许可证", zh_hant = "授權條款", ko = "라이선스", mn = "Лиценз", fr = "Licence" }
+about.license_summary = { ja = "MIT License（Copyright (c) 2026 Zhou Fang）", en = "MIT License (Copyright (c) 2026 Zhou Fang)", zh = "MIT License（Copyright (c) 2026 Zhou Fang）", zh_hant = "MIT License（Copyright (c) 2026 Zhou Fang）", ko = "MIT License (Copyright (c) 2026 Zhou Fang)", mn = "MIT License (Copyright (c) 2026 Zhou Fang)", fr = "Licence MIT (Copyright (c) 2026 Zhou Fang)" }
+about.view_license = { ja = "ライセンスを見る", en = "View license", zh = "查看许可证", zh_hant = "查看授權條款", ko = "라이선스 보기", mn = "Лиценз харах", fr = "Voir la licence" }
+about.source_code = { ja = "ソースコード", en = "Source code", zh = "源代码", zh_hant = "原始碼", ko = "소스 코드", mn = "Эх код", fr = "Code source" }
+about.open_github = { ja = "GitHub で開く", en = "Open on GitHub", zh = "在 GitHub 上打开", zh_hant = "在 GitHub 上開啟", ko = "GitHub에서 열기", mn = "GitHub дээр нээх", fr = "Ouvrir sur GitHub" }
 updater.up_to_date = { ja = "最新の状態です", en = "Up to date", zh = "已是最新版本", zh_hant = "已是最新版本", ko = "최신 상태입니다", mn = "Хамгийн сүүлийн хувилбар байна", fr = "À jour" }
 updater.check_button = { ja = "アップデートを確認", en = "Check for Updates", zh = "检查更新", zh_hant = "檢查更新", ko = "업데이트 확인", mn = "Шинэчлэл шалгах", fr = "Vérifier les mises à jour" }
 updater.checking_subtitle = { ja = "確認しています…", en = "Checking…", zh = "正在检查…", zh_hant = "正在檢查…", ko = "확인하는 중…", mn = "Шалгаж байна…", fr = "Vérification…" }
