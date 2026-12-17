@@ -27,6 +27,10 @@ impl AboutPage {
         self.motion.reset();
     }
 
+    pub(in crate::settings) fn cancel_avatars(&mut self) {
+        self.avatars.cancel();
+    }
+
     #[cfg(feature = "screenshots")]
     pub(in crate::settings) fn motion_scope(&self) -> ui::ScopeHandle {
         self.motion.handle()

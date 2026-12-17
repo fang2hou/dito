@@ -143,6 +143,7 @@ impl ShellView for Settings {
         for page in Page::ALL {
             self.reset_page_motion(page, cx);
         }
+        self.about.update(cx, |about, _| about.cancel_avatars());
     }
 }
 

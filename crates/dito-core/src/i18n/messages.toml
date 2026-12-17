@@ -818,7 +818,7 @@ about.view_license = { ja = "ライセンスを見る", en = "View license", zh 
 about.source_code = { ja = "ソースコード", en = "Source code", zh = "源代码", zh_hant = "原始碼", ko = "소스 코드", mn = "Эх код", fr = "Code source" }
 about.open_github = { ja = "GitHub で開く", en = "Open on GitHub", zh = "在 GitHub 上打开", zh_hant = "在 GitHub 上開啟", ko = "GitHub에서 열기", mn = "GitHub дээр нээх", fr = "Ouvrir sur GitHub" }
 about.contributors = { ja = "コントリビューター", en = "Contributors", zh = "贡献者", zh_hant = "貢獻者", ko = "기여자", mn = "Хувь нэмэр оруулагчид", fr = "Contributeurs" }
-about.contributors_hint = { ja = "Dito の開発に参加したメンバー", en = "People who helped build Dito", zh = "参与 Dito 开发的成员", zh_hant = "參與 Dito 開發的成員", ko = "Dito 개발에 참여한 사람들", mn = "Dito-г хөгжүүлэхэд оролцсон хүмүүс", fr = "Les personnes qui ont participé au développement de Dito" }
+about.contributors_hint = { ja = "Dito の開発に参加したメンバー", en = "People who helped build Dito", zh = "参与 Dito 开发的成员", zh_hant = "參與 Dito 開發的成員", ko = "Dito 개발에 참여한 사람들", mn = "Dito-г хөгжүүлэхэд оролцсон хүмүүс", fr = "Personnes ayant contribué à Dito" }
 about.view_all = { ja = "すべて見る", en = "View all", zh = "查看全部", zh_hant = "檢視全部", ko = "모두 보기", mn = "Бүгдийг харах", fr = "Tout voir" }
 updater.up_to_date = { ja = "最新の状態です", en = "Up to date", zh = "已是最新版本", zh_hant = "已是最新版本", ko = "최신 상태입니다", mn = "Хамгийн сүүлийн хувилбар байна", fr = "À jour" }
 updater.updated_badge = { ja = "アップデート完了", en = "Updated", zh = "更新完成", zh_hant = "更新完成", ko = "업데이트 완료", mn = "Шинэчлэгдсэн", fr = "Mis à jour" }

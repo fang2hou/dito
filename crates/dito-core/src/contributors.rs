@@ -187,6 +187,7 @@ mod tests {
         assert_eq!(person("solo", "madonna").initials(), "M");
         assert_eq!(person("uneco", "  ").initials(), "U");
         assert_eq!(person("uneco", "  ").display_name(), "uneco");
+        assert_eq!(person("uneco", "").profile_url(), "https://github.com/uneco");
     }
 
     #[test]
@@ -204,6 +205,8 @@ mod tests {
     fn sniff_recognizes_avatar_formats() {
         assert_eq!(AvatarFormat::sniff(b"\x89PNG\r\n\x1a\n...."), Some(AvatarFormat::Png));
         assert_eq!(AvatarFormat::sniff(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(AvatarFormat::Jpeg));
+        assert_eq!(AvatarFormat::sniff(b"GIF87a...."), Some(AvatarFormat::Gif));
+        assert_eq!(AvatarFormat::sniff(b"GIF89a...."), Some(AvatarFormat::Gif));
         assert_eq!(AvatarFormat::sniff(b"RIFF\0\0\0\0WEBPVP8 "), Some(AvatarFormat::Webp));
         assert_eq!(AvatarFormat::sniff(b"<html>"), None);
     }

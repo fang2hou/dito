@@ -11,13 +11,17 @@ denylist='["claude", "dependabot", "github-actions", "renovate", "copilot"]'
 # 32 pt circle at 2x.
 avatar_size=64
 
-logins=$(gh api "repos/$repo/contributors" --paginate --jq \
-  ".[] | select(.type != \"Bot\") | select(.login | ascii_downcase | IN(${denylist}[]) | not) | [.login, .avatar_url] | @tsv")
+# Most contributions first, ties by login, so a refresh with no new commits writes the same file.
+logins=$(gh api "repos/$repo/contributors" --paginate --slurp | jq -r --argjson denylist "$denylist" '
+  add // []
+  | map(select(.type != "Bot") | select(.login | ascii_downcase | IN($denylist[]) | not))
+  | sort_by(-.contributions, (.login | ascii_downcase))
+  | .[] | [.login, .avatar_url] | @tsv')
 
 entries=()
 while IFS=$'\t' read -r login avatar; do
   [[ -n "$login" ]] || continue
-  name=$(gh api "users/$login" --jq '.name // ""')
+  name=$(gh api "users/$login" --jq '(.name // "") | gsub("^\\s+|\\s+$"; "")')
   case "$avatar" in
     *\?*) avatar="$avatar&s=$avatar_size" ;;
     *) avatar="$avatar?s=$avatar_size" ;;

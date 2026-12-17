@@ -20,7 +20,7 @@ tempfile.workspace = true
 default = ["runtimes"]
 runtimes = ["dep:dito-runtimes"]
 mock = ["dep:dito-testkit"]
-screenshots = ["mock", "gpui-kit/test-support", "dito-ui/screenshots", "dep:image"]
+screenshots = ["mock", "gpui-kit/test-support", "dito-ui/screenshots"]
 
 [dependencies]
 serde_json.workspace = true
@@ -41,5 +41,5 @@ tracing.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 rust-embed = "8"
 tray-icon = "0.26"
-image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 time.workspace = true
