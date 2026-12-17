@@ -5,6 +5,7 @@ use std::sync::Arc;
 use dito_core::i18n::Tr;
 use gpui_kit::*;
 
+use super::contributors::Avatars;
 use crate::settings::{self, Ctx};
 use crate::state::AppState;
 use crate::ui;
@@ -12,13 +13,14 @@ use crate::ui;
 pub struct AboutPage {
     pub(super) st: Arc<AppState>,
     motion: ui::MotionScope,
+    pub(super) avatars: Avatars,
 }
 
 impl AboutPage {
     pub fn new(st: Arc<AppState>, cx: &mut Context<Self>) -> Self {
         crate::services::watch_config(&st, cx);
         ui::notify_on_change(st.updater.subscribe(), cx);
-        Self { st, motion: ui::MotionScope::new() }
+        Self { st, motion: ui::MotionScope::new(), avatars: Avatars::default() }
     }
 
     pub(in crate::settings) fn reset_motion(&mut self) {
@@ -41,6 +43,7 @@ impl Render for AboutPage {
 
 impl AboutPage {
     fn view(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.request_avatars(cx);
         let c = Ctx::new(&self.st, cx);
         settings::page(
             c.p,
@@ -54,7 +57,8 @@ impl AboutPage {
                 .gap(px(28.))
                 .child(super::hero::hero(&c))
                 .child(self.updates_group(&c, cx))
-                .child(super::open_source::open_source_group(&c)),
+                .child(super::open_source::open_source_group(&c))
+                .child(self.contributors_group(&c)),
         )
     }
 }
