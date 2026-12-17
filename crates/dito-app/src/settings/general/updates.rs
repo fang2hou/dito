@@ -229,9 +229,12 @@ mod tests {
     fn no_downgrade_line_shows_only_for_a_more_stable_selection() {
         assert!(shows_no_downgrade(Alpha, Stable));
         assert!(shows_no_downgrade(Alpha, Beta));
-        assert!(shows_no_downgrade(Beta, Stable));
         assert!(!shows_no_downgrade(Alpha, Alpha));
-        assert!(!shows_no_downgrade(Stable, Beta));
+        assert!(shows_no_downgrade(Beta, Stable));
+        assert!(!shows_no_downgrade(Beta, Beta));
+        assert!(!shows_no_downgrade(Beta, Alpha));
         assert!(!shows_no_downgrade(Stable, Stable));
+        assert!(!shows_no_downgrade(Stable, Beta));
+        assert!(!shows_no_downgrade(Stable, Alpha));
     }
 }
