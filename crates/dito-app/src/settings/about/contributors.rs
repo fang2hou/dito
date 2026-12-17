@@ -152,7 +152,9 @@ fn contributor_card(
 
 fn avatar_circle(p: &Palette, contributor: &Contributor, avatar: Option<&Arc<RenderImage>>) -> Div {
     let content = match avatar {
-        Some(image) => img(image.clone()).size(px(AVATAR)).object_fit(ObjectFit::Cover).into_any_element(),
+        Some(image) => {
+            img(image.clone()).size(px(AVATAR)).rounded_full().object_fit(ObjectFit::Cover).into_any_element()
+        }
         None => {
             ui::text(contributor.initials(), 12., FontWeight::SEMIBOLD, p.text).line_height(px(16.)).into_any_element()
         }
