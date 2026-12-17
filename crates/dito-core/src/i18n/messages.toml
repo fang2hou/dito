@@ -1002,7 +1002,7 @@ ja = "v{version} にアップデートしました"
 en = "Updated to v{version}"
 zh = "已更新到 v{version}"
 zh_hant = "已更新至 v{version}"
-ko = "v{version}(으)로 업데이트했습니다"
+ko = "v{version} 버전으로 업데이트했습니다"
 mn = "v{version} хувилбар руу шинэчиллээ"
 fr = "Mis à jour vers v{version}"
 

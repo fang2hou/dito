@@ -1,7 +1,9 @@
 //! The one-time note `dito-updater` leaves after it swapped in a new Dito, so the relaunched app can confirm the
 //! update once (ADR-0014). Only the helper writes it: a manual install never leaves one.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -12,6 +14,8 @@ pub const JUST_UPDATED_FILE_NAME: &str = "just_updated.json";
 
 /// A relaunch takes seconds; an older marker belongs to a launch that never read it, such as one that crashed.
 pub const JUST_UPDATED_MAX_AGE: Duration = Duration::from_secs(10 * 60);
+
+const MAX_MARKER_BYTES: u64 = 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JustUpdated {
@@ -33,14 +37,26 @@ pub fn remove_just_updated(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-/// Reads and deletes the marker, so it counts for one launch whatever it holds. It is accepted only for the running
+/// Claims the marker by renaming it, then reads and deletes the claimed copy, so it counts for one launch whatever it
+/// holds, even when two instances start together or the original cannot be deleted. It is accepted only for the running
 /// version, which rules out a rollback to the old build, and only while it is fresh.
 pub fn take_just_updated(path: &Path, running_version: &str, now: SystemTime) -> Option<JustUpdated> {
-    let bytes = std::fs::read(path).ok()?;
-    remove_just_updated(path);
-    let marker: JustUpdated = serde_json::from_slice(&bytes).ok()?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mut claimed = path.as_os_str().to_owned();
+    claimed.push(format!(".claimed.{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let claimed = PathBuf::from(claimed);
+    std::fs::rename(path, &claimed).ok()?;
+    let bytes = read_capped(&claimed);
+    remove_just_updated(&claimed);
+    let marker: JustUpdated = serde_json::from_slice(&bytes?).ok()?;
     let age = unix_secs(now).checked_sub(marker.written_at_unix)?;
     (marker.version == running_version && age <= JUST_UPDATED_MAX_AGE.as_secs()).then_some(marker)
+}
+
+fn read_capped(path: &Path) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_MARKER_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_MARKER_BYTES).then_some(bytes)
 }
 
 fn unix_secs(time: SystemTime) -> u64 {
@@ -91,6 +107,21 @@ mod tests {
         let (_dir, path, now) = setup();
         write_just_updated(&path, VERSION, now + Duration::from_secs(60)).unwrap();
         assert_eq!(take_just_updated(&path, VERSION, now), None);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn an_oversized_marker_is_dropped() {
+        let (dir, path, now) = setup();
+        let padding = " ".repeat(MAX_MARKER_BYTES as usize);
+        let json = format!(r#"{{"version":"{VERSION}","written_at_unix":{}{padding}}}"#, unix_secs(now));
+        std::fs::write(&path, json).unwrap();
+        assert_eq!(take_just_updated(&path, VERSION, now), None);
+        assert_eq!(
+            std::fs::read_dir(dir.path()).unwrap().count(),
+            0,
+            "neither the marker nor its claimed copy remains"
+        );
     }
 
     #[test]

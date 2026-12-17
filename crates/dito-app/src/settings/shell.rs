@@ -137,9 +137,7 @@ impl ShellView for Settings {
     /// Invalidates every transient scope (shell and pages), so handles still held elsewhere (tests, screenshots) read
     /// static defaults instead of stale motion state.
     fn on_window_closed(&mut self, cx: &mut Context<Self>) {
-        if let Some(app) = cx.try_global::<crate::state::AppGlobal>() {
-            app.0.updater.dismiss_just_updated();
-        }
+        self.chrome.st().updater.dismiss_just_updated();
         self.deactivate(self.page, cx);
         self.chrome.reset_motion();
         for page in Page::ALL {
