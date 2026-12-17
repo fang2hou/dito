@@ -225,7 +225,7 @@ mod tests {
                 channel: dito_core::config::UpdateChannel::Alpha,
                 html_url: "https://github.com/fang2hou/dito/releases/tag/v1.0.0-alpha.2".into(),
                 published_at: None,
-                notes: vec!["Faster startup".into()],
+                notes_markdown: "- Faster startup".into(),
                 asset_name: "Dito-v1.0.0-alpha.2-macos-arm64.dmg".into(),
                 asset_url: "https://github.com/fang2hou/dito/releases/download/v1.0.0-alpha.2/Dito.dmg".into(),
                 asset_size: 1234,

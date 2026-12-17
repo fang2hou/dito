@@ -9,9 +9,9 @@ use crate::settings::Ctx;
 use crate::settings::asr_editor::configuration_list;
 use crate::settings::asr_editor::help::help_body;
 use crate::settings::asr_highlight::JsonHighlight;
-use crate::settings::edge_fade::{Edge, edge_fade};
 use crate::theme::Palette;
 use crate::ui::{self, BtnKind, Scrollbar, ScrollbarHandle, ScrollbarMode, cbk, text};
+use crate::ui::{Edge, edge_fade};
 
 impl AsrEditor {
     pub(super) fn modal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

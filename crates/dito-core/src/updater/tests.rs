@@ -182,7 +182,11 @@ fn available(outcome: UpdateCheckOutcome) -> AvailableRelease {
 async fn a_repeated_check_is_conditional_and_reuses_the_cached_manifest() {
     let f = Fixture::start().await;
     let first = available(f.check().await.unwrap());
-    assert_eq!((first.version.as_str(), first.notes.len()), ("9.0.0", 2), "the stable channel skips the beta");
+    assert_eq!(
+        (first.version.as_str(), first.notes_markdown.as_str()),
+        ("9.0.0", "- Faster\n- Smaller"),
+        "the stable channel skips the beta"
+    );
     let cached = cache::load(&f.cache()).unwrap();
     assert_eq!((cached.etag.as_deref(), cached.feed_url.as_str()), (Some(ETAG_VALUE), f.feed_url().as_str()));
 

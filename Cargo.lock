@@ -2427,6 +2427,7 @@ name = "dito-ui"
 version = "1.0.0-alpha.1"
 dependencies = [
  "gpui-kit",
+ "pulldown-cmark",
  "tokio",
  "tracing",
  "ttf-parser",

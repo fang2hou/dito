@@ -17,10 +17,10 @@ use super::{ModalChanged, WordbookPage, off_main};
 use crate::assets::Ic;
 use crate::services::{self, WordSearchError};
 use crate::settings::Ctx;
-use crate::settings::edge_fade::{Edge, edge_fade};
 use crate::settings::page_query::QueryPage;
 use crate::timefmt::now;
 use crate::ui::{self, BtnKind, TextAreaStyle, TextareaState, cbk, cbk_idx, text};
+use crate::ui::{Edge, edge_fade};
 
 const DIALOG: &str = "wordbook-find-words";
 const TEXT_H: f32 = 200.;

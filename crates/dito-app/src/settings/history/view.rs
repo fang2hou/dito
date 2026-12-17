@@ -9,10 +9,10 @@ use super::page::{HistoryPage, RowFocus};
 use super::row::expandable;
 use super::skeleton::skeleton_column;
 use crate::assets::Ic;
-use crate::settings::edge_fade::{Edge, edge_fade};
 use crate::settings::{Ctx, page_fill};
 use crate::theme::Palette;
 use crate::ui::{self, BtnKind, cbk};
+use crate::ui::{Edge, edge_fade};
 
 impl HistoryPage {
     pub(super) fn view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

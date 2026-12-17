@@ -5,7 +5,6 @@ use dito_core::store::{Period, Stats, civil, heat_quartiles, heat_step, week_sta
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::edge_fade::{Edge, edge_fade};
 use super::page_query::{PageQuery, QueryPage};
 use super::{Ctx, content_width};
 use crate::services::{self, StatsSnapshot};
@@ -13,6 +12,7 @@ use crate::state::AppState;
 use crate::theme::Palette;
 use crate::timefmt::{local_day, now};
 use crate::ui::{self, cbk_idx, text};
+use crate::ui::{Edge, edge_fade};
 
 const PERIODS: [Period; 3] = [Period::Week, Period::Month, Period::All];
 
