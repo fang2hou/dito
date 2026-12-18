@@ -658,7 +658,7 @@ impl ModelsPage {
             .iter()
             .filter_map(|(id, s)| {
                 let (done, total) = match s {
-                    ModelState::Downloading { done, total, .. } | ModelState::Verifying { done, total } => {
+                    ModelState::Downloading { done, total, .. } | ModelState::Verifying { done, total, .. } => {
                         (*done, *total)
                     }
                     _ => return None,

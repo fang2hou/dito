@@ -8,6 +8,7 @@ mod engine;
 mod error;
 mod escalation;
 mod general;
+mod hf_endpoint;
 mod hud;
 mod json_string;
 mod list;
@@ -34,6 +35,7 @@ pub use general::{
     Appearance, DEFAULT_SHORTCUT, DEFAULT_TOOLS_SHORTCUT, DisplayLanguage, General, InsertMethod, MusicMuteMode,
     PreferredLanguage, RecordMode, UpdateChannel,
 };
+pub use hf_endpoint::{DEFAULT_HF_ENDPOINT, HfEndpoint, HfEndpointError};
 pub use hud::HudPosition;
 pub use local_api::{DEFAULT_LOCAL_API_PORT, LocalApiSettings};
 pub use migrate::SCHEMA_VERSION;

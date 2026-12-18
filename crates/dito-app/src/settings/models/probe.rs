@@ -34,6 +34,7 @@ impl ModelsPage {
                         .unwrap_or(780_000_000),
                     total: 1_000_000_000,
                     bytes_per_sec: 11_000_000.,
+                    fell_back: false,
                 },
                 dito_local::ModelState::Failed {
                     message: dito_core::i18n::Lang::Ja.tr(dito_core::i18n::Tr::ModelsConnectionLost).to_string(),

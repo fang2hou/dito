@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatLoading, ChatSettings, CloudAsrConfigurations, DEFAULT_TEXT_LOCAL, EngineConfig, General, LocalApiSettings,
-    PolishConfig, ReasoningEffort, SCHEMA_VERSION, Source, TextModelRef, TranscriptionSettings,
+    ChatLoading, ChatSettings, CloudAsrConfigurations, DEFAULT_TEXT_LOCAL, EngineConfig, General, HfEndpoint,
+    LocalApiSettings, PolishConfig, ReasoningEffort, SCHEMA_VERSION, Source, TextModelRef, TranscriptionSettings,
 };
 use crate::prompts::Prompts;
 
@@ -23,6 +23,9 @@ pub struct Config {
     pub wordbook_for_polish: bool,
     pub onboarded: bool,
     pub models_dir: Option<PathBuf>,
+    /// Where model files are downloaded from, tried before `https://huggingface.co`, which stays the fallback. Absent
+    /// means Hugging Face only.
+    pub hf_endpoint: Option<HfEndpoint>,
     pub transcription: TranscriptionSettings,
     pub local_api: LocalApiSettings,
     pub chat: ChatSettings,
@@ -40,6 +43,7 @@ impl Default for Config {
             wordbook_for_polish: false,
             onboarded: false,
             models_dir: None,
+            hf_endpoint: None,
             transcription: TranscriptionSettings::default(),
             local_api: LocalApiSettings::default(),
             chat: ChatSettings::default(),

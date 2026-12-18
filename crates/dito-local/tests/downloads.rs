@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dito_core::config::ConfigStore;
+use dito_core::config::{ConfigStore, HfEndpoint};
 use dito_local::catalog::{FileSpec, ModelFormat, ModelKind, ModelSpec};
 use dito_local::download::{DlError, Phase, Target, fetch};
 use dito_local::{ModelManager, ModelState};
@@ -388,4 +388,137 @@ async fn remote_manifest_cannot_bypass_compiled_checksum() {
     let ModelState::Failed { message, .. } = state else { unreachable!() };
     assert!(message.contains("checksum"), "{message}");
     assert!(!mgr.model_dir("a").join("m.bin").exists());
+}
+
+struct Mirrored {
+    hf: Rig,
+    mirror: MockServer,
+    mgr: ModelManager,
+}
+
+impl Mirrored {
+    /// `hf` stands in for Hugging Face and `mirror` for the user's endpoint; both can serve `id`, and the mirror
+    /// serves nothing until a test adds the file.
+    async fn new(id: &str, size: usize) -> Self {
+        let hf = rig(&[(id, size, true)]).await;
+        let mirror = MockServer::start().await.unwrap();
+        let mgr = ModelManager::with_hf_origin(hf.mgr.catalog().to_vec(), hf.cfg.clone(), None, hf.srv.url.clone());
+        let this = Self { hf, mirror, mgr };
+        this.use_endpoint();
+        this
+    }
+
+    fn use_endpoint(&self) {
+        let endpoint = HfEndpoint::loopback_http_for_tests(&self.mirror.url).unwrap();
+        self.hf.cfg.update(|c| c.hf_endpoint = Some(endpoint)).unwrap();
+    }
+
+    fn served(server: &MockServer, id: &str) -> Vec<dito_testkit::Recorded> {
+        server.requests().into_iter().filter(|q| q.path == format!("files/{id}")).collect()
+    }
+
+    fn resumed_from(request: &dito_testkit::Recorded) -> Option<u64> {
+        let (_, range) = request.headers.iter().find(|(k, _)| k == "range")?;
+        range.strip_prefix("bytes=")?.trim_end_matches('-').parse().ok()
+    }
+
+    /// Whether any state the download passes through says it fell back, until it is installed or fails.
+    fn watch_fall_back(&self, id: &str) -> tokio::task::JoinHandle<bool> {
+        let (mut rx, id) = (self.mgr.subscribe(), id.to_owned());
+        tokio::spawn(async move {
+            let mut fell_back = false;
+            loop {
+                match rx.borrow_and_update().get(&id) {
+                    Some(ModelState::Downloading { fell_back: f, .. } | ModelState::Verifying { fell_back: f, .. }) => {
+                        fell_back |= *f;
+                    }
+                    Some(ModelState::Installed | ModelState::Failed { .. }) => return fell_back,
+                    _ => {}
+                }
+                if rx.changed().await.is_err() {
+                    return fell_back;
+                }
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn the_endpoint_serves_the_file_and_hugging_face_is_not_asked() {
+    let m = Mirrored::new("a", 200_000).await;
+    m.mirror.add_file("a", payload(200_000));
+    m.mirror.behavior(|b| b.download_chunk_delay = Duration::from_millis(5));
+    let watch = m.watch_fall_back("a");
+    m.mgr.start_download("a").unwrap();
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert!(!watch.await.unwrap(), "no fallback was needed");
+    assert_eq!(std::fs::read(m.mgr.model_dir("a").join("m.bin")).unwrap(), payload(200_000));
+    assert_eq!(Mirrored::served(&m.mirror, "a").len(), 1);
+    assert!(Mirrored::served(&m.hf.srv, "a").is_empty());
+}
+
+#[tokio::test]
+async fn without_an_endpoint_only_hugging_face_is_asked() {
+    let m = Mirrored::new("a", 50_000).await;
+    m.hf.cfg.update(|c| c.hf_endpoint = None).unwrap();
+    m.mirror.add_file("a", payload(50_000));
+    m.mgr.start_download("a").unwrap();
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert!(m.mirror.requests().is_empty());
+    assert_eq!(Mirrored::served(&m.hf.srv, "a").len(), 1);
+}
+
+#[tokio::test]
+async fn a_failing_endpoint_falls_back_to_hugging_face_and_says_so() {
+    let m = Mirrored::new("a", 300_000).await;
+    m.mirror.add_file("a", payload(300_000));
+    m.mirror.behavior(|b| b.cut_download_after = Some(0));
+    m.hf.srv.behavior(|b| b.download_chunk_delay = Duration::from_millis(10));
+    let watch = m.watch_fall_back("a");
+    m.mgr.start_download("a").unwrap();
+    let state =
+        until(&m.mgr, "a", |s| matches!(s, ModelState::Downloading { fell_back: true, done, .. } if *done > 0)).await;
+    assert!(matches!(state, ModelState::Downloading { fell_back: true, .. }));
+    m.hf.srv.behavior(|b| b.download_chunk_delay = Duration::ZERO);
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert!(watch.await.unwrap());
+    assert_eq!(std::fs::read(m.mgr.model_dir("a").join("m.bin")).unwrap(), payload(300_000));
+    assert_eq!(Mirrored::served(&m.mirror, "a").len(), 1, "the endpoint is tried first");
+    assert_eq!(Mirrored::served(&m.hf.srv, "a").len(), 1);
+    assert_eq!(m.mgr.state("a"), ModelState::Installed, "the flag ends with the download");
+}
+
+#[tokio::test]
+async fn a_partial_from_the_endpoint_is_resumed_from_hugging_face_and_passes_the_checksum() {
+    let m = Mirrored::new("a", 300_000).await;
+    m.mirror.add_file("a", payload(300_000));
+    m.mirror.behavior(|b| b.cut_download_after = Some(100_000));
+    m.mgr.start_download("a").unwrap();
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert_eq!(std::fs::read(m.mgr.model_dir("a").join("m.bin")).unwrap(), payload(300_000));
+    let from_hf = Mirrored::served(&m.hf.srv, "a");
+    let offset = from_hf.iter().find_map(Mirrored::resumed_from).expect("Hugging Face got a Range request");
+    assert!((100_000 - 16 * 1024..=100_000).contains(&offset), "{offset}");
+}
+
+#[tokio::test]
+async fn changing_the_endpoint_between_pause_and_resume_continues_the_same_partial_file() {
+    let m = Mirrored::new("a", 400_000).await;
+    m.hf.cfg.update(|c| c.hf_endpoint = None).unwrap();
+    m.hf.srv.behavior(|b| b.download_chunk_delay = Duration::from_millis(20));
+    m.mgr.start_download("a").unwrap();
+    until(&m.mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > 0)).await;
+    m.mgr.pause("a");
+    let ModelState::Paused { done, .. } = until(&m.mgr, "a", |s| matches!(s, ModelState::Paused { .. })).await else {
+        unreachable!()
+    };
+    assert!(m.mgr.model_dir("a").join("m.bin.part").exists());
+
+    m.mirror.add_file("a", payload(400_000));
+    m.use_endpoint();
+    m.mgr.start_download("a").unwrap();
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert_eq!(std::fs::read(m.mgr.model_dir("a").join("m.bin")).unwrap(), payload(400_000));
+    let offset = Mirrored::served(&m.mirror, "a").iter().find_map(Mirrored::resumed_from);
+    assert_eq!(offset, Some(done), "the endpoint continues where Hugging Face stopped");
 }

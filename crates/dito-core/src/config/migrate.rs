@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 22;
+pub const SCHEMA_VERSION: u32 = 23;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -41,6 +41,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     polish_escalation,
     update_checks,
     update_channels,
+    hf_endpoint,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -487,10 +488,16 @@ fn update_channels(table: &mut Table) {
     general.insert("update_channel".into(), channel.into());
 }
 
+/// 22 to 23: the optional top-level `hf_endpoint` (absent: Hugging Face only), so nothing is rewritten; the version
+/// bump lets an older build refuse the file instead of dropping the setting.
+fn hf_endpoint(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, PolishEscalation, TextModelRef, UpdateChannel};
+    use crate::config::{
+        CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, PolishEscalation, TextModelRef, UpdateChannel,
+    };
 
     #[test]
     fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
@@ -529,7 +536,8 @@ mod tests {
             assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v21.bak")).unwrap(), original);
             let written = std::fs::read_to_string(&path).unwrap();
             assert!(
-                written.starts_with("schema_version = 22\n") && !written.contains("include_prereleases"),
+                written.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n"))
+                    && !written.contains("include_prereleases"),
                 "{written}"
             );
         }
@@ -586,6 +594,31 @@ mod tests {
         assert!(escalation.enabled && config.polish.enabled);
         assert_eq!(escalation.target, Some(TextModelRef::Cloud("compat".into())));
         assert_eq!((escalation.min_chars, escalation.app_bundle_ids.len()), (Some(0), 1));
+    }
+
+    #[test]
+    fn the_download_endpoint_is_absent_by_default_and_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "schema_version = 22\nonboarded = true\n").unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        assert_eq!(store.get().hf_endpoint, None);
+        assert!(dir.path().join("config.toml.v22.bak").exists());
+        let mirror = HfEndpoint::parse("https://hf-mirror.com/").unwrap();
+        store.update(|c| c.hf_endpoint = Some(mirror.clone())).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("hf_endpoint = \"https://hf-mirror.com\""), "{text}");
+        assert_eq!(ConfigStore::open(&path).unwrap().get().hf_endpoint, Some(mirror));
+    }
+
+    #[test]
+    fn a_hand_written_download_endpoint_must_be_https() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for bad in ["http://hf-mirror.com", "hf-mirror.com", "https://user@hf-mirror.com"] {
+            std::fs::write(&path, format!("schema_version = {SCHEMA_VERSION}\nhf_endpoint = '{bad}'\n")).unwrap();
+            assert!(matches!(ConfigStore::open(&path), Err(crate::config::ConfigError::Invalid { .. })), "{bad}");
+        }
     }
 
     #[test]

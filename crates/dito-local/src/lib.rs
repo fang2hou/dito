@@ -3,6 +3,7 @@
 pub mod catalog;
 mod disk;
 pub mod download;
+pub mod hf_source;
 pub mod intent;
 pub mod local_engines;
 pub mod managed_process;

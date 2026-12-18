@@ -77,7 +77,7 @@ fn model_progress(w: &Onboarding, c: &Ctx, role: &str, id: &str, snap: &Snapshot
     let (frac, note) = match &state {
         ModelState::Installed => (1.0, c.t(Tr::OnboardingReady).to_string()),
         ModelState::Downloading { done, total, .. }
-        | ModelState::Verifying { done, total }
+        | ModelState::Verifying { done, total, .. }
         | ModelState::Paused { done, total } => {
             (*done as f32 / (*total).max(1) as f32, format!("{} / {}", ui::fmt_bytes(*done), ui::fmt_bytes(*total)))
         }
