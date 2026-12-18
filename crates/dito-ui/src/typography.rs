@@ -138,8 +138,8 @@ pub fn text_width(s: &str, size: f32, weight: FontWeight) -> f32 {
 /// do not line up text in different faces or sizes; offsetting each by the difference of these does.
 ///
 /// Computed here rather than with `TextSystem::baseline_offset`: GPUI reports a font's descent as a negative number
-/// but lays text out with its magnitude, so that helper adds the descent where the renderer subtracts it and lands
-/// about `size * (ascent + descent)` too low.
+/// but lays text out with its magnitude, so that helper adds the descent where the renderer subtracts it and lands too low
+/// by `size * |descent|`.
 pub fn baseline_in_line(s: &str, size: f32, weight: FontWeight, line_height: f32) -> f32 {
     TEXT_SYSTEM.with(|t| match t.borrow().as_ref() {
         Some(ts) => {

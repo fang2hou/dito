@@ -84,7 +84,7 @@ nav.prompts = { ja = "プロンプト", en = "Prompts", zh = "提示词", zh_han
 nav.history = { ja = "履歴", en = "History", zh = "历史", zh_hant = "歷史記錄", ko = "기록", mn = "Түүх", fr = "Historique" }
 nav.stats = { ja = "統計", en = "Stats", zh = "统计", zh_hant = "統計", ko = "통계", mn = "Статистик", fr = "Statistiques" }
 nav.status = { ja = "ステータス", en = "Status", zh = "状态", zh_hant = "狀態", ko = "상태", mn = "Төлөв", fr = "État" }
-nav.about = { ja = "情報", en = "About", zh = "关于", zh_hant = "關於", ko = "정보", mn = "Тухай", fr = "À propos" }
+nav.about = { ja = "情報", en = "About", zh = "关于", zh_hant = "關於", ko = "정보", mn = "Мэдээлэл", fr = "À propos" }
 
 general.dictation = { ja = "音声入力", en = "Dictation", zh = "语音输入", zh_hant = "語音輸入", ko = "음성 입력", mn = "Дуугаар оруулах", fr = "Dictée" }
 general.shortcut = { ja = "ショートカット", en = "Shortcut", zh = "快捷键", zh_hant = "快速鍵", ko = "단축키", mn = "Товчлуур", fr = "Raccourci" }
