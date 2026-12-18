@@ -522,3 +522,54 @@ async fn changing_the_endpoint_between_pause_and_resume_continues_the_same_parti
     let offset = Mirrored::served(&m.mirror, "a").iter().find_map(Mirrored::resumed_from);
     assert_eq!(offset, Some(done), "the endpoint continues where Hugging Face stopped");
 }
+
+#[tokio::test]
+async fn a_short_wrong_body_from_the_endpoint_does_not_poison_the_fallback() {
+    let m = Mirrored::new("a", 300_000).await;
+    m.mirror.add_file("a", b"<html>rate limited</html>".to_vec());
+    m.mgr.start_download("a").unwrap();
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert_eq!(std::fs::read(m.mgr.model_dir("a").join("m.bin")).unwrap(), payload(300_000));
+    let from_hf = Mirrored::served(&m.hf.srv, "a");
+    assert_eq!(from_hf.len(), 1);
+    assert_eq!(Mirrored::resumed_from(&from_hf[0]), None, "the wrong bytes are not a prefix to continue");
+}
+
+#[tokio::test]
+async fn a_file_without_a_checksum_is_never_resumed_from_another_host() {
+    let r = rig(&[("a", 100_000, true)]).await;
+    let dir = r.mgr.model_dir("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (part, dest) = (dir.join("m.bin.part"), dir.join("m.bin"));
+    std::fs::write(&part, vec![0xEE; 30_000]).unwrap();
+    let url = r.mgr.catalog()[0].files[0].url.clone();
+    let target = Target { url: &url, part: &part, dest: &dest, size: 100_000, sha256: None };
+    fetch(&reqwest::Client::new(), &target, &CancellationToken::new(), &mut |_| {}).await.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), payload(100_000));
+    let asked = r.srv.requests();
+    assert!(asked.iter().all(|q| q.headers.iter().all(|(k, _)| k != "range")), "{asked:?}");
+}
+
+#[tokio::test]
+async fn an_endpoint_that_failed_is_skipped_for_the_rest_of_the_model() {
+    let m = Mirrored::new("a", 60_000).await;
+    let mut spec = m.mgr.catalog()[0].clone();
+    let second = payload(40_000);
+    spec.files.push(FileSpec {
+        name: "n.bin".into(),
+        url: format!("{}/files/b", m.hf.srv.url),
+        size: 40_000,
+        sha256: Some(hex::encode(Sha256::digest(&second))),
+    });
+    for server in [&m.hf.srv, &m.mirror] {
+        server.add_file("a", payload(60_000));
+        server.add_file("b", second.clone());
+    }
+    m.mirror.behavior(|b| b.cut_download_after = Some(0));
+    let mgr = ModelManager::with_hf_origin(vec![spec], m.hf.cfg.clone(), None, m.hf.srv.url.clone());
+    mgr.start_download("a").unwrap();
+    until(&mgr, "a", |s| *s == ModelState::Installed).await;
+    assert_eq!(Mirrored::served(&m.mirror, "a").len(), 1);
+    assert!(Mirrored::served(&m.mirror, "b").is_empty(), "the dead endpoint is not asked again");
+    assert_eq!(Mirrored::served(&m.hf.srv, "b").len(), 1);
+}

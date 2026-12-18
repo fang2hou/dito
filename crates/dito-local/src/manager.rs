@@ -21,8 +21,9 @@ use crate::manifest::{self, Manifest, ManifestError};
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelState {
     NotInstalled,
-    /// `fell_back` is set once the user's Hugging Face endpoint failed during this download and the file came from
-    /// another URL, and stays set until the download ends, so a notice built on it does not flicker.
+    /// `fell_back` is set once the user's Hugging Face endpoint failed during this download and another URL is being
+    /// tried for the file, and stays set until the download ends, so a notice built on it does not flicker. It says
+    /// nothing about whether that other URL then works.
     Downloading {
         done: u64,
         total: u64,
@@ -229,16 +230,26 @@ impl ModelManager {
     }
 
     pub fn with_manifest_url(catalog: Vec<ModelSpec>, config: Arc<ConfigStore>, manifest_url: Option<String>) -> Self {
-        Self::with_hf_origin(catalog, config, manifest_url, hf_source::DEFAULT_ORIGIN)
+        Self::build(catalog, config, manifest_url, hf_source::DEFAULT_ORIGIN.into())
     }
 
     /// Treats URLs under `hf_origin` instead of `https://huggingface.co` as Hugging Face's, so a test server can stand
     /// in for it.
+    #[cfg(feature = "test-support")]
     pub fn with_hf_origin(
         catalog: Vec<ModelSpec>,
         config: Arc<ConfigStore>,
         manifest_url: Option<String>,
         hf_origin: impl Into<String>,
+    ) -> Self {
+        Self::build(catalog, config, manifest_url, hf_origin.into())
+    }
+
+    fn build(
+        catalog: Vec<ModelSpec>,
+        config: Arc<ConfigStore>,
+        manifest_url: Option<String>,
+        hf_origin: String,
     ) -> Self {
         let client = reqwest::Client::builder()
             .user_agent("dito/0.1")
@@ -256,7 +267,7 @@ impl ModelManager {
                 moving: AtomicBool::new(false),
                 client,
                 manifest_url,
-                hf_origin: hf_origin.into(),
+                hf_origin,
                 manifest_cache: tokio::sync::Mutex::new(None),
                 rt: tokio::runtime::Handle::try_current().ok(),
             }),
@@ -438,6 +449,9 @@ impl ModelManager {
         let allow_loopback = self.inner.manifest_url.as_deref().is_some_and(manifest::is_loopback_http);
 
         let fell_back = Arc::new(AtomicBool::new(false));
+        // Not asked again for the rest of this download, so a dead endpoint costs one timeout, not one per file. A
+        // different endpoint, or a new download, tries again.
+        let mut failed_endpoint: Option<HfEndpoint> = None;
         let mut completed: u64 = 0;
         for f in &spec.files {
             let dest = dir.join(&f.name);
@@ -477,10 +491,20 @@ impl ModelManager {
                 None => vec![f.url.clone()],
             };
             // Read for every file, so a change made while a model downloads applies from its next file on.
-            let endpoint = self.inner.config.get().hf_endpoint.clone().filter(|e| e.as_str() != self.inner.hf_origin);
+            let endpoint = self
+                .inner
+                .config
+                .get()
+                .hf_endpoint
+                .clone()
+                .filter(|e| e.as_str() != self.inner.hf_origin && failed_endpoint.as_ref() != Some(e));
             let candidates = hf_source::prefer_endpoint(candidates, &self.inner.hf_origin, endpoint.as_ref());
             let route = Route { endpoint: endpoint.as_ref(), fell_back: &fell_back };
-            self.fetch_from_candidates(spec, f, &candidates, &route, &part, &dest, cancel, &mut report).await?;
+            let endpoint_failed =
+                self.fetch_from_candidates(spec, f, &candidates, &route, &part, &dest, cancel, &mut report).await?;
+            if endpoint_failed {
+                failed_endpoint = endpoint;
+            }
             completed += f.size;
         }
         Ok(())
@@ -528,13 +552,18 @@ impl ModelManager {
         dest: &Path,
         cancel: &CancellationToken,
         report: &mut (dyn FnMut(download::Phase) + Send),
-    ) -> Result<(), DlError> {
+    ) -> Result<bool, DlError> {
+        let is_endpoint = |url: &str| route.endpoint.is_some_and(|endpoint| hf_source::is_endpoint_url(url, endpoint));
         let last_idx = candidates.len().saturating_sub(1);
         let mut last_err = None;
+        let mut endpoint_failed = false;
         for (idx, url) in candidates.iter().enumerate() {
+            if endpoint_failed && !is_endpoint(url) {
+                self.flag_fallback(&spec.id, route.fell_back);
+            }
             let target = download::Target { url, part, dest, size: file.size, sha256: file.sha256.as_deref() };
             match download::fetch(&self.inner.client, &target, cancel, report).await {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(endpoint_failed),
                 Err(err @ (DlError::Cancelled | DlError::InsufficientSpace | DlError::Io(_))) => return Err(err),
                 Err(err) => {
                     if idx < last_idx {
@@ -551,12 +580,11 @@ impl ModelManager {
                             error = %err,
                             "model file URL failed, trying next URL"
                         );
-                        if route.endpoint.is_some_and(|endpoint| hf_source::is_endpoint_url(url, endpoint)) {
-                            self.flag_fallback(&spec.id, route.fell_back);
-                        }
-                        // A short stream is a valid prefix the next URL can continue, and the pinned SHA-256
-                        // catches a host that disagrees. Without one, drop the bytes rather than mix hosts.
-                        if matches!(err, DlError::SizeMismatch { .. }) && file.sha256.is_none() {
+                        endpoint_failed |= is_endpoint(url);
+                        // A stream that ended cleanly at the wrong size was not this file (an error page, a
+                        // stale copy), so its bytes are no prefix for the next URL. A dropped connection is a
+                        // `Network` error and keeps its prefix.
+                        if matches!(err, DlError::SizeMismatch { .. }) {
                             let _ = tokio::fs::remove_file(part).await;
                         }
                     }

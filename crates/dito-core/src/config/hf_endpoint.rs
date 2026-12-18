@@ -33,9 +33,9 @@ impl HfEndpoint {
         Self::from_authority_and_path(rest)
     }
 
-    /// For tests against a server on this machine, which cannot speak https. Not reachable from `config.toml`: only
-    /// [`parse`](Self::parse) is used when a file is read.
-    #[doc(hidden)]
+    /// For tests against a server on this machine, which cannot speak https. Only built for tests (the `test-support`
+    /// feature), and not reachable from `config.toml`: only [`parse`](Self::parse) is used when a file is read.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn loopback_http_for_tests(input: &str) -> Result<Self, HfEndpointError> {
         let rest = input.trim().strip_prefix("http://").ok_or(HfEndpointError::NotHttps)?;
         let host = rest.split(['/', ':']).next().unwrap_or_default();
@@ -76,16 +76,33 @@ impl HfEndpoint {
 }
 
 fn valid_authority(authority: &str) -> bool {
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !port.contains(']') => (host, Some(port)),
-        _ => (authority, None),
+    let (host_ok, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let Some((literal, after)) = bracketed.split_once(']') else { return false };
+        let literal_ok =
+            literal.contains(':') && literal.bytes().all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'));
+        match (after, after.strip_prefix(':')) {
+            ("", _) => (literal_ok, None),
+            (_, Some(port)) => (literal_ok, Some(port)),
+            _ => return false,
+        }
+    } else {
+        let (host, port) = authority.split_once(':').map_or((authority, None), |(host, port)| (host, Some(port)));
+        (valid_host_name(host), port)
     };
-    let host_ok = !host.is_empty()
-        && !host.starts_with('.')
-        && host.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'));
-    let port_ok =
-        port.is_none_or(|port| !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()));
-    host_ok && port_ok
+    host_ok && port.is_none_or(valid_port)
+}
+
+fn valid_host_name(host: &str) -> bool {
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+fn valid_port(port: &str) -> bool {
+    port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0)
 }
 
 impl fmt::Display for HfEndpoint {
@@ -122,6 +139,8 @@ mod tests {
         assert_eq!(parsed("  https://hf-mirror.com/// "), "https://hf-mirror.com");
         assert_eq!(parsed("HTTPS://HF-Mirror.com/Hub/"), "https://hf-mirror.com/Hub");
         assert_eq!(parsed("https://mirror.example.com:8443/hf"), "https://mirror.example.com:8443/hf");
+        assert_eq!(parsed("https://[::1]:8443/"), "https://[::1]:8443");
+        assert_eq!(parsed("https://192.168.1.2"), "https://192.168.1.2");
         assert!(parsed("https://huggingface.co/") == DEFAULT_HF_ENDPOINT);
         assert!(HfEndpoint::parse("https://huggingface.co/").unwrap().is_default());
     }
@@ -148,6 +167,15 @@ mod tests {
             "https://hf-mirror.com:",
             "https://.com",
             "https://ミラー.example",
+            "https://a:b:80",
+            "https://:::",
+            "https://hf-mirror.com:0",
+            "https://hf-mirror.com:99999",
+            "https://hf-mirror.com:080808",
+            "https://[::1",
+            "https://[::1]x:443",
+            "https://a..b",
+            "https://-a.example",
         ] {
             assert!(matches!(HfEndpoint::parse(input), Err(HfEndpointError::Malformed(_))), "{input:?}");
         }

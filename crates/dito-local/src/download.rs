@@ -101,13 +101,15 @@ pub async fn fetch(
     verified
 }
 
-/// Bytes already in `.part`; a file larger than expected cannot be resumed and is discarded.
+/// Bytes already in `.part`; a file larger than expected cannot be resumed and is discarded, and so is a partial one
+/// without a SHA-256.
 async fn resumable_len(t: &Target<'_>) -> Result<u64, DlError> {
     if let Some(dir) = t.part.parent() {
         tokio::fs::create_dir_all(dir).await?;
     }
     let have = tokio::fs::metadata(t.part).await.map(|m| m.len()).unwrap_or(0);
-    if have > t.size {
+    // Without a pinned SHA-256 nothing would notice a prefix from another host, so only a complete file is kept.
+    if have > t.size || (have > 0 && have < t.size && t.sha256.is_none()) {
         tokio::fs::remove_file(t.part).await?;
         return Ok(0);
     }
