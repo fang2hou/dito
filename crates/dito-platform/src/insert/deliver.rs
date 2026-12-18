@@ -2,11 +2,11 @@ use std::time::{Duration, Instant};
 
 use dito_core::config::InsertMethod;
 use dito_core::controller::{Delivery, Sink};
-use dito_core::insert::{Flow, Next, Outcome, Step, reconcile};
+use dito_core::insert::{Flow, Next, Outcome, Step};
 use dito_core::trace_log;
 
 use super::focus::{FocusTarget, own_pid, wait_for_stable_focus};
-use super::keyboard::post_type;
+use super::keyboard::{Posted, post_type};
 use super::pasteboard::{PasteGuard, begin_paste, copy_to_clipboard};
 use super::verify::{ContentMark, verify};
 use crate::with_autorelease_pool;
@@ -122,117 +122,59 @@ impl Restore {
 struct Attempts<'a> {
     text: &'a str,
     target: &'a FocusTarget,
-    units: Vec<u16>,
-    baseline: Option<usize>,
     guard: Option<PasteGuard>,
 }
 
 impl Attempts<'_> {
-    /// Returns the verdict and the last selection location seen.
-    fn run(&mut self, step: Step) -> (Outcome, Option<usize>) {
+    fn run(&mut self, step: Step) -> Outcome {
         let started = Instant::now();
-        let expected = self.expected_units(step);
         let content = self.content_mark();
         let posted = match step {
-            Step::Type { from } => self.post_suffix(from),
+            Step::Type => self.post_type(),
             Step::Paste => self.post_paste(),
         };
-        let result = if posted {
-            let text = self.attempted_text(step);
-            let first = verify(self.target, step.kind(), expected, self.baseline, content.as_ref(), &text);
-            self.second_look(step, first, content.as_ref(), &text)
-        } else {
-            (Outcome::Refuted { inserted: 0 }, self.baseline)
+        let result = match posted {
+            Posted::Nothing => Outcome::NotDispatched,
+            Posted::Partly => {
+                tracing::warn!("insert: {step:?} dispatch failed partway; not confirmed");
+                Outcome::NotConfirmed
+            }
+            Posted::All => verify(self.target, step, self.target.cursor, content.as_ref(), self.text),
         };
-        trace_log!(
-            ?step,
-            units = expected,
-            attempt_ms = elapsed_ms(started),
-            outcome = ?result.0,
-            "insert: attempt finished"
-        );
-        if let Outcome::Refuted { inserted } = result.0 {
-            tracing::warn!("insert: {step:?} attempt refuted; {inserted}/{expected} units landed");
-        }
+        trace_log!(?step, attempt_ms = elapsed_ms(started), outcome = ?result, "insert: attempt finished");
         result
     }
 
-    /// Every retry, whether a continuation or the other method, types or pastes on top of what is there. A slow
-    /// target can still be applying the first attempt after its caret looked settled, so a refute gets one more
-    /// full look, and [`reconcile`] lets only that look's verdict start a retry.
-    fn second_look(
-        &self,
-        step: Step,
-        first: (Outcome, Option<usize>),
-        content: Option<&ContentMark>,
-        text: &str,
-    ) -> (Outcome, Option<usize>) {
-        if !matches!(first.0, Outcome::Refuted { .. }) {
-            return first;
-        }
-        let second = verify(self.target, step.kind(), self.expected_units(step), self.baseline, content, text);
-        let outcome = reconcile(first.0, second.0);
-        if outcome != first.0 {
-            tracing::warn!(
-                "insert: {step:?} second look changed the verdict from {:?} (caret {:?}) to {outcome:?} (caret {:?})",
-                first.0,
-                first.1,
-                second.1
-            );
-        }
-        (outcome, second.1.or(first.1))
-    }
-
-    fn post_suffix(&mut self, from: usize) -> bool {
-        let suffix = &self.units[from.min(self.units.len())..];
-        tracing::debug!("insert: typing {} units from offset {from}", suffix.len());
+    fn post_type(&mut self) -> Posted {
+        let units: Vec<u16> = self.text.encode_utf16().collect();
         let started = Instant::now();
-        let posted = post_type(suffix);
-        trace_log!(units = suffix.len(), dispatch_ms = elapsed_ms(started), posted, "insert: key events posted");
-        if !posted {
+        let posted = post_type(&units);
+        trace_log!(units = units.len(), dispatch_ms = elapsed_ms(started), ?posted, "insert: key events posted");
+        if posted == Posted::Nothing {
             tracing::warn!("insert: could not post key events; nothing typed");
         }
         posted
     }
 
-    fn post_paste(&mut self) -> bool {
+    fn post_paste(&mut self) -> Posted {
         let started = Instant::now();
         let pasted = begin_paste(self.text);
-        trace_log!(
-            units = self.units.len(),
-            dispatch_ms = elapsed_ms(started),
-            posted = pasted.is_ok(),
-            "insert: paste posted"
-        );
+        trace_log!(dispatch_ms = elapsed_ms(started), posted = pasted.is_ok(), "insert: paste posted");
         match pasted {
-            Ok(guard) => {
+            Ok((guard, posted)) => {
                 self.guard = Some(guard);
-                true
+                posted
             }
             Err(e) => {
                 tracing::warn!("insert: paste setup failed: {e}");
-                false
+                Posted::Nothing
             }
-        }
-    }
-
-    fn attempted_text(&self, step: Step) -> String {
-        match step {
-            Step::Type { from } => String::from_utf16_lossy(&self.units[from.min(self.units.len())..]),
-            Step::Paste => self.text.to_owned(),
         }
     }
 
     /// Read before every attempt, and only where a cursor can be compared against it.
     fn content_mark(&self) -> Option<ContentMark> {
-        self.baseline.and_then(|_| ContentMark::read(&self.target.element))
-    }
-
-    fn expected_units(&self, step: Step) -> usize {
-        match step {
-            Step::Type { from } => self.units.len().saturating_sub(from.min(self.units.len())),
-            Step::Paste => self.units.len(),
-        }
+        self.target.cursor.and_then(|_| ContentMark::read(&self.target.element))
     }
 
     fn restore(&mut self, how: Restore) {
@@ -273,38 +215,35 @@ fn deliver_to(target: &FocusTarget, text: &str, method: InsertMethod) -> Deliver
     delivery
 }
 
-/// The delivery and the number of attempts it took.
+/// The delivery and the number of attempts it took. Only a failure before anything was dispatched leads to a second
+/// attempt; a dispatched insert that is not confirmed stays as it is in the field and the text goes to the clipboard.
 fn attempt_delivery(target: &FocusTarget, text: &str, method: InsertMethod) -> (Delivery, usize) {
     let mut count = 0;
-    let mut attempts =
-        Attempts { text, target, units: text.encode_utf16().collect(), baseline: target.cursor, guard: None };
-    let mut flow = Flow::new(method);
+    let mut attempts = Attempts { text, target, guard: None };
+    let mut flow = Flow::new();
     let mut step = Flow::first(method);
     loop {
         count += 1;
-        let (result, last) = attempts.run(step);
+        let result = attempts.run(step);
         match flow.advance(step, result) {
             Next::Done => {
-                if matches!(result, Outcome::Unknown) {
+                if result == Outcome::Unverifiable {
                     tracing::info!("insert: accepted without verification");
                 }
-                let floor = if matches!(result, Outcome::Confirmed) { RESTORE_FLOOR } else { RESTORE_FLOOR_UNVERIFIED };
+                let floor = if result == Outcome::Confirmed { RESTORE_FLOOR } else { RESTORE_FLOOR_UNVERIFIED };
                 attempts.restore(Restore::InBackground(floor));
                 return (Delivery::Inserted, count);
             }
             Next::Attempt(next) => {
                 if !super::focus::read_focus().is_some_and(|current| target.same_identity(&current)) {
-                    tracing::warn!("insert: focus changed before retry; text left on clipboard");
-                    attempts.restore(Restore::Now(RESTORE_FLOOR));
+                    tracing::warn!("insert: focus changed before the other method; text left on clipboard");
                     return (terminal_clipboard(text), count);
                 }
-                tracing::warn!("insert: retrying with {next:?}");
-                attempts.restore(Restore::InBackground(RESTORE_FLOOR));
-                attempts.baseline = last.or(attempts.baseline);
+                tracing::warn!("insert: nothing was dispatched; trying {next:?}");
                 step = next;
             }
             Next::CopyToClipboard => {
-                tracing::warn!("insert: live insertion failed after retries; text left on clipboard");
+                tracing::warn!("insert: {result:?}; the field keeps what landed and the text is left on the clipboard");
                 attempts.restore(Restore::Now(RESTORE_FLOOR));
                 return (terminal_clipboard(text), count);
             }

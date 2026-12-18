@@ -6,7 +6,7 @@ use objc2_app_kit::{NSPasteboard, NSPasteboardItem, NSPasteboardWriting};
 use objc2_foundation::{NSArray, NSData, NSString};
 
 use super::insert_error::InsertError;
-use super::keyboard;
+use super::keyboard::{self, Posted};
 
 /// Every item's every type as raw bytes: a plain text snapshot would silently drop everything else the user had copied
 /// (images, file references, rich text).
@@ -111,15 +111,17 @@ impl PasteGuard {
     }
 }
 
-/// On failure the previous clipboard is restored before returning; on success that is the returned guard's job.
-pub(super) fn begin_paste(text: &str) -> Result<PasteGuard, InsertError> {
+/// When no Cmd+V went out, the previous clipboard is restored before returning the error. Otherwise the guard restores
+/// it, and `Posted` says whether the key-up went out too; the key-down alone may already have pasted.
+pub(super) fn begin_paste(text: &str) -> Result<(PasteGuard, Posted), InsertError> {
     let swap = ClipboardSwap::begin(text)?;
-    if !keyboard::post_paste() {
+    let posted = keyboard::post_paste();
+    if posted == Posted::Nothing {
         tracing::warn!("insert: could not send Cmd+V; restoring the clipboard");
         swap.restore();
         return Err(InsertError::PasteKeystroke);
     }
-    Ok(PasteGuard { pasted_at: Instant::now(), swap })
+    Ok((PasteGuard { pasted_at: Instant::now(), swap }, posted))
 }
 
 const PLAIN_TEXT: &str = "public.utf8-plain-text";

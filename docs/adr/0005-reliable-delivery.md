@@ -9,9 +9,7 @@ Typing into other apps is the product's core promise and its least controllable 
 
 ## Decision
 
-Delivery is a verified, bounded flow: try the configured method, check the cursor until it reaches the end of the text or stops moving (`CaretWatch`), look once more before acting on a shortfall, continue only what is missing, switch method once if nothing landed, and fall back to the clipboard last. Never retry text that already landed; treat unverifiable targets as success; restore the clipboard from a full snapshot only if nothing else wrote to it. The policy lives in `dito-core::insert`, the macOS mechanics in `dito-platform::insert`. Resolve focus through both the system and the focused application. Web editors may expose the editable ancestor of the focused node. Require focus evidence before selecting a descendant, and verify or retry against the same accessibility element. Delivery accepts a deliverable element immediately when recording already observed the same identity, using the two reads as settle evidence. A key-window-only target still spends the 300 ms focus budget before acceptance; Chromium and lazy-tree waits retain their existing budgets.
-
-The retry invariant (`look_outcome` and `reconcile` in `dito-core::insert`): a continuation or a method switch starts only from a second look, taken right before the retry, whose caret settled short of the end, whose focus and caret were never lost, whose content confirms the part that landed (the attempted text up to the caret ends the field's text before it; for nothing landed, a readable field that did not change), and whose caret is not behind the first look's. Every other combination (a caret still moving, unreadable, lost, behind where the insert started or behind the first look, focus that moved, or progress seen without settling) is unverified and ends the delivery as inserted. A visible partial insert is acceptable; a duplication is not.
+Delivery is a verified, bounded flow: try the configured method, watch the cursor until it reaches the end of the text (`CaretWatch`), and dispatch the text at most once. Once any key event or paste has gone out, nothing is dispatched again, neither a suffix nor the whole text, and the method never switches: an insert that is not confirmed (focus or caret lost, a caret short of the end or behind the start, a field that does not show the text, a timeout, or a dispatch that failed partway) keeps whatever is in the field, and the full text goes to the clipboard with the clipboard notice. The other method is tried only when the first failed before dispatching anything. Treat targets that can never be verified as success; restore the clipboard from a full snapshot only if nothing else wrote to it. The policy lives in `dito-core::insert`, the macOS mechanics in `dito-platform::insert`. Resolve focus through both the system and the focused application. Web editors may expose the editable ancestor of the focused node. Require focus evidence before selecting a descendant, and verify against the same accessibility element. Delivery accepts a deliverable element immediately when recording already observed the same identity, using the two reads as settle evidence. A key-window-only target still spends the 300 ms focus budget before acceptance; Chromium and lazy-tree waits retain their existing budgets.
 
 Dito's own windows use the app-side sink because their editors are not foreign accessibility targets. In `design:onboarding`, the focused Try It editor accepts the result through its ordinary selection replacement API, preserving undo history and existing text outside the selection. The sink claims the request before changing the editor and reports insertion only after that synchronous edit. Only this delivery completes the onboarding trial; clipboard fallback, unrelated history and manual typing do not. Tools and Settings retain their focused-field paste route.
 
@@ -29,6 +27,12 @@ Dito's own windows use the app-side sink because their editors are not foreign a
 - Cons: Duplicates what landed
 - Why not chosen: Rejected
 
+### Continue only the missing suffix after a partial insert
+
+- Pros: Completes the text without the user's help
+- Cons: Needs to know exactly what landed. Chromium and Electron serve the caret and value from a cache that trails the renderer, so every rule for "this much landed" had a path that typed text twice (PR #252 went through four review rounds of such paths)
+- Why not chosen: A visible partial insert with the text on the clipboard is recoverable; a duplication in someone else's document is not
+
 ## Consequences
 
 Delivery is the most complex part of the app and should stay that way; new target quirks are handled inside the flow, not by bypassing it.
@@ -37,12 +41,12 @@ Delivery is the most complex part of the app and should stay that way; new targe
 
 Moves that look reasonable but go against this decision:
 
-- Simplifying delivery to one call, or retrying the full text after a partial insert.
+- Simplifying delivery to one call, or dispatching the text again in any form (a suffix, the whole text, the other method) after something was dispatched.
 - Treating an unverifiable result as a failure.
 - Reading a caret that did not move as proof that nothing landed. Terminals such as Ghostty report the selection at 0 whatever is typed, so a field that changed under an unmoved caret is unverifiable, not failed. Searching the field for the text is no substitute: scrollback matches old text, and short text gives too little evidence.
-- Verifying xterm.js terminals (Orca, VS Code, Hyper) by caret or content. Their focused element is a hidden textarea that is emptied as keys are forwarded, so nothing ever changes: the attempt reads as refuted, the second method runs on top of the first and the text is reported as only copied. The proxy is recognized by its `xterm-helper` DOM class or its "Terminal input" label and counts as unverifiable.
+- Verifying xterm.js terminals (Orca, VS Code, Hyper) by caret or content. Their focused element is a hidden textarea that is emptied as keys are forwarded, so nothing ever changes: the attempt would read as not confirmed and the text be reported as only copied. The proxy is recognized by its `xterm-helper` DOM class or its "Terminal input" label and counts as unverifiable.
 - Comparing a field's content sooner than 500 ms after reading it. Ghostty serves its accessibility text from a cache for that long.
-- Reading a caret that is still moving, or any look short of the retry invariant, as a partial insert. Chromium and Electron serve accessibility from a cache the renderer updates later, so after a long insert the caret trails text that has already landed; continuing from it types the tail twice. Wait until the caret settles, with a budget that grows with the typed chunks up to three seconds, and never let a lost or unsettled look start a retry, not even one that saw progress.
+- Reading a caret short of the end as a measure of what landed. Chromium and Electron serve accessibility from a cache the renderer updates later, so after a long insert the caret trails text that has already landed. It can only say "not confirmed yet": wait for it within a budget that grows with the typed chunks up to three seconds, then fall back to the clipboard.
 - Putting the text on the key-up as well as the key-down. Chromium, AppKit and terminals insert only on the key-down, so the key-up string only adds a way to insert a chunk twice.
 - Restoring the clipboard on a timer, as text only, or over someone else's write.
 - Sending keys from the shared event source (a held right ⌘ turns them into shortcuts) or sending chunks faster than every 10 ms.
@@ -54,4 +58,4 @@ A new class of target app fails, or macOS offers a supported text insertion API.
 
 ## Code
 
-`crates/dito-core/src/insert.rs` (`Flow`, `CaretWatch`, `look_outcome`, `reconcile`), `crates/dito-platform/src/insert/deliver.rs` (`deliver_text`).
+`crates/dito-core/src/insert.rs` (`Flow`, `CaretWatch`), `crates/dito-platform/src/insert/deliver.rs` (`deliver_text`).
