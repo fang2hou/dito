@@ -288,3 +288,16 @@ layer = "Local API"
 [tools.mcp]
 board = "23.07"
 layer = "MCP"
+
+[brand]
+board = "30"
+layer = "App Icon"
+page = true
+
+[brand.app-icon]
+board = "30.01"
+layer = "App Icon"
+
+[brand.updater-icon]
+board = "30.02"
+layer = "Updater Icon"
