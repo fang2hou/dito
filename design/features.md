@@ -86,7 +86,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 | 履歴 (History) | Search and filter by period, text or app; entries from configured apps carry the app name and the rest read as Other; each entry shows the polished text and the original; transcribe again, polish again, copy, play audio, delete |
 | 統計 (Stats) | Time saved first, then characters, recordings and speaking speed; characters per day as a week of tiles, a month calendar or a heatmap since first use, following the period, top apps and languages |
 | ステータス (Status) | Whether dictation works right now: a verdict, then shortcut, microphone, speech recognition, polishing and insertion in order, each with what it uses or how long it takes, and the reason and one fix when it fails; the システムオーディオ録音 permission for transcription is listed too but never blocks dictation |
-| Dito について (About) | The app icon, wordmark, tagline and installed version with its channel; the update checks and preferences; the license and source code links (`design:settings/about`) |
+| Dito について (About) | The app icon, wordmark, tagline and installed version with its channel; the update checks and preferences; the license and source code links; the contributors, with avatars from GitHub and initials while offline (`design:settings/about`) |
 
 The sidebar groups pages under 設定 (Settings) and 利用状況 (Activity). It shows a health dot (green when ready, red with the reason when a local model is stopped) and collapses to a rail in narrow windows.
 

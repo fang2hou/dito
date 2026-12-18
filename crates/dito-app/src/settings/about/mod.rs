@@ -1,3 +1,4 @@
+mod contributors;
 mod hero;
 mod open_source;
 mod page;

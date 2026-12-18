@@ -5,6 +5,7 @@ pub mod audio;
 pub mod chat;
 pub mod command;
 pub mod config;
+pub mod contributors;
 pub mod controller;
 pub mod error;
 pub mod factory;
