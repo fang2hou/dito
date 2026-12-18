@@ -1,10 +1,11 @@
-use dito_core::i18n::Tr;
+use dito_core::i18n::{Tr, fmt};
 use dito_local::catalog::ModelSpec;
 use dito_local::{ModelManager, ModelState, Snapshot};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::action::model_action;
+use super::download_source::{HUGGING_FACE, endpoint_host, hosted_on_hugging_face};
 use super::page::{ModelsPage, Tab};
 use crate::assets::Ic;
 use crate::settings::{Ctx, role};
@@ -96,14 +97,24 @@ impl ModelsPage {
         };
         let cancel = || action("cancel", Tr::ModelsCancel, BtnKind::Danger, Ic::X, ModelManager::cancel);
         let amount = |done: u64, total: u64| format!("{} / {}", ui::fmt_bytes(done), ui::fmt_bytes(total));
+        let mut fell_back_tip = false;
         let (status, color, actions): (SharedString, Hsla, Vec<RowAction>) = match state {
             ModelState::Installed => return self.installed_row(c, cx, tab, spec, selected, parts),
-            ModelState::Downloading { done, total, .. } => {
+            ModelState::Downloading { done, total, fell_back, .. } => {
                 let transferred = amount(*done, *total);
-                let progress = match state.eta_secs() {
+                let mut progress = match state.eta_secs() {
                     Some(secs) => format!("{transferred}（{}）", ui::fmt_eta(c.lang, secs)),
                     None => transferred,
                 };
+                if hosted_on_hugging_face(spec) {
+                    let endpoint = self.st.cfg.get().hf_endpoint.clone();
+                    let host =
+                        if *fell_back { Some(HUGGING_FACE) } else { endpoint.as_ref().map(|e| endpoint_host(Some(e))) };
+                    if let Some(host) = host {
+                        progress = fmt::download_from_host(c.lang, host, &progress);
+                    }
+                    fell_back_tip = *fell_back;
+                }
                 let pause = action("pause", Tr::ModelsPause, BtnKind::Secondary, Ic::Pause, ModelManager::pause);
                 (progress.into(), p.model_meta, vec![pause, cancel()])
             }
@@ -134,7 +145,7 @@ impl ModelsPage {
                 )
             }
         };
-        Self::pending_row(c, cx, spec, parts, (status, color), actions)
+        Self::pending_row(c, cx, spec, parts, (status, color), fell_back_tip, actions)
     }
 
     /// The status line and controls of a row whose model is not ready.
@@ -144,10 +155,15 @@ impl ModelsPage {
         spec: &ModelSpec,
         parts: RowParts,
         (status, color): (SharedString, Hsla),
+        fell_back_tip: bool,
         actions: Vec<RowAction>,
     ) -> RowParts {
         let RowParts { body, ctl } = parts;
-        let body = body.child(status_line(status, color));
+        let line = status_line(status, color).min_w(px(0.)).gap(px(8.));
+        let tip_id = ElementId::from(SharedString::from(format!("fallback-tip-{}", spec.id)));
+        let line = line
+            .when(fell_back_tip, |line| line.child(fallback_help(&c.p, tip_id, c.t(Tr::ModelsDownloadFallbackTip))));
+        let body = body.child(line);
         let ctl = actions.into_iter().fold(ctl, |ctl, action| {
             let (model, run) = (spec.id.clone(), action.run);
             ctl.child(model_action(
@@ -238,6 +254,30 @@ fn row_slot(plate: AnyElement, body: Div, ctl: Div) -> Div {
 /// Reserve the same status line in every state; long errors never move the controls.
 pub(super) fn status_line(label: impl Into<SharedString>, color: Hsla) -> Div {
     div().h(px(24.)).flex().items_center().child(text(label, 13., FontWeight::NORMAL, color).truncate())
+}
+
+/// The shared Context Help glyph, with its explanation in the hover tip.
+fn fallback_help(p: &Palette, id: ElementId, label: SharedString) -> Stateful<Div> {
+    ui::tip_label(id.clone(), label);
+    let (fg, bg) = (p.card, p.text);
+    div()
+        .id(id.clone())
+        .relative()
+        .size(px(16.))
+        .flex_none()
+        .on_hover(ui::hover_tracker(id.clone()))
+        .child(ui::tweened((id.clone(), "opacity").into(), if ui::is_hovered(&id) { 1. } else { 0.6 }, 160, move |a| {
+            div()
+                .size(px(16.))
+                .rounded_full()
+                .bg(bg)
+                .opacity(a)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(text("i", 13., FontWeight::BOLD, fg).font_family("Outfit").line_height(px(16.)))
+        }))
+        .child(ui::tip_above(p, &id))
 }
 
 /// The arc is preserved even below 12 px.

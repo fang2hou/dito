@@ -15,6 +15,7 @@ use gpui_kit::*;
 
 use super::cloud_text_form::CloudTextForm;
 use super::compare::Compare;
+use super::download_source::DownloadSourceForm;
 use super::local_text_form::LocalTextForm;
 use super::text_field_rules::{CloudTextField, LocalTextField, settled_cloud_text_name};
 use crate::assets::Ic;
@@ -96,6 +97,7 @@ pub struct ModelsPage {
     pub(super) select: Option<&'static str>,
     pub(super) cloud_text: CloudTextPanel,
     pub(super) local_text: LocalTextForm,
+    pub(super) download_source: DownloadSourceForm,
     pub(super) compare: Compare,
     /// The last save on this page failed: the banner above the card says so until it is closed or a save works. The
     /// cloud speech editor reports its saves here too.
@@ -140,6 +142,7 @@ impl ModelsPage {
                 aws_profiles.push(profile.clone());
             }
         }
+        let download_source = DownloadSourceForm::new(cfg.hf_endpoint.as_ref(), window, cx);
         let editor = Self::make_editor(st.clone(), window, cx);
         Self {
             motion: ui::MotionScope::new(),
@@ -150,6 +153,7 @@ impl ModelsPage {
             select: None,
             cloud_text,
             local_text,
+            download_source,
             compare: Compare::new(cx),
             save_failed: false,
             aws_profiles,
@@ -451,6 +455,7 @@ impl ModelsPage {
                 if is_local {
                     card = self.local_models(&c, cx, role, card);
                     sections.push(self.storage_card(&c, cx).into_any_element());
+                    sections.push(self.download_source_card(&c, cx).into_any_element());
                 } else if role == Role::Asr {
                     card = card.child(self.editor.clone());
                 } else {
@@ -461,6 +466,7 @@ impl ModelsPage {
             Tab::Vad => {
                 card = card.child(self.vad_header(&c)).child(self.vad_models(&c, cx));
                 sections.push(self.storage_card(&c, cx).into_any_element());
+                sections.push(self.download_source_card(&c, cx).into_any_element());
                 true
             }
         };
