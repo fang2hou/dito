@@ -131,6 +131,16 @@ fn main() {
             }
         };
 
+    // Only under the lock: a helper Dito started a moment ago may still be launching from its copy.
+    match std::env::current_exe() {
+        Ok(own_exe) => {
+            if let Err(error) = dito_platform::updater::remove_helper_copies(&work_dir, &own_exe) {
+                tracing::warn!("could not remove earlier updater copies: {error}");
+            }
+        }
+        Err(error) => tracing::warn!("could not locate the running updater, keeping earlier copies: {error}"),
+    }
+
     dito_core::i18n::set_system_language(dito_platform::system::system_language());
     let lang = payload.language.resolve();
     set_ui_language(lang);

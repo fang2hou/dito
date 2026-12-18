@@ -289,21 +289,37 @@ pub fn helper_language_args(lang: Lang) -> [OsString; 2] {
     ["-AppleLanguages".into(), format!("({tag})").into()]
 }
 
-/// Removes the copies earlier helpers ran from. Call it only while no helper runs (the helper lock is free): a running
-/// helper executes from one of them.
-pub fn remove_helper_copies(work_dir: &Path) -> io::Result<()> {
+/// Removes the copies earlier helpers ran from, except the one `own_exe` runs from. Only the helper that holds the
+/// helper lock may call it: Dito's own lock probe holds nothing, so a helper it just started may not have locked yet,
+/// and every other copy belongs to a helper that will fail to lock and quit. Best effort: it visits every copy and
+/// returns the first error.
+pub fn remove_helper_copies(work_dir: &Path, own_exe: &Path) -> io::Result<()> {
     let entries = match std::fs::read_dir(work_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
+    let own_exe = std::fs::canonicalize(own_exe)?;
+    let mut first_error = None;
     for entry in entries {
-        let entry = entry?;
-        if entry.file_name().to_string_lossy().starts_with(HELPER_COPY_PREFIX) && entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
+        let result = entry.and_then(|entry| {
+            let path = entry.path();
+            if !entry.file_name().to_string_lossy().starts_with(HELPER_COPY_PREFIX) || !entry.file_type()?.is_dir() {
+                return Ok(());
+            }
+            if std::fs::canonicalize(&path).is_ok_and(|copy| own_exe.starts_with(copy)) {
+                return Ok(());
+            }
+            std::fs::remove_dir_all(path)
+        });
+        match result {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                first_error.get_or_insert(error);
+            }
+            _ => {}
         }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 /// Bundled, the helper is an app whose executable runs directly (not through LaunchServices), which keeps its pid,
@@ -519,20 +535,23 @@ mod tests {
     }
 
     #[test]
-    fn helper_copies_are_removed_and_other_updater_files_kept() {
+    fn stale_helper_copies_are_removed_but_the_running_copy_and_other_files_kept() {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().join("work");
-        assert!(remove_helper_copies(&work).is_ok(), "a missing work dir is nothing to clean");
+        let own_exe = work.join("helper-9-1").join(HELPER_APP_NAME).join("Contents/MacOS").join(HELPER_EXECUTABLE);
+        assert!(remove_helper_copies(&work, &own_exe).is_ok(), "a missing work dir is nothing to clean");
+        write_script(&own_exe, "#!/bin/sh\n");
         std::fs::create_dir_all(work.join("helper-1-0").join(HELPER_APP_NAME).join("Contents")).unwrap();
         std::fs::create_dir_all(work.join("helper-2-3")).unwrap();
         std::fs::write(work.join("helper.lock"), b"").unwrap();
         std::fs::write(work.join("updater.log"), b"").unwrap();
         std::fs::create_dir_all(work.join("staging")).unwrap();
-        remove_helper_copies(&work).unwrap();
+        remove_helper_copies(&work, &own_exe).unwrap();
         let mut left: Vec<_> =
             std::fs::read_dir(&work).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
         left.sort();
-        assert_eq!(left, ["helper.lock", "staging", "updater.log"]);
+        assert_eq!(left, ["helper-9-1", "helper.lock", "staging", "updater.log"]);
+        assert!(own_exe.is_file(), "the lock holder never deletes the copy it runs from");
     }
 
     #[test]

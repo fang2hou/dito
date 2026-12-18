@@ -105,26 +105,24 @@ if [[ ! -s "$app/Contents/Resources/Assets.car" ]]; then
   /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist"
 fi
 
-if ! "$hardened"; then
-  codesign --force --deep --sign "$CODESIGN_IDENTITY" "$app"
-  echo "$app"
-  exit 0
+# Apple's guidance: sign nested code first, inside out, then the bundle, never with --deep. The helper app is signed as
+# a bundle, which seals its Info.plist and resources; it needs no entitlements.
+sign=(codesign --force --sign "$CODESIGN_IDENTITY")
+app_sign=()
+if "$hardened"; then
+  # The bundle ships no libraries, so both binaries may link only what every Mac has (a Homebrew libomp would not be).
+  for bin in "$app/Contents/MacOS/dito" "$updater_app/Contents/MacOS/dito-updater"; do
+    foreign=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^/(System/Library|usr/lib)/' || true)
+    if [[ -n "$foreign" ]]; then
+      echo "error: $bin links libraries outside the system, which the bundle does not ship:" >&2
+      printf '  %s\n' "$foreign" >&2
+      exit 1
+    fi
+  done
+  sign+=(--options runtime)
+  [[ "$CODESIGN_IDENTITY" == - ]] || sign+=(--timestamp)
+  app_sign=(--entitlements assets/entitlements.plist)
 fi
-
-# The bundle ships no libraries, so both binaries may link only what every Mac has (a Homebrew libomp would not be).
-for bin in "$app/Contents/MacOS/dito" "$updater_app/Contents/MacOS/dito-updater"; do
-  foreign=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^/(System/Library|usr/lib)/' || true)
-  if [[ -n "$foreign" ]]; then
-    echo "error: $bin links libraries outside the system, which the bundle does not ship:" >&2
-    printf '  %s\n' "$foreign" >&2
-    exit 1
-  fi
-done
-
-# Apple's notarization guidance: sign nested code first, inside out, then the bundle, never with --deep. The helper app
-# is signed as a bundle, which seals its Info.plist and resources; it needs no entitlements.
-sign=(codesign --force --options runtime --sign "$CODESIGN_IDENTITY")
-[[ "$CODESIGN_IDENTITY" == - ]] || sign+=(--timestamp)
 while IFS= read -r -d '' file; do
   [[ "$file" != "$app/Contents/MacOS/dito" && "$file" != "$updater_app"/* ]] || continue
   if [[ $(file -b "$file") == Mach-O* ]]; then
@@ -132,6 +130,6 @@ while IFS= read -r -d '' file; do
   fi
 done < <(find "$app/Contents" -type f -print0)
 "${sign[@]}" "$updater_app"
-"${sign[@]}" --entitlements assets/entitlements.plist "$app"
+"${sign[@]}" ${app_sign[@]+"${app_sign[@]}"} "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 echo "$app"

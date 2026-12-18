@@ -17,8 +17,8 @@ use dito_core::updater::{
 };
 use dito_platform::updater::{
     HELPER_APP_NAME, HELPER_EXECUTABLE, HelperInstance, activate_app, busy_path, clear_busy_state,
-    current_app_bundle_path, helper_language_args, helper_lock_path, remove_helper_copies, running_helper,
-    spawn_detached_updater, write_busy_state,
+    current_app_bundle_path, helper_language_args, helper_lock_path, running_helper, spawn_detached_updater,
+    write_busy_state,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -326,10 +326,6 @@ impl UpdaterService {
                 tracing::warn!("could not check for an open updater: {error}");
                 return;
             }
-        }
-
-        if let Err(error) = remove_helper_copies(&work_dir) {
-            tracing::warn!("could not remove earlier updater copies: {error}");
         }
 
         let bundle = current_app_bundle_path();
