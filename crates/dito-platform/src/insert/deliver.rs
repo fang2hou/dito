@@ -131,40 +131,78 @@ impl Attempts<'_> {
     /// Returns the verdict and the last selection location seen.
     fn run(&mut self, step: Step) -> (Outcome, Option<usize>) {
         let started = Instant::now();
-        let result = match step {
-            Step::Type { from } => self.type_suffix(from),
-            Step::Paste => self.paste(),
+        let expected = self.expected_units(step);
+        let content = self.content_mark();
+        let posted = match step {
+            Step::Type { from } => self.post_suffix(from),
+            Step::Paste => self.post_paste(),
+        };
+        let result = if posted {
+            let text = self.attempted_text(step);
+            let first = verify(self.target, expected, self.baseline, content.as_ref(), &text);
+            self.second_look(step, first, content.as_ref(), &text)
+        } else {
+            (Outcome::Refuted { inserted: 0 }, self.baseline)
         };
         trace_log!(
             ?step,
-            units = self.expected_units(step),
+            units = expected,
             attempt_ms = elapsed_ms(started),
             outcome = ?result.0,
             "insert: attempt finished"
         );
-        if let (Outcome::Refuted { inserted }, expected) = (result.0, self.expected_units(step)) {
+        if let Outcome::Refuted { inserted } = result.0 {
             tracing::warn!("insert: {step:?} attempt refuted; {inserted}/{expected} units landed");
         }
         result
     }
 
-    fn type_suffix(&mut self, from: usize) -> (Outcome, Option<usize>) {
-        let from = from.min(self.units.len());
-        let suffix = &self.units[from..];
+    /// Every retry, whether a continuation or the other method, types or pastes on top of what is there. A slow
+    /// target can still be applying the first attempt after its caret looked settled, so a refute gets one more
+    /// full look before the flow acts on it.
+    fn second_look(
+        &self,
+        step: Step,
+        first: (Outcome, Option<usize>),
+        content: Option<&ContentMark>,
+        text: &str,
+    ) -> (Outcome, Option<usize>) {
+        if !matches!(first.0, Outcome::Refuted { .. }) {
+            return first;
+        }
+        let second = verify(self.target, self.expected_units(step), self.baseline, content, text);
+        // Focus that left the field also reads as unverifiable; the refute stands so the flow can fall back to the
+        // clipboard instead of reporting the text as inserted.
+        if matches!(second.0, Outcome::Unknown)
+            && !super::focus::read_focus().is_some_and(|f| self.target.same_identity(&f))
+        {
+            return first;
+        }
+        if second.0 != first.0 {
+            tracing::warn!(
+                "insert: {step:?} second look changed the verdict from {:?} (caret {:?}) to {:?} (caret {:?})",
+                first.0,
+                first.1,
+                second.0,
+                second.1
+            );
+        }
+        second
+    }
+
+    fn post_suffix(&mut self, from: usize) -> bool {
+        let suffix = &self.units[from.min(self.units.len())..];
         tracing::debug!("insert: typing {} units from offset {from}", suffix.len());
-        let content = self.content_mark();
         let started = Instant::now();
         let posted = post_type(suffix);
         trace_log!(units = suffix.len(), dispatch_ms = elapsed_ms(started), posted, "insert: key events posted");
         if !posted {
             tracing::warn!("insert: could not post key events; nothing typed");
-            return (Outcome::Refuted { inserted: 0 }, self.baseline);
         }
-        verify(self.target, suffix.len(), self.baseline, content.as_ref(), &String::from_utf16_lossy(suffix))
+        posted
     }
 
-    fn paste(&mut self) -> (Outcome, Option<usize>) {
-        let content = self.content_mark();
+    fn post_paste(&mut self) -> bool {
         let started = Instant::now();
         let pasted = begin_paste(self.text);
         trace_log!(
@@ -176,12 +214,19 @@ impl Attempts<'_> {
         match pasted {
             Ok(guard) => {
                 self.guard = Some(guard);
-                verify(self.target, self.units.len(), self.baseline, content.as_ref(), self.text)
+                true
             }
             Err(e) => {
                 tracing::warn!("insert: paste setup failed: {e}");
-                (Outcome::Refuted { inserted: 0 }, self.baseline)
+                false
             }
+        }
+    }
+
+    fn attempted_text(&self, step: Step) -> String {
+        match step {
+            Step::Type { from } => String::from_utf16_lossy(&self.units[from.min(self.units.len())..]),
+            Step::Paste => self.text.to_owned(),
         }
     }
 

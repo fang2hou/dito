@@ -33,7 +33,8 @@ pub(super) fn post_type(units: &[u16]) -> bool {
     let mut ok = true;
     for chunk in Utf16Chunks::new(units, TYPE_CHUNK_UNITS) {
         ok &= post_key(0, true, None, Some(chunk));
-        ok &= post_key(0, false, None, Some(chunk));
+        // Text rides only on the key-down: an app that also reads the key-up's string would insert every chunk twice.
+        ok &= post_key(0, false, None, None);
         std::thread::sleep(Duration::from_millis(TYPE_CHUNK_GAP_MS));
     }
     ok

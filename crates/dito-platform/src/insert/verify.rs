@@ -1,12 +1,11 @@
 use std::time::{Duration, Instant};
 
-use dito_core::insert::{Outcome, outcome};
+use dito_core::insert::{CaretWatch, Outcome, VERIFY_POLL_MS, Watch};
 
 use super::ax::AxElement;
 use super::focus::{FocusTarget, read_focus};
 
-const VERIFY_TRIES: usize = 8;
-const VERIFY_POLL: Duration = Duration::from_millis(40);
+const VERIFY_POLL: Duration = Duration::from_millis(VERIFY_POLL_MS);
 /// How long a field may take to show new text. Terminals serve their accessibility text from a
 /// cache (Ghostty keeps it for 500 ms after a read), so an earlier look still shows the old text.
 const CONTENT_SETTLE: Duration = Duration::from_millis(600);
@@ -69,13 +68,23 @@ pub(super) fn verify(
     let started = Instant::now();
     let mut polls = 0;
     let result = verify_counting(target, expected, before, content, text, &mut polls);
+    let verify_ms = started.elapsed().as_millis() as u64;
     dito_core::trace_log!(
         expected,
+        base = ?before,
+        caret = ?result.1,
         polls,
-        verify_ms = started.elapsed().as_millis() as u64,
+        verify_ms,
         outcome = ?result.0,
         "insert: verification finished"
     );
+    if matches!(result.0, Outcome::Refuted { .. }) {
+        tracing::warn!(
+            "insert: caret settled short; base {before:?}, caret {:?}, expected {expected} units, {polls} polls, \
+             verify_ms {verify_ms}",
+            result.1
+        );
+    }
     result
 }
 
@@ -95,26 +104,23 @@ fn verify_counting(
         tracing::info!("insert: the focus is a terminal's input proxy, which never shows what arrives; not verifiable");
         return (Outcome::Unknown, None);
     }
-    let mut last = None;
-    for _ in 0..VERIFY_TRIES {
+    let mut watch = CaretWatch::new(base, expected);
+    loop {
         std::thread::sleep(VERIFY_POLL);
         *polls += 1;
         let cur = match read_focus() {
             Some(focused) if target.same_identity(&focused) => focused.cursor,
-            Some(_) => return (Outcome::Unknown, last),
-            None => continue,
+            Some(_) => return (Outcome::Unknown, watch.last()),
+            None => None,
         };
-        if cur.is_some() {
-            last = cur;
-        }
-        if let Some(a) = cur
-            && a >= base
-            && a - base >= expected
-        {
-            return (Outcome::Confirmed, cur);
+        match watch.observe(cur) {
+            Watch::Keep => {}
+            Watch::Confirmed => return (Outcome::Confirmed, watch.last()),
+            Watch::Settled => break,
         }
     }
-    let verdict = outcome(expected, Some(base), last);
+    let last = watch.last();
+    let verdict = watch.outcome();
     if matches!(verdict, Outcome::Refuted { .. })
         && let Some(caret) = last.filter(|&caret| caret > base)
     {

@@ -69,6 +69,71 @@ pub fn outcome(expected: usize, before: Option<usize>, after: Option<usize>) -> 
     }
 }
 
+/// Gap between caret reads while verifying an insert.
+pub const VERIFY_POLL_MS: u64 = 40;
+/// A look never settles before this many reads, so even an app that never moves its caret gets 320 ms.
+const MIN_POLLS: usize = 8;
+/// Consecutive equal reads that count as a settled caret.
+const STABLE_POLLS: usize = 4;
+/// Reads allowed beyond the minimum while the caret keeps moving: one second plus one read per chunk.
+const EXTRA_POLLS: usize = 25;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watch {
+    Keep,
+    Confirmed,
+    Settled,
+}
+
+/// Watches the caret after an insert until it reaches the end of the text or stops moving.
+///
+/// Chromium and Electron answer accessibility queries from a cache the renderer updates later, so the caret can
+/// trail text that has already landed. A caret that is still moving is never read as a partial insert: the
+/// continuation would type text that is still on its way.
+#[derive(Debug, Clone)]
+pub struct CaretWatch {
+    base: usize,
+    expected: usize,
+    max_polls: usize,
+    polls: usize,
+    last: Option<usize>,
+    stable: usize,
+}
+
+impl CaretWatch {
+    /// `expected` is the UTF-16 length of the attempted text; the poll budget grows with its chunk count.
+    pub fn new(base: usize, expected: usize) -> Self {
+        let max_polls = MIN_POLLS + EXTRA_POLLS + expected.div_ceil(TYPE_CHUNK_UNITS);
+        Self { base, expected, max_polls, polls: 0, last: None, stable: 0 }
+    }
+
+    /// Records one read; `None` is a read that saw no caret and leaves the stability count alone.
+    pub fn observe(&mut self, caret: Option<usize>) -> Watch {
+        self.polls += 1;
+        if let Some(caret) = caret {
+            self.stable = if self.last == Some(caret) { self.stable + 1 } else { 1 };
+            self.last = Some(caret);
+            if caret >= self.base && caret - self.base >= self.expected {
+                return Watch::Confirmed;
+            }
+        }
+        let settled = self.last.is_none() || self.stable >= STABLE_POLLS;
+        if self.polls >= self.max_polls || (self.polls >= MIN_POLLS && settled) { Watch::Settled } else { Watch::Keep }
+    }
+
+    pub fn last(&self) -> Option<usize> {
+        self.last
+    }
+
+    pub fn polls(&self) -> usize {
+        self.polls
+    }
+
+    pub fn outcome(&self) -> Outcome {
+        outcome(self.expected, Some(self.base), self.last)
+    }
+}
+
 /// `Type { from }` starts at the UTF-16 offset `from`; `from > 0` continues after a partial insert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -189,6 +254,72 @@ mod tests {
         let cs = chunks(&units, 16);
         assert_eq!(cs[0].len(), 15, "the high surrogate must not end a chunk");
         assert_eq!(cs[1], [0xD83D, 0xDE00, 0x62, 0x62, 0x62]);
+    }
+
+    fn watch(base: usize, expected: usize, reads: &[Option<usize>]) -> (Vec<Watch>, CaretWatch) {
+        let mut w = CaretWatch::new(base, expected);
+        let verdicts = reads.iter().map(|&read| w.observe(read)).collect();
+        (verdicts, w)
+    }
+
+    #[test]
+    fn newlines_are_chunked_like_any_other_unit() {
+        let text = "同时还有一个问题：\n目前图标一直固定在最亮状态。\n1. APP 和 Updater";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let cs = chunks(&units, TYPE_CHUNK_UNITS);
+        assert!(cs.iter().all(|c| c.len() <= TYPE_CHUNK_UNITS));
+        assert_eq!(String::from_utf16(&cs.concat()).unwrap(), text);
+    }
+
+    #[test]
+    fn a_caret_reaching_the_end_confirms_at_once() {
+        let (verdicts, w) = watch(10, 5, &[Some(12), Some(15)]);
+        assert_eq!(verdicts, [Watch::Keep, Watch::Confirmed]);
+        assert_eq!(w.outcome(), Outcome::Confirmed);
+    }
+
+    #[test]
+    fn a_caret_that_never_moves_settles_after_the_minimum_window() {
+        let (verdicts, w) = watch(10, 5, &[Some(10); MIN_POLLS]);
+        assert_eq!(verdicts.last(), Some(&Watch::Settled));
+        assert!(verdicts[..MIN_POLLS - 1].iter().all(|&v| v == Watch::Keep));
+        assert_eq!(w.outcome(), Outcome::Refuted { inserted: 0 });
+    }
+
+    #[test]
+    fn a_caret_still_moving_after_the_minimum_window_is_not_a_partial_insert() {
+        // A slow accessibility cache: the caret creeps forward one unit per read.
+        let reads: Vec<Option<usize>> = (0..MIN_POLLS + 3).map(|i| Some(100 + i)).collect();
+        let (verdicts, _) = watch(100, 190, &reads);
+        assert!(verdicts.iter().all(|&v| v == Watch::Keep));
+    }
+
+    #[test]
+    fn a_caret_that_stops_short_settles_with_the_observed_delta() {
+        let mut reads: Vec<Option<usize>> = (1..=MIN_POLLS).map(|i| Some(i * 10)).collect();
+        reads.extend([Some(80); STABLE_POLLS - 1]);
+        let (verdicts, w) = watch(0, 190, &reads);
+        assert_eq!(verdicts.last(), Some(&Watch::Settled));
+        assert_eq!(verdicts.iter().filter(|&&v| v == Watch::Settled).count(), 1);
+        assert_eq!(w.outcome(), Outcome::Refuted { inserted: 80 });
+    }
+
+    #[test]
+    fn a_caret_that_keeps_moving_settles_at_the_budget_scaled_by_length() {
+        let expected: usize = 190;
+        let budget = MIN_POLLS + EXTRA_POLLS + expected.div_ceil(TYPE_CHUNK_UNITS);
+        let mut w = CaretWatch::new(0, expected);
+        let verdicts: Vec<Watch> = (0..budget).map(|i| w.observe(Some(i))).collect();
+        assert_eq!(verdicts.last(), Some(&Watch::Settled));
+        assert!(verdicts[..budget - 1].iter().all(|&v| v == Watch::Keep));
+        assert!(CaretWatch::new(0, 1600).max_polls > w.max_polls);
+    }
+
+    #[test]
+    fn unreadable_carets_settle_after_the_minimum_window_as_unknown() {
+        let (verdicts, w) = watch(10, 5, &[None; MIN_POLLS]);
+        assert_eq!(verdicts.last(), Some(&Watch::Settled));
+        assert_eq!(w.outcome(), Outcome::Unknown);
     }
 
     #[test]
