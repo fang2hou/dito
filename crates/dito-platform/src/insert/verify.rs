@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use dito_core::insert::{CaretWatch, Outcome, VERIFY_POLL_MS, Watch};
+use dito_core::insert::{CaretWatch, Outcome, StepKind, VERIFY_POLL_MS, Verdict, Watch};
 
 use super::ax::AxElement;
 use super::focus::{FocusTarget, read_focus};
@@ -49,7 +49,26 @@ fn content_changed_since(element: &AxElement, mark: &ContentMark, polls: &mut us
     }
 }
 
-/// Returns the verdict and the last selection location seen (the next baseline).
+/// One verification pass: the verdict, the last selection location seen (the next baseline), and whether the pass
+/// lost the focus or the caret, so an `Unknown` carries no evidence that anything landed.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Look {
+    pub(super) outcome: Outcome,
+    pub(super) last: Option<usize>,
+    pub(super) lost: bool,
+}
+
+impl Look {
+    fn seen(outcome: Outcome, last: Option<usize>) -> Self {
+        Self { outcome, last, lost: false }
+    }
+
+    fn lost(last: Option<usize>) -> Self {
+        Self { outcome: Outcome::Unknown, last, lost: true }
+    }
+}
+
+/// Returns what one pass saw; see [`Look`].
 ///
 /// Editors rewrite text as it arrives (smart quotes, `...` to `…`, markdown spacing), so the cursor can move by fewer
 /// units than posted even though everything landed. When the cursor verdict is a refute, the field's content gets a
@@ -60,29 +79,31 @@ fn content_changed_since(element: &AxElement, mark: &ContentMark, polls: &mut us
 /// `content` was read, the cursor cannot be trusted and the result is unverifiable, not a failure.
 pub(super) fn verify(
     target: &FocusTarget,
+    kind: StepKind,
     expected: usize,
     before: Option<usize>,
     content: Option<&ContentMark>,
     text: &str,
-) -> (Outcome, Option<usize>) {
+) -> Look {
     let started = Instant::now();
     let mut polls = 0;
-    let result = verify_counting(target, expected, before, content, text, &mut polls);
+    let result = verify_counting(target, kind, expected, before, content, text, &mut polls);
     let verify_ms = started.elapsed().as_millis() as u64;
     dito_core::trace_log!(
         expected,
         base = ?before,
-        caret = ?result.1,
+        caret = ?result.last,
         polls,
         verify_ms,
-        outcome = ?result.0,
+        outcome = ?result.outcome,
+        lost = result.lost,
         "insert: verification finished"
     );
-    if matches!(result.0, Outcome::Refuted { .. }) {
+    if matches!(result.outcome, Outcome::Refuted { .. }) {
         tracing::warn!(
             "insert: caret settled short; base {before:?}, caret {:?}, expected {expected} units, {polls} polls, \
              verify_ms {verify_ms}",
-            result.1
+            result.last
         );
     }
     result
@@ -91,36 +112,51 @@ pub(super) fn verify(
 /// [`verify`], counting every read of the cursor or the content in `polls`.
 fn verify_counting(
     target: &FocusTarget,
+    kind: StepKind,
     expected: usize,
     before: Option<usize>,
     content: Option<&ContentMark>,
     text: &str,
     polls: &mut usize,
-) -> (Outcome, Option<usize>) {
+) -> Look {
     // Without a baseline the delta can never be observed, so the verdict is Unknown whatever
     // happens (key-window targets, secure fields); the poll loop would only add latency.
-    let Some(base) = before else { return (Outcome::Unknown, None) };
+    let Some(base) = before else { return Look::seen(Outcome::Unknown, None) };
     if is_xterm_input(&target.element) {
         tracing::info!("insert: the focus is a terminal's input proxy, which never shows what arrives; not verifiable");
-        return (Outcome::Unknown, None);
+        return Look::seen(Outcome::Unknown, None);
     }
-    let mut watch = CaretWatch::new(base, expected);
+    let mut watch = CaretWatch::new(base, expected, kind);
+    let deadline = Instant::now() + watch.deadline();
     loop {
         std::thread::sleep(VERIFY_POLL);
         *polls += 1;
         let cur = match read_focus() {
             Some(focused) if target.same_identity(&focused) => focused.cursor,
-            Some(_) => return (Outcome::Unknown, watch.last()),
+            Some(_) => return Look::lost(watch.last()),
             None => None,
         };
         match watch.observe(cur) {
+            Watch::Keep if Instant::now() >= deadline => {
+                watch.expire();
+                break;
+            }
             Watch::Keep => {}
-            Watch::Confirmed => return (Outcome::Confirmed, watch.last()),
+            Watch::Confirmed => return Look::seen(Outcome::Confirmed, watch.last()),
             Watch::Settled => break,
         }
     }
     let last = watch.last();
-    let verdict = watch.outcome();
+    let verdict = match watch.verdict() {
+        Verdict::Unreadable => return Look::lost(last),
+        Verdict::Moving => {
+            tracing::warn!(
+                "insert: caret still moving at the end of the look (base {base}, caret {last:?}); not retrying"
+            );
+            return Look::seen(Outcome::Unknown, last);
+        }
+        verdict => verdict.outcome(),
+    };
     if matches!(verdict, Outcome::Refuted { .. })
         && let Some(caret) = last.filter(|&caret| caret > base)
     {
@@ -131,7 +167,7 @@ fn verify_counting(
             nearby.as_deref().or_else(|| value.as_deref().and_then(|value| prefix_at_utf16(value, caret)));
         if landed_by_content(before_caret, text) {
             tracing::info!("insert: cursor disagrees but the text is before the caret; counting it as confirmed");
-            return (Outcome::Confirmed, last);
+            return Look::seen(Outcome::Confirmed, last);
         }
     }
     if last == Some(base)
@@ -139,9 +175,9 @@ fn verify_counting(
         && content_changed_since(&target.element, mark, polls)
     {
         tracing::info!("insert: the field changed but its cursor never moves; the cursor cannot verify this target");
-        return (Outcome::Unknown, last);
+        return Look::seen(Outcome::Unknown, last);
     }
-    (verdict, last)
+    Look::seen(verdict, last)
 }
 
 /// xterm.js (Orca, VS Code, Hyper and other Electron terminals) takes keys and pastes in a hidden textarea that it

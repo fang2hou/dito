@@ -2,13 +2,13 @@ use std::time::{Duration, Instant};
 
 use dito_core::config::InsertMethod;
 use dito_core::controller::{Delivery, Sink};
-use dito_core::insert::{Flow, Next, Outcome, Step};
+use dito_core::insert::{Flow, Next, Outcome, Step, reconcile};
 use dito_core::trace_log;
 
 use super::focus::{FocusTarget, own_pid, wait_for_stable_focus};
 use super::keyboard::post_type;
 use super::pasteboard::{PasteGuard, begin_paste, copy_to_clipboard};
-use super::verify::{ContentMark, verify};
+use super::verify::{ContentMark, Look, verify};
 use crate::with_autorelease_pool;
 
 /// The user's clipboard goes back no sooner than this after a paste, and only once the insert
@@ -139,7 +139,7 @@ impl Attempts<'_> {
         };
         let result = if posted {
             let text = self.attempted_text(step);
-            let first = verify(self.target, expected, self.baseline, content.as_ref(), &text);
+            let first = verify(self.target, step.kind(), expected, self.baseline, content.as_ref(), &text);
             self.second_look(step, first, content.as_ref(), &text)
         } else {
             (Outcome::Refuted { inserted: 0 }, self.baseline)
@@ -159,35 +159,29 @@ impl Attempts<'_> {
 
     /// Every retry, whether a continuation or the other method, types or pastes on top of what is there. A slow
     /// target can still be applying the first attempt after its caret looked settled, so a refute gets one more
-    /// full look before the flow acts on it.
+    /// full look before the flow acts on it; [`reconcile`] decides which look wins.
     fn second_look(
         &self,
         step: Step,
-        first: (Outcome, Option<usize>),
+        first: Look,
         content: Option<&ContentMark>,
         text: &str,
     ) -> (Outcome, Option<usize>) {
-        if !matches!(first.0, Outcome::Refuted { .. }) {
-            return first;
+        if !matches!(first.outcome, Outcome::Refuted { .. }) {
+            return (first.outcome, first.last);
         }
-        let second = verify(self.target, self.expected_units(step), self.baseline, content, text);
-        // Focus that left the field also reads as unverifiable; the refute stands so the flow can fall back to the
-        // clipboard instead of reporting the text as inserted.
-        if matches!(second.0, Outcome::Unknown)
-            && !super::focus::read_focus().is_some_and(|f| self.target.same_identity(&f))
-        {
-            return first;
-        }
-        if second.0 != first.0 {
+        let second = verify(self.target, step.kind(), self.expected_units(step), self.baseline, content, text);
+        let outcome = reconcile(first.outcome, second.outcome, second.lost);
+        if outcome != first.outcome {
             tracing::warn!(
-                "insert: {step:?} second look changed the verdict from {:?} (caret {:?}) to {:?} (caret {:?})",
-                first.0,
-                first.1,
-                second.0,
-                second.1
+                "insert: {step:?} second look changed the verdict from {:?} (caret {:?}) to {outcome:?} (caret {:?})",
+                first.outcome,
+                first.last,
+                second.last
             );
         }
-        second
+        let last = if outcome == first.outcome { first.last.or(second.last) } else { second.last.or(first.last) };
+        (outcome, last)
     }
 
     fn post_suffix(&mut self, from: usize) -> bool {

@@ -75,14 +75,40 @@ pub const VERIFY_POLL_MS: u64 = 40;
 const MIN_POLLS: usize = 8;
 /// Consecutive equal reads that count as a settled caret.
 const STABLE_POLLS: usize = 4;
-/// Reads allowed beyond the minimum while the caret keeps moving: one second plus one read per chunk.
+/// Reads allowed beyond the minimum while the caret keeps moving: one second, plus one read per chunk when typing.
 const EXTRA_POLLS: usize = 25;
+/// No look lasts longer than three seconds, however long the text.
+const MAX_POLLS: usize = 75;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Watch {
     Keep,
     Confirmed,
     Settled,
+}
+
+/// What a finished [`CaretWatch`] saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Confirmed,
+    /// The caret settled short of the end: `inserted` units landed.
+    Short {
+        inserted: usize,
+    },
+    /// The budget ran out while the caret was still moving: text is still arriving, so nothing is retried.
+    Moving,
+    /// The last reads saw no caret: no evidence either way.
+    Unreadable,
+}
+
+impl Verdict {
+    pub fn outcome(self) -> Outcome {
+        match self {
+            Self::Confirmed => Outcome::Confirmed,
+            Self::Short { inserted } => Outcome::Refuted { inserted },
+            Self::Moving | Self::Unreadable => Outcome::Unknown,
+        }
+    }
 }
 
 /// Watches the caret after an insert until it reaches the end of the text or stops moving.
@@ -97,40 +123,75 @@ pub struct CaretWatch {
     max_polls: usize,
     polls: usize,
     last: Option<usize>,
+    /// Consecutive readable reads equal to `last`; an unreadable read resets it.
     stable: usize,
+    confirmed: bool,
 }
 
 impl CaretWatch {
-    /// `expected` is the UTF-16 length of the attempted text; the poll budget grows with its chunk count.
-    pub fn new(base: usize, expected: usize) -> Self {
-        let max_polls = MIN_POLLS + EXTRA_POLLS + expected.div_ceil(TYPE_CHUNK_UNITS);
-        Self { base, expected, max_polls, polls: 0, last: None, stable: 0 }
+    /// `expected` is the UTF-16 length of the attempted text. Typing lands chunk by chunk, so its budget grows with
+    /// the chunk count; a paste lands at once.
+    pub fn new(base: usize, expected: usize, kind: StepKind) -> Self {
+        let chunks = match kind {
+            StepKind::Type => expected.div_ceil(TYPE_CHUNK_UNITS),
+            StepKind::Paste => 0,
+        };
+        let max_polls = (MIN_POLLS + EXTRA_POLLS + chunks).min(MAX_POLLS);
+        Self { base, expected, max_polls, polls: 0, last: None, stable: 0, confirmed: false }
     }
 
-    /// Records one read; `None` is a read that saw no caret and leaves the stability count alone.
+    /// The wall-clock limit matching the poll budget: slow accessibility reads must not stretch a look.
+    pub fn deadline(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.max_polls as u64 * VERIFY_POLL_MS)
+    }
+
     pub fn observe(&mut self, caret: Option<usize>) -> Watch {
         self.polls += 1;
-        if let Some(caret) = caret {
-            self.stable = if self.last == Some(caret) { self.stable + 1 } else { 1 };
-            self.last = Some(caret);
-            if caret >= self.base && caret - self.base >= self.expected {
-                return Watch::Confirmed;
+        match caret {
+            Some(caret) => {
+                self.stable = if self.last == Some(caret) { self.stable + 1 } else { 1 };
+                self.last = Some(caret);
+                if caret >= self.base && caret - self.base >= self.expected {
+                    self.confirmed = true;
+                    return Watch::Confirmed;
+                }
             }
+            None => self.stable = 0,
         }
         let settled = self.last.is_none() || self.stable >= STABLE_POLLS;
         if self.polls >= self.max_polls || (self.polls >= MIN_POLLS && settled) { Watch::Settled } else { Watch::Keep }
+    }
+
+    /// Ends the look early because its wall-clock deadline passed.
+    pub fn expire(&mut self) -> Watch {
+        self.polls = self.polls.max(self.max_polls);
+        Watch::Settled
     }
 
     pub fn last(&self) -> Option<usize> {
         self.last
     }
 
-    pub fn polls(&self) -> usize {
-        self.polls
+    pub fn verdict(&self) -> Verdict {
+        match self.last {
+            _ if self.confirmed => Verdict::Confirmed,
+            None => Verdict::Unreadable,
+            Some(caret) if self.stable >= STABLE_POLLS => Verdict::Short { inserted: caret.saturating_sub(self.base) },
+            Some(_) if self.stable == 0 => Verdict::Unreadable,
+            Some(_) => Verdict::Moving,
+        }
     }
+}
 
-    pub fn outcome(&self) -> Outcome {
-        outcome(self.expected, Some(self.base), self.last)
+/// Combines a refuted look with the second look taken before any retry. Only evidence overrides the refute: a caret
+/// that reached the end, a field that changed or a caret still moving. A look that lost the focus or the caret keeps
+/// the refute, and a caret that moved back (a click elsewhere) never undoes what the first look saw land.
+pub fn reconcile(first: Outcome, second: Outcome, second_lost: bool) -> Outcome {
+    match (first, second) {
+        (Outcome::Refuted { .. }, _) if second_lost => first,
+        (Outcome::Refuted { inserted: a }, Outcome::Refuted { inserted: b }) => Outcome::Refuted { inserted: a.max(b) },
+        (Outcome::Refuted { .. }, _) => second,
+        _ => first,
     }
 }
 
@@ -257,7 +318,7 @@ mod tests {
     }
 
     fn watch(base: usize, expected: usize, reads: &[Option<usize>]) -> (Vec<Watch>, CaretWatch) {
-        let mut w = CaretWatch::new(base, expected);
+        let mut w = CaretWatch::new(base, expected, StepKind::Type);
         let verdicts = reads.iter().map(|&read| w.observe(read)).collect();
         (verdicts, w)
     }
@@ -275,7 +336,7 @@ mod tests {
     fn a_caret_reaching_the_end_confirms_at_once() {
         let (verdicts, w) = watch(10, 5, &[Some(12), Some(15)]);
         assert_eq!(verdicts, [Watch::Keep, Watch::Confirmed]);
-        assert_eq!(w.outcome(), Outcome::Confirmed);
+        assert_eq!(w.verdict().outcome(), Outcome::Confirmed);
     }
 
     #[test]
@@ -283,7 +344,7 @@ mod tests {
         let (verdicts, w) = watch(10, 5, &[Some(10); MIN_POLLS]);
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
         assert!(verdicts[..MIN_POLLS - 1].iter().all(|&v| v == Watch::Keep));
-        assert_eq!(w.outcome(), Outcome::Refuted { inserted: 0 });
+        assert_eq!(w.verdict().outcome(), Outcome::Refuted { inserted: 0 });
     }
 
     #[test]
@@ -301,25 +362,103 @@ mod tests {
         let (verdicts, w) = watch(0, 190, &reads);
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
         assert_eq!(verdicts.iter().filter(|&&v| v == Watch::Settled).count(), 1);
-        assert_eq!(w.outcome(), Outcome::Refuted { inserted: 80 });
+        assert_eq!(w.verdict().outcome(), Outcome::Refuted { inserted: 80 });
     }
 
     #[test]
     fn a_caret_that_keeps_moving_settles_at_the_budget_scaled_by_length() {
         let expected: usize = 190;
-        let budget = MIN_POLLS + EXTRA_POLLS + expected.div_ceil(TYPE_CHUNK_UNITS);
-        let mut w = CaretWatch::new(0, expected);
+        let budget = (MIN_POLLS + EXTRA_POLLS + expected.div_ceil(TYPE_CHUNK_UNITS)).min(MAX_POLLS);
+        let mut w = CaretWatch::new(0, expected, StepKind::Type);
         let verdicts: Vec<Watch> = (0..budget).map(|i| w.observe(Some(i))).collect();
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
         assert!(verdicts[..budget - 1].iter().all(|&v| v == Watch::Keep));
-        assert!(CaretWatch::new(0, 1600).max_polls > w.max_polls);
+        assert!(CaretWatch::new(0, 600, StepKind::Type).max_polls > w.max_polls);
     }
 
     #[test]
     fn unreadable_carets_settle_after_the_minimum_window_as_unknown() {
         let (verdicts, w) = watch(10, 5, &[None; MIN_POLLS]);
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
-        assert_eq!(w.outcome(), Outcome::Unknown);
+        assert_eq!(w.verdict().outcome(), Outcome::Unknown);
+    }
+
+    fn typed(base: usize, expected: usize) -> CaretWatch {
+        CaretWatch::new(base, expected, StepKind::Type)
+    }
+
+    fn run(w: &mut CaretWatch, reads: &[Option<usize>]) -> Vec<Watch> {
+        reads.iter().map(|&read| w.observe(read)).collect()
+    }
+
+    #[test]
+    fn a_caret_still_moving_when_the_budget_runs_out_is_unverifiable_not_short() {
+        let mut w = typed(0, 190);
+        let verdicts: Vec<Watch> = (0..w.max_polls).map(|i| w.observe(Some(i * 3))).collect();
+        assert_eq!(verdicts.last(), Some(&Watch::Settled));
+        assert_eq!(w.verdict(), Verdict::Moving);
+        assert_eq!(w.verdict().outcome(), Outcome::Unknown);
+    }
+
+    #[test]
+    fn the_budget_is_capped_and_paste_does_not_scale_with_chunks() {
+        assert_eq!(typed(0, 100_000).max_polls, MAX_POLLS);
+        assert_eq!(CaretWatch::new(0, 100_000, StepKind::Paste).max_polls, MIN_POLLS + EXTRA_POLLS);
+        assert!(typed(0, 190).max_polls > CaretWatch::new(0, 190, StepKind::Paste).max_polls);
+    }
+
+    #[test]
+    fn an_expired_wall_clock_deadline_settles_like_a_spent_budget() {
+        let mut w = typed(0, 190);
+        run(&mut w, &[Some(10), Some(20)]);
+        assert_eq!(w.expire(), Watch::Settled);
+        assert_eq!(w.verdict(), Verdict::Moving);
+    }
+
+    #[test]
+    fn an_unreadable_gap_resets_the_stability_count() {
+        let mut w = typed(0, 190);
+        let verdicts = run(&mut w, &[Some(50), Some(50), Some(50), Some(50), None, None, None, None]);
+        assert!(verdicts.iter().all(|&v| v == Watch::Keep), "{verdicts:?}");
+        let mut w = typed(0, 190);
+        let verdicts = run(&mut w, &[Some(50), Some(50), None, None, None, None, Some(50), Some(50)]);
+        assert!(verdicts.iter().all(|&v| v == Watch::Keep), "{verdicts:?}");
+    }
+
+    #[test]
+    fn a_caret_unreadable_at_the_end_is_lost() {
+        let mut w = typed(0, 190);
+        let mut reads = vec![Some(50)];
+        reads.resize(w.max_polls, None);
+        assert_eq!(run(&mut w, &reads).last(), Some(&Watch::Settled));
+        assert_eq!(w.verdict(), Verdict::Unreadable);
+    }
+
+    #[test]
+    fn a_pause_shorter_than_the_stability_window_keeps_watching() {
+        let mut w = typed(0, 190);
+        let mut reads: Vec<Option<usize>> = (1..=MIN_POLLS).map(|i| Some(i * 10)).collect();
+        reads.extend([Some(80); STABLE_POLLS - 2]);
+        reads.extend([Some(90), Some(100)]);
+        assert!(run(&mut w, &reads).iter().all(|&v| v == Watch::Keep));
+    }
+
+    #[test]
+    fn a_caret_that_moved_back_before_the_base_is_short_by_everything() {
+        let mut w = typed(50, 10);
+        run(&mut w, &[Some(0); MIN_POLLS]);
+        assert_eq!(w.verdict(), Verdict::Short { inserted: 0 });
+    }
+
+    #[test]
+    fn a_second_look_only_overrides_a_refute_with_evidence() {
+        let short = |inserted| Outcome::Refuted { inserted };
+        assert_eq!(reconcile(Outcome::Confirmed, short(0), false), Outcome::Confirmed);
+        assert_eq!(reconcile(short(50), Outcome::Unknown, true), short(50), "lost focus or caret keeps the refute");
+        assert_eq!(reconcile(short(50), Outcome::Unknown, false), Outcome::Unknown);
+        assert_eq!(reconcile(short(50), Outcome::Confirmed, false), Outcome::Confirmed);
+        assert_eq!(reconcile(short(50), short(120), false), short(120));
+        assert_eq!(reconcile(short(80), short(0), false), short(80), "a caret moved back never undoes what landed");
     }
 
     #[test]
