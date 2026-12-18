@@ -18,13 +18,7 @@ pub(super) fn open_source_group(c: &Ctx) -> Div {
         p,
         c.t(Tr::AboutOpenSource),
         vec![
-            ui::row_described(
-                p,
-                c.t(Tr::AboutLicense),
-                c.t(Tr::AboutLicenseSummary),
-                link("about-license", c, Tr::AboutViewLicense, LICENSE_URL),
-                false,
-            ),
+            ui::row(p, c.t(Tr::AboutLicense), link("about-license", c, Tr::AboutViewLicense, LICENSE_URL), false),
             ui::row_described(
                 p,
                 c.t(Tr::AboutSourceCode),

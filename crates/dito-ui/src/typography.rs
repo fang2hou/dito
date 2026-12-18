@@ -136,12 +136,19 @@ pub fn text_width(s: &str, size: f32, weight: FontWeight) -> f32 {
 
 /// How far below the top of a `line_height` box the renderer puts the baseline of `s`. Boxes centered on each other
 /// do not line up text in different faces or sizes; offsetting each by the difference of these does.
+///
+/// Computed here rather than with `TextSystem::baseline_offset`: GPUI reports a font's descent as a negative number
+/// but lays text out with its magnitude, so that helper adds the descent where the renderer subtracts it and lands too low
+/// by `size * |descent|`.
 pub fn baseline_in_line(s: &str, size: f32, weight: FontWeight, line_height: f32) -> f32 {
     TEXT_SYSTEM.with(|t| match t.borrow().as_ref() {
         Some(ts) => {
             let mut f = font(family_for(s));
             f.weight = weight;
-            f32::from(ts.baseline_offset(ts.resolve_font(&f), px(size), px(line_height)))
+            let id = ts.resolve_font(&f);
+            let ascent = f32::from(ts.ascent(id, px(size)));
+            let descent = f32::from(ts.descent(id, px(size))).abs();
+            (line_height - ascent - descent) / 2. + ascent
         }
         None => (line_height - size) / 2. + size * 0.8,
     })
