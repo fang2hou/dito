@@ -33,7 +33,7 @@ async fn ensure(mgr: &ModelManager, id: &str) {
         match rx.borrow_and_update().get(id).cloned().unwrap_or(ModelState::NotInstalled) {
             ModelState::Installed => return,
             ModelState::Failed { message, .. } => panic!("download of {id} failed: {message}"),
-            ModelState::Downloading { done, total, bytes_per_sec }
+            ModelState::Downloading { done, total, bytes_per_sec, .. }
                 if last_report.elapsed() > Duration::from_secs(5) =>
             {
                 last_report = Instant::now();

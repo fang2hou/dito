@@ -107,7 +107,7 @@ impl ModelsPage {
                 let pause = action("pause", Tr::ModelsPause, BtnKind::Secondary, Ic::Pause, ModelManager::pause);
                 (progress.into(), p.model_meta, vec![pause, cancel()])
             }
-            ModelState::Verifying { done, total } => (
+            ModelState::Verifying { done, total, .. } => (
                 format!("{}（{}）", c.t(Tr::ModelsVerifying), amount(*done, *total)).into(),
                 p.model_meta,
                 // "Cancel" during verification keeps the completed bytes (pause
@@ -196,7 +196,7 @@ impl ModelsPage {
         }
         let fraction = match state {
             ModelState::Downloading { done, total, .. }
-            | ModelState::Verifying { done, total }
+            | ModelState::Verifying { done, total, .. }
             | ModelState::Paused { done, total } => Some((*done as f32 / (*total).max(1) as f32).clamp(0., 1.)),
             _ => None,
         };

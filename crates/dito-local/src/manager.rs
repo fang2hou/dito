@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dito_core::config::{ConfigStore, default_data_dir};
+use dito_core::config::{ConfigStore, HfEndpoint, default_data_dir};
 use dito_core::trace_log;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -14,21 +14,27 @@ use tokio_util::sync::CancellationToken;
 use crate::catalog::{ModelSpec, default_catalog};
 use crate::disk::{copy_dir, dir_size, free_space};
 use crate::download::{self, DlError};
+use crate::hf_source;
 use crate::manager_error::ManagerError;
 use crate::manifest::{self, Manifest, ManifestError};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelState {
     NotInstalled,
+    /// `fell_back` is set once the user's Hugging Face endpoint failed during this download and another URL is being
+    /// tried for the file, and stays set until the download ends, so a notice built on it does not flicker. It says
+    /// nothing about whether that other URL then works.
     Downloading {
         done: u64,
         total: u64,
         bytes_per_sec: f64,
+        fell_back: bool,
     },
-    /// A cancel here keeps the completed `.part` file.
+    /// A cancel here keeps the completed `.part` file. `fell_back` is as for `Downloading`.
     Verifying {
         done: u64,
         total: u64,
+        fell_back: bool,
     },
     Paused {
         done: u64,
@@ -45,7 +51,7 @@ pub enum ModelState {
 impl ModelState {
     pub fn eta_secs(&self) -> Option<u64> {
         match self {
-            Self::Downloading { done, total, bytes_per_sec } if *bytes_per_sec > 1.0 => {
+            Self::Downloading { done, total, bytes_per_sec, .. } if *bytes_per_sec > 1.0 => {
                 Some((total.saturating_sub(*done) as f64 / bytes_per_sec).ceil() as u64)
             }
             _ => None,
@@ -106,6 +112,8 @@ struct Inner {
     moving: AtomicBool,
     client: reqwest::Client,
     manifest_url: Option<String>,
+    /// The URL prefix the user's Hugging Face endpoint replaces.
+    hf_origin: String,
     manifest_cache: tokio::sync::Mutex<Option<(Instant, Manifest)>>,
     /// Captured when the manager is built inside a runtime (the app enters its runtime around
     /// construction). `start_download` is called from UI threads, where there is no ambient
@@ -120,6 +128,12 @@ pub struct ModelManager {
 
 const FREE_MARGIN: u64 = 200 * 1024 * 1024;
 const MANIFEST_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Where a file's candidates came from: the user's endpoint, if any, and the download-wide flag that it failed.
+struct Route<'a> {
+    endpoint: Option<&'a HfEndpoint>,
+    fell_back: &'a AtomicBool,
+}
 
 /// Reports the percent, in steps of ten, each time a download first passes one after `start` bytes.
 fn same_volume(a: &Path, b: &Path) -> bool {
@@ -216,6 +230,27 @@ impl ModelManager {
     }
 
     pub fn with_manifest_url(catalog: Vec<ModelSpec>, config: Arc<ConfigStore>, manifest_url: Option<String>) -> Self {
+        Self::build(catalog, config, manifest_url, hf_source::DEFAULT_ORIGIN.into())
+    }
+
+    /// Treats URLs under `hf_origin` instead of `https://huggingface.co` as Hugging Face's, so a test server can stand
+    /// in for it.
+    #[cfg(feature = "test-support")]
+    pub fn with_hf_origin(
+        catalog: Vec<ModelSpec>,
+        config: Arc<ConfigStore>,
+        manifest_url: Option<String>,
+        hf_origin: impl Into<String>,
+    ) -> Self {
+        Self::build(catalog, config, manifest_url, hf_origin.into())
+    }
+
+    fn build(
+        catalog: Vec<ModelSpec>,
+        config: Arc<ConfigStore>,
+        manifest_url: Option<String>,
+        hf_origin: String,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .user_agent("dito/0.1")
             .connect_timeout(std::time::Duration::from_secs(15))
@@ -232,6 +267,7 @@ impl ModelManager {
                 moving: AtomicBool::new(false),
                 client,
                 manifest_url,
+                hf_origin,
                 manifest_cache: tokio::sync::Mutex::new(None),
                 rt: tokio::runtime::Handle::try_current().ok(),
             }),
@@ -412,6 +448,10 @@ impl ModelManager {
         let manifest = self.resolve_manifest(cancel).await?;
         let allow_loopback = self.inner.manifest_url.as_deref().is_some_and(manifest::is_loopback_http);
 
+        let fell_back = Arc::new(AtomicBool::new(false));
+        // Not asked again for the rest of this download, so a dead endpoint costs one timeout, not one per file. A
+        // different endpoint, or a new download, tries again.
+        let mut failed_endpoint: Option<HfEndpoint> = None;
         let mut completed: u64 = 0;
         for f in &spec.files {
             let dest = dir.join(&f.name);
@@ -425,25 +465,46 @@ impl ModelManager {
             let base = completed;
             let f_size = f.size;
             let mut milestone = milestone_reached(base, total);
+            let fell_back_now = fell_back.clone();
             let mut report = move |phase: download::Phase| match phase {
                 download::Phase::Fetching(p) => {
                     let done = base + p.done;
                     if let Some(percent) = milestone(done) {
                         trace_log!(model = %id, percent, done_bytes = done, total_bytes = total, "model download progress");
                     }
-                    this.set(&id, ModelState::Downloading { done, total, bytes_per_sec: p.bytes_per_sec });
+                    let fell_back = fell_back_now.load(Ordering::SeqCst);
+                    this.set(&id, ModelState::Downloading { done, total, bytes_per_sec: p.bytes_per_sec, fell_back });
                 }
                 download::Phase::Verifying => {
                     trace_log!(model = %id, "model download verifying");
-                    this.set(&id, ModelState::Verifying { done: base + f_size, total });
+                    let fell_back = fell_back_now.load(Ordering::SeqCst);
+                    this.set(&id, ModelState::Verifying { done: base + f_size, total, fell_back });
                 }
             };
-            self.set(&spec.id, ModelState::Downloading { done: completed, total, bytes_per_sec: 0.0 });
+            let fell_back_so_far = fell_back.load(Ordering::SeqCst);
+            self.set(
+                &spec.id,
+                ModelState::Downloading { done: completed, total, bytes_per_sec: 0.0, fell_back: fell_back_so_far },
+            );
             let candidates = match &manifest {
                 Some(manifest) => manifest.candidate_urls(&spec.id, &f.name, &f.url, allow_loopback),
                 None => vec![f.url.clone()],
             };
-            self.fetch_from_candidates(spec, f, &candidates, &part, &dest, cancel, &mut report).await?;
+            // Read for every file, so a change made while a model downloads applies from its next file on.
+            let endpoint = self
+                .inner
+                .config
+                .get()
+                .hf_endpoint
+                .clone()
+                .filter(|e| e.as_str() != self.inner.hf_origin && failed_endpoint.as_ref() != Some(e));
+            let candidates = hf_source::prefer_endpoint(candidates, &self.inner.hf_origin, endpoint.as_ref());
+            let route = Route { endpoint: endpoint.as_ref(), fell_back: &fell_back };
+            let endpoint_failed =
+                self.fetch_from_candidates(spec, f, &candidates, &route, &part, &dest, cancel, &mut report).await?;
+            if endpoint_failed {
+                failed_endpoint = endpoint;
+            }
             completed += f.size;
         }
         Ok(())
@@ -486,17 +547,23 @@ impl ModelManager {
         spec: &ModelSpec,
         file: &crate::catalog::FileSpec,
         candidates: &[String],
+        route: &Route<'_>,
         part: &Path,
         dest: &Path,
         cancel: &CancellationToken,
         report: &mut (dyn FnMut(download::Phase) + Send),
-    ) -> Result<(), DlError> {
+    ) -> Result<bool, DlError> {
+        let is_endpoint = |url: &str| route.endpoint.is_some_and(|endpoint| hf_source::is_endpoint_url(url, endpoint));
         let last_idx = candidates.len().saturating_sub(1);
         let mut last_err = None;
+        let mut endpoint_failed = false;
         for (idx, url) in candidates.iter().enumerate() {
+            if endpoint_failed && !is_endpoint(url) {
+                self.flag_fallback(&spec.id, route.fell_back);
+            }
             let target = download::Target { url, part, dest, size: file.size, sha256: file.sha256.as_deref() };
             match download::fetch(&self.inner.client, &target, cancel, report).await {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(endpoint_failed),
                 Err(err @ (DlError::Cancelled | DlError::InsufficientSpace | DlError::Io(_))) => return Err(err),
                 Err(err) => {
                     if idx < last_idx {
@@ -513,8 +580,10 @@ impl ModelManager {
                             error = %err,
                             "model file URL failed, trying next URL"
                         );
-                        // Drop mismatched partial bytes before trying a different mirror; single-URL
-                        // downloads keep `.part` so retries can resume.
+                        endpoint_failed |= is_endpoint(url);
+                        // A stream that ended cleanly at the wrong size was not this file (an error page, a
+                        // stale copy), so its bytes are no prefix for the next URL. A dropped connection is a
+                        // `Network` error and keeps its prefix.
                         if matches!(err, DlError::SizeMismatch { .. }) {
                             let _ = tokio::fs::remove_file(part).await;
                         }
@@ -525,6 +594,17 @@ impl ModelManager {
         }
         self.invalidate_manifest_cache().await;
         Err(last_err.expect("candidate list always includes the bundled URL"))
+    }
+
+    fn flag_fallback(&self, id: &str, fell_back: &AtomicBool) {
+        fell_back.store(true, Ordering::SeqCst);
+        self.inner.tx.send_modify(|states| {
+            if let Some(ModelState::Downloading { fell_back, .. } | ModelState::Verifying { fell_back, .. }) =
+                Arc::make_mut(states).get_mut(id)
+            {
+                *fell_back = true;
+            }
+        });
     }
 
     fn remove_partials(&self, spec: &ModelSpec) {
@@ -716,7 +796,8 @@ mod tests {
 
     #[test]
     fn eta_rounds_up_and_needs_a_measurable_speed() {
-        let downloading = |bytes_per_sec| ModelState::Downloading { done: 100, total: 1_100, bytes_per_sec };
+        let downloading =
+            |bytes_per_sec| ModelState::Downloading { done: 100, total: 1_100, bytes_per_sec, fell_back: false };
         assert_eq!(downloading(300.0).eta_secs(), Some(4));
         assert_eq!(downloading(0.5).eta_secs(), None);
         assert_eq!(ModelState::Installed.eta_secs(), None);

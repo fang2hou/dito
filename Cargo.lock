@@ -2350,6 +2350,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "async-trait",
  "dito-core",
+ "dito-local",
  "dito-testkit",
  "futures-util",
  "hex",

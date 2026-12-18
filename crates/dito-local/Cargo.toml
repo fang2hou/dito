@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
 dito-core = { path = "../dito-core" }
 thiserror.workspace = true
@@ -24,5 +27,7 @@ tracing.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+dito-core = { path = "../dito-core", features = ["test-support"] }
+dito-local = { path = ".", features = ["test-support"] }
 dito-testkit = { path = "../dito-testkit" }
 tempfile.workspace = true
