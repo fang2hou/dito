@@ -90,35 +90,6 @@ fn elapsed_ms(since: Instant) -> u64 {
     since.elapsed().as_millis() as u64
 }
 
-enum Restore {
-    InBackground(Duration),
-    Now(Duration),
-}
-
-impl Restore {
-    fn apply(self, guard: Option<PasteGuard>) {
-        let Some(guard) = guard else { return };
-        match self {
-            Self::InBackground(floor) => {
-                trace_log!(
-                    floor_ms = floor.as_millis() as u64,
-                    "insert: clipboard restore scheduled in the background"
-                );
-                guard.restore_after(floor)
-            }
-            Self::Now(floor) => {
-                let started = Instant::now();
-                guard.restore_blocking(floor);
-                trace_log!(
-                    floor_ms = floor.as_millis() as u64,
-                    waited_ms = elapsed_ms(started),
-                    "insert: clipboard restored before the fallback copy"
-                );
-            }
-        }
-    }
-}
-
 struct Attempts<'a> {
     text: &'a str,
     target: &'a FocusTarget,
@@ -177,8 +148,23 @@ impl Attempts<'_> {
         self.target.cursor.and_then(|_| ContentMark::read(&self.target.element))
     }
 
-    fn restore(&mut self, how: Restore) {
-        how.apply(self.guard.take());
+    fn restore_after(&mut self, floor: Duration) {
+        let Some(guard) = self.guard.take() else { return };
+        trace_log!(floor_ms = floor.as_millis() as u64, "insert: clipboard restore scheduled in the background");
+        guard.restore_after(floor);
+    }
+
+    /// Leaves the full text on the clipboard. After a paste, its own write stays (a Cmd+V already sent may still read
+    /// it) and its restore is dropped.
+    fn fall_back(&mut self) -> Delivery {
+        let Some(guard) = self.guard.take() else { return terminal_clipboard(self.text) };
+        match guard.keep(self.text) {
+            Ok(()) => Delivery::Copied,
+            Err(e) => {
+                tracing::warn!("insert: clipboard copy failed: {e}");
+                Delivery::Failed(e.to_string())
+            }
+        }
     }
 }
 
@@ -231,7 +217,7 @@ fn attempt_delivery(target: &FocusTarget, text: &str, method: InsertMethod) -> (
                     tracing::info!("insert: accepted without verification");
                 }
                 let floor = if result == Outcome::Confirmed { RESTORE_FLOOR } else { RESTORE_FLOOR_UNVERIFIED };
-                attempts.restore(Restore::InBackground(floor));
+                attempts.restore_after(floor);
                 return (Delivery::Inserted, count);
             }
             Next::Attempt(next) => {
@@ -244,8 +230,7 @@ fn attempt_delivery(target: &FocusTarget, text: &str, method: InsertMethod) -> (
             }
             Next::CopyToClipboard => {
                 tracing::warn!("insert: {result:?}; the field keeps what landed and the text is left on the clipboard");
-                attempts.restore(Restore::Now(RESTORE_FLOOR));
-                return (terminal_clipboard(text), count);
+                return (attempts.fall_back(), count);
             }
         }
     }

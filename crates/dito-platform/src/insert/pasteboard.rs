@@ -1,3 +1,4 @@
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
@@ -52,19 +53,48 @@ fn restore_pasteboard(items: &PasteboardItems) -> bool {
     pb.writeObjects(&NSArray::from_slice(&writing))
 }
 
+/// Dito's own clipboard writes, numbered in order. Every write, and a restore's check and write together, happen under
+/// [`WRITES`], so an older paste's restore can never land over a newer Dito write that slipped in between.
+#[derive(Debug, Default)]
+struct Writes {
+    latest: u64,
+}
+
+impl Writes {
+    fn record(&mut self) -> u64 {
+        self.latest += 1;
+        self.latest
+    }
+
+    /// Whether the write numbered `write` is still what the clipboard holds: no Dito write after it, and no other app's
+    /// (the pasteboard's change count is still the one right after it).
+    fn owns(&self, write: u64, count_after_write: isize, count_now: isize) -> bool {
+        write == self.latest && count_after_write == count_now
+    }
+}
+
+static WRITES: Mutex<Writes> = Mutex::new(Writes { latest: 0 });
+
+fn writes() -> MutexGuard<'static, Writes> {
+    WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 /// Text written over the clipboard for a paste, with what it replaced. The restore puts every type back, unless the
 /// user (or a clipboard manager) has written to the clipboard since: their content then wins and the text stays.
 #[derive(Debug)]
 pub struct ClipboardSwap {
     prev: Option<PasteboardItems>,
+    write: u64,
     count_after_write: isize,
 }
 
 impl ClipboardSwap {
     pub fn begin(text: &str) -> Result<Self, InsertError> {
+        let mut writes = writes();
         let prev = snapshot_pasteboard();
-        copy_to_clipboard(text)?;
-        Ok(Self { prev, count_after_write: NSPasteboard::generalPasteboard().changeCount() })
+        let pb = NSPasteboard::generalPasteboard();
+        write_text(&pb, text)?;
+        Ok(Self { prev, write: writes.record(), count_after_write: pb.changeCount() })
     }
 
     pub fn restore(&self) {
@@ -72,12 +102,27 @@ impl ClipboardSwap {
             dito_core::trace_log!("insert: the clipboard could not be read before the paste; nothing to restore");
             return;
         };
-        if NSPasteboard::generalPasteboard().changeCount() != self.count_after_write {
+        let mut writes = writes();
+        if !writes.owns(self.write, self.count_after_write, NSPasteboard::generalPasteboard().changeCount()) {
             tracing::info!("insert: clipboard changed since the paste; keeping the newer content");
             return;
         }
         let restored = restore_pasteboard(prev);
+        writes.record();
         dito_core::trace_log!(items = prev.len(), restored, "insert: clipboard restore finished");
+    }
+
+    /// Leaves `text` on the clipboard for good: the paste's own write stays where nothing came after it, since an app
+    /// may still be reading it for a Cmd+V already sent, and `text` is written again otherwise.
+    fn keep(self, text: &str) -> Result<(), InsertError> {
+        let mut writes = writes();
+        let pb = NSPasteboard::generalPasteboard();
+        if writes.owns(self.write, self.count_after_write, pb.changeCount()) {
+            return Ok(());
+        }
+        write_text(&pb, text)?;
+        writes.record();
+        Ok(())
     }
 }
 
@@ -103,11 +148,10 @@ impl PasteGuard {
         });
     }
 
-    /// Used before overwriting the clipboard with the fallback copy, which a pending background restore would clobber
-    /// right after.
-    pub(super) fn restore_blocking(self, floor: Duration) {
-        std::thread::sleep(self.remaining(floor));
-        self.swap.restore();
+    /// The fallback after a paste that was not confirmed: the paste's restore is dropped and `text` stays on the
+    /// clipboard.
+    pub(super) fn keep(self, text: &str) -> Result<(), InsertError> {
+        self.swap.keep(text)
     }
 }
 
@@ -177,8 +221,10 @@ pub(super) fn read_after_copy(copy: impl FnOnce() -> bool, wait: Duration) -> Co
     }
     let text = pb.stringForType(&NSString::from_str(PLAIN_TEXT)).map(|text| text.to_string());
     let copied = classify(&snapshot_pasteboard().unwrap_or_default(), text);
+    let mut writes = writes();
     if pb.changeCount() == settled {
         restore_pasteboard(&prev);
+        writes.record();
     } else {
         tracing::info!("selection: clipboard changed while copying; keeping the newer content");
     }
@@ -218,7 +264,10 @@ fn marks_empty_selection(bytes: &[u8]) -> bool {
 
 /// Also used by the history UI for its copy action.
 pub fn copy_to_clipboard(text: &str) -> Result<(), InsertError> {
-    write_text(&NSPasteboard::generalPasteboard(), text)
+    let mut writes = writes();
+    write_text(&NSPasteboard::generalPasteboard(), text)?;
+    writes.record();
+    Ok(())
 }
 
 fn write_text(pasteboard: &NSPasteboard, text: &str) -> Result<(), InsertError> {
@@ -230,7 +279,7 @@ fn write_text(pasteboard: &NSPasteboard, text: &str) -> Result<(), InsertError> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Copied, PLAIN_TEXT, PasteboardItems, classify, marks_empty_selection};
+    use super::{Copied, PLAIN_TEXT, PasteboardItems, Writes, classify, marks_empty_selection};
 
     fn item(types: &[(&str, &str)]) -> PasteboardItems {
         vec![types.iter().map(|(ty, data)| (ty.to_string(), data.as_bytes().to_vec())).collect()]
@@ -239,6 +288,17 @@ mod tests {
     const ZED_LINE: &str = r#"[{"len":28,"is_entire_line":true,"first_line_indent":0,"file_path":"/a.txt","line_range":{"start":1,"end":2}}]"#;
     const ZED_SELECTION: &str = r#"[{"len":4,"is_entire_line":false,"first_line_indent":0}]"#;
     const VSCODE_LINE: &str = r#"{"version":1,"isFromEmptySelection":true,"multicursorText":null,"mode":"plaintext"}"#;
+
+    #[test]
+    fn a_paste_owns_the_clipboard_until_anyone_writes_after_it() {
+        let mut writes = Writes::default();
+        let paste = writes.record();
+        assert!(writes.owns(paste, 7, 7), "nothing written since: the fallback leaves the text in place");
+        assert!(!writes.owns(paste, 7, 8), "another app wrote: neither restore nor keep it");
+        let fallback = writes.record();
+        assert!(!writes.owns(paste, 7, 7), "an older paste's restore never lands over a newer Dito write");
+        assert!(writes.owns(fallback, 9, 9));
+    }
 
     #[test]
     fn a_line_copied_without_a_selection_is_recognised_in_zed_and_vs_code() {

@@ -4,6 +4,7 @@ use dito_core::insert::{CaretWatch, Outcome, Step, VERIFY_POLL_MS, Watch};
 
 use super::ax::AxElement;
 use super::focus::{FocusTarget, read_focus};
+use super::terminals::in_terminal;
 
 const VERIFY_POLL: Duration = Duration::from_millis(VERIFY_POLL_MS);
 /// How long a field may take to show new text. Terminals serve their accessibility text from a
@@ -27,8 +28,10 @@ impl ContentMark {
         Some(Self { length, tail, read_at: Instant::now() })
     }
 
+    /// A tail that could not be read on one side is no evidence of a change.
     fn differs_from(&self, earlier: &Self) -> bool {
-        self.length != earlier.length || self.tail != earlier.tail
+        let tails_differ = matches!((&self.tail, &earlier.tail), (Some(now), Some(then)) if now != then);
+        self.length != earlier.length || tails_differ
     }
 }
 
@@ -53,8 +56,10 @@ fn content_changed_since(element: &AxElement, mark: &ContentMark, polls: &mut us
 /// (editors rewrite text as it arrives: smart quotes, `...` to `…`, markdown spacing). Everything else after a
 /// dispatch is `NotConfirmed`, which never leads to another dispatch.
 ///
-/// Terminals (Ghostty and friends) report a selection that stays at 0 whatever is typed. When the caret never moved
-/// but the field changed since `content` was read, the target cannot be verified and the insert is accepted.
+/// Terminals (Ghostty and friends) report a selection that stays at 0 whatever is typed. In a terminal, a caret that
+/// never moved over a field that really changed since `content` was read means the target cannot be verified, and the
+/// insert is accepted. In any other app the same reading is not confirmed: it is as likely a stale caret over a
+/// partly landed text.
 pub(super) fn verify(
     target: &FocusTarget,
     step: Step,
@@ -94,7 +99,8 @@ fn verify_counting(
         tracing::info!("insert: the focus is a terminal's input proxy, which never shows what arrives; not verifiable");
         return (Outcome::Unverifiable, None);
     }
-    let mut watch = CaretWatch::new(base, expected, step);
+    let fixed_caret = in_terminal(&target.element);
+    let mut watch = CaretWatch::new(base, expected, step, fixed_caret);
     let deadline = Instant::now() + watch.deadline();
     loop {
         std::thread::sleep(VERIFY_POLL);
@@ -120,7 +126,8 @@ fn verify_counting(
         tracing::info!("insert: cursor disagrees but the text is before the caret; counting it as confirmed");
         return (Outcome::Confirmed, last);
     }
-    if watch.never_moved()
+    if fixed_caret
+        && watch.never_moved()
         && let Some(mark) = content
         && content_changed_since(&target.element, mark, polls)
     {
@@ -179,7 +186,22 @@ fn landed_by_content(value: Option<&str>, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_xterm_input_proxy, landed_by_content, prefix_at_utf16};
+    use std::time::Instant;
+
+    use super::{ContentMark, is_xterm_input_proxy, landed_by_content, prefix_at_utf16};
+
+    fn mark(length: usize, tail: Option<&str>) -> ContentMark {
+        ContentMark { length, tail: tail.map(str::to_owned), read_at: Instant::now() }
+    }
+
+    #[test]
+    fn only_a_real_change_counts_as_a_changed_field() {
+        assert!(mark(12, Some("ab")).differs_from(&mark(10, Some("ab"))));
+        assert!(mark(10, Some("ac")).differs_from(&mark(10, Some("ab"))));
+        assert!(!mark(10, None).differs_from(&mark(10, Some("ab"))), "a failed tail read is no change");
+        assert!(!mark(10, Some("ab")).differs_from(&mark(10, None)), "a failed tail read is no change");
+        assert!(!mark(10, Some("ab")).differs_from(&mark(10, Some("ab"))));
+    }
 
     #[test]
     fn the_xterm_input_proxy_is_recognized_by_class_or_label() {

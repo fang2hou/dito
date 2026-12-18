@@ -64,7 +64,7 @@ pub enum Outcome {
 
 /// Gap between caret reads while verifying an insert.
 pub const VERIFY_POLL_MS: u64 = 40;
-/// A caret still at the start after this many reads ends the look early: terminals never move it.
+/// In a terminal, a caret still at the start after this many reads ends the look early: terminals never move it.
 const MIN_POLLS: usize = 8;
 /// Reads allowed beyond the minimum for the caret to reach the end: one second, plus one read per chunk when typing.
 const EXTRA_POLLS: usize = 25;
@@ -89,18 +89,20 @@ pub struct CaretWatch {
     polls: usize,
     last: Option<usize>,
     left_base: bool,
+    fixed_caret: bool,
 }
 
 impl CaretWatch {
     /// `expected` is the UTF-16 length of the text. Typing lands chunk by chunk, so its budget grows with the chunk
-    /// count; a paste lands at once.
-    pub fn new(base: usize, expected: usize, step: Step) -> Self {
+    /// count; a paste lands at once. `fixed_caret` is for targets known to keep their caret in place (terminals),
+    /// whose look may end early.
+    pub fn new(base: usize, expected: usize, step: Step, fixed_caret: bool) -> Self {
         let chunks = match step {
             Step::Type => expected.div_ceil(TYPE_CHUNK_UNITS),
             Step::Paste => 0,
         };
         let max_polls = (MIN_POLLS + EXTRA_POLLS + chunks).min(MAX_POLLS);
-        Self { base, expected, max_polls, polls: 0, last: None, left_base: false }
+        Self { base, expected, max_polls, polls: 0, last: None, left_base: false, fixed_caret }
     }
 
     /// The wall-clock limit matching the poll budget: slow accessibility reads must not stretch a look.
@@ -117,7 +119,7 @@ impl CaretWatch {
                 return Watch::Confirmed;
             }
         }
-        let parked = !self.left_base && self.last == Some(self.base);
+        let parked = self.fixed_caret && self.never_moved();
         if self.polls >= self.max_polls || (self.polls >= MIN_POLLS && parked) { Watch::Ended } else { Watch::Keep }
     }
 
@@ -224,7 +226,7 @@ mod tests {
     }
 
     fn watch(expected: usize, step: Step, reads: &[Option<usize>]) -> (Vec<Watch>, CaretWatch) {
-        let mut w = CaretWatch::new(10, expected, step);
+        let mut w = CaretWatch::new(10, expected, step, true);
         let verdicts = reads.iter().map(|&read| w.observe(read)).collect();
         (verdicts, w)
     }
@@ -236,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn a_caret_parked_at_the_start_ends_the_look_after_the_minimum() {
+    fn in_a_terminal_a_caret_parked_at_the_start_ends_the_look_after_the_minimum() {
         let (verdicts, w) = watch(5, Step::Type, &[Some(10); MIN_POLLS]);
         assert_eq!(verdicts.last(), Some(&Watch::Ended));
         assert!(verdicts[..MIN_POLLS - 1].iter().all(|&v| v == Watch::Keep));
@@ -244,8 +246,17 @@ mod tests {
     }
 
     #[test]
+    fn outside_a_terminal_a_parked_caret_keeps_watching_until_the_budget() {
+        let mut w = CaretWatch::new(10, 5, Step::Type, false);
+        let budget = w.max_polls;
+        let verdicts: Vec<Watch> = (0..budget).map(|_| w.observe(Some(10))).collect();
+        assert!(verdicts[..budget - 1].iter().all(|&v| v == Watch::Keep));
+        assert_eq!(verdicts.last(), Some(&Watch::Ended));
+    }
+
+    #[test]
     fn a_caret_short_of_the_end_keeps_watching_until_the_budget() {
-        let mut w = CaretWatch::new(10, 190, Step::Type);
+        let mut w = CaretWatch::new(10, 190, Step::Type, false);
         let budget = w.max_polls;
         let verdicts: Vec<Watch> = (0..budget).map(|_| w.observe(Some(60))).collect();
         assert!(verdicts[..budget - 1].iter().all(|&v| v == Watch::Keep));
@@ -255,9 +266,12 @@ mod tests {
 
     #[test]
     fn the_budget_is_capped_and_paste_does_not_scale_with_chunks() {
-        assert_eq!(CaretWatch::new(0, 100_000, Step::Type).max_polls, MAX_POLLS);
-        assert_eq!(CaretWatch::new(0, 100_000, Step::Paste).max_polls, MIN_POLLS + EXTRA_POLLS);
-        assert!(CaretWatch::new(0, 190, Step::Type).max_polls > CaretWatch::new(0, 190, Step::Paste).max_polls);
+        assert_eq!(CaretWatch::new(0, 100_000, Step::Type, false).max_polls, MAX_POLLS);
+        assert_eq!(CaretWatch::new(0, 100_000, Step::Paste, false).max_polls, MIN_POLLS + EXTRA_POLLS);
+        assert!(
+            CaretWatch::new(0, 190, Step::Type, false).max_polls
+                > CaretWatch::new(0, 190, Step::Paste, false).max_polls
+        );
     }
 
     /// Drives the flow the way delivery does: `results` answers each attempt in turn, and an attempt counts as a

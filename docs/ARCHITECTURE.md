@@ -162,7 +162,7 @@ The updater has three layers, so the risky step runs in a process that is not th
 - **Behavior that must hold**:
   - A polish failure never loses the transcript.
   - Nothing reports fake success: no runtime means unavailable, shown in red.
-  - Text is never typed into Dito's own windows, and once an insertion has dispatched anything it is never dispatched again: an insertion that is not confirmed stays in the field as it is and the text goes to the clipboard (ADR-0005). A command window that holds the keyboard gives it back to the source app before anything is written.
+  - Text is never typed into Dito's own windows, and once a typed or pasted insertion has dispatched anything it is never typed or pasted again: one that is not confirmed stays in the field as it is and the text goes to the clipboard (ADR-0005). Replacing a command's selection first sets `AXSelectedText`, and types or pastes only when reading the element back still shows the old selection, which is how Chromium answers a write it ignores. A command window that holds the keyboard gives it back to the source app before anything is written.
   - The clipboard is restored only when nothing else has written to it since, with every type it held. Text insertion by paste and the selection capture for apps without Accessibility text (a command's Copy) both use the clipboard and restore it this way; a capture from an app with Accessibility text never touches it.
   - UI copy comes from `messages.toml`.
   - The design file leads the code.
