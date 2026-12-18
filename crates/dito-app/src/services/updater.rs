@@ -16,15 +16,15 @@ use dito_core::updater::{
     take_just_updated, updater_http_client, write_atomically, write_current_offer,
 };
 use dito_platform::updater::{
-    HelperInstance, activate_app, busy_path, clear_busy_state, current_app_bundle_path, helper_lock_path,
-    running_helper, spawn_detached_updater, write_busy_state,
+    HELPER_APP_NAME, HELPER_EXECUTABLE, HelperInstance, activate_app, busy_path, clear_busy_state,
+    current_app_bundle_path, helper_language_args, helper_lock_path, remove_helper_copies, running_helper,
+    spawn_detached_updater, write_busy_state,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 /// Refresh cadence while recording or transcribing, well below `BUSY_STALE_AFTER` (60 s).
 const BUSY_HEARTBEAT: Duration = Duration::from_secs(20);
-const HELPER_NAME: &str = "dito-updater";
 const DEV_BIN_DIR_ENV: &str = "DITO_DEV_BIN_DIR";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -307,7 +307,7 @@ impl UpdaterService {
         self.data_dir.join("updater")
     }
 
-    /// Launches `Contents/Helpers/dito-updater` detached from the app bundle, or focuses an already-open helper window.
+    /// Launches `Contents/Helpers/Dito Updater.app` detached from the app bundle, or focuses an already-open helper window.
     pub fn open_updater(&self) {
         let Some(release) = self.snapshot().available().cloned() else {
             return;
@@ -328,12 +328,16 @@ impl UpdaterService {
             }
         }
 
+        if let Err(error) = remove_helper_copies(&work_dir) {
+            tracing::warn!("could not remove earlier updater copies: {error}");
+        }
+
         let bundle = current_app_bundle_path();
         let exe = std::env::current_exe().ok();
         let dev_bin_dir =
             cfg!(debug_assertions).then(|| std::env::var_os(DEV_BIN_DIR_ENV).map(PathBuf::from)).flatten();
-        let Some(helper_src) = locate_helper_binary(bundle.as_deref(), exe.as_deref(), dev_bin_dir.as_deref()) else {
-            tracing::warn!("could not locate standalone updater helper ({HELPER_NAME})");
+        let Some(helper_src) = locate_helper(bundle.as_deref(), exe.as_deref(), dev_bin_dir.as_deref()) else {
+            tracing::warn!("could not locate standalone updater helper ({HELPER_APP_NAME})");
             return;
         };
 
@@ -354,7 +358,8 @@ impl UpdaterService {
             return;
         }
 
-        let args = [OsString::from("--payload"), payload_path.as_os_str().to_os_string()];
+        let mut args = vec![OsString::from("--payload"), payload_path.as_os_str().to_os_string()];
+        args.extend(helper_language_args(cfg.general.display_language.resolve()));
         let log_path = work_dir.join("updater.log");
         match spawn_detached_updater(&helper_src, &work_dir, &args, &log_path) {
             Ok(pid) => {
@@ -446,23 +451,21 @@ fn next_payload_path(work_dir: &Path) -> PathBuf {
     work_dir.join(format!("payload-{}-{seq}.json", std::process::id()))
 }
 
-fn locate_helper_binary(
-    app_bundle: Option<&Path>,
-    current_exe: Option<&Path>,
-    dev_bin_dir: Option<&Path>,
-) -> Option<PathBuf> {
+/// The helper app in the bundle, else a bare `dito-updater` beside the executable or in `DITO_DEV_BIN_DIR`
+/// (unbundled debug runs).
+fn locate_helper(app_bundle: Option<&Path>, current_exe: Option<&Path>, dev_bin_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(bundle) = app_bundle {
-        let bundled = bundle.join("Contents/Helpers").join(HELPER_NAME);
-        if bundled.is_file() {
+        let bundled = bundle.join("Contents/Helpers").join(HELPER_APP_NAME);
+        if bundled.join("Contents/MacOS").join(HELPER_EXECUTABLE).is_file() {
             return Some(bundled);
         }
     }
-    if let Some(sibling) = current_exe.and_then(|exe| exe.parent()).map(|dir| dir.join(HELPER_NAME))
+    if let Some(sibling) = current_exe.and_then(|exe| exe.parent()).map(|dir| dir.join(HELPER_EXECUTABLE))
         && sibling.is_file()
     {
         return Some(sibling);
     }
-    let dev_helper = dev_bin_dir?.join(HELPER_NAME);
+    let dev_helper = dev_bin_dir?.join(HELPER_EXECUTABLE);
     dev_helper.is_file().then_some(dev_helper)
 }
 
@@ -539,10 +542,10 @@ mod tests {
     }
 
     #[test]
-    fn helper_lookup_prefers_bundle_helpers_and_falls_back_to_sibling_or_dev_dir() {
+    fn helper_lookup_prefers_the_bundled_app_and_falls_back_to_sibling_or_dev_dir() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("Dito.app");
-        let bundled = app.join("Contents/Helpers/dito-updater");
+        let bundled = app.join("Contents/Helpers/Dito Updater.app");
         let dev_dir = dir.path().join("target/debug");
         let dev_exe = dev_dir.join("dito");
         let dev_helper = dev_dir.join("dito-updater");
@@ -550,14 +553,19 @@ mod tests {
         std::fs::write(&dev_exe, b"").unwrap();
         std::fs::write(&dev_helper, b"").unwrap();
 
-        assert_eq!(locate_helper_binary(Some(&app), Some(&dev_exe), None), Some(dev_helper.clone()));
-        assert_eq!(locate_helper_binary(Some(&app), None, Some(&dev_dir)), Some(dev_helper.clone()));
+        assert_eq!(locate_helper(Some(&app), Some(&dev_exe), None), Some(dev_helper.clone()));
+        assert_eq!(locate_helper(Some(&app), None, Some(&dev_dir)), Some(dev_helper.clone()));
 
-        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
-        std::fs::write(&bundled, b"").unwrap();
-        assert_eq!(locate_helper_binary(Some(&app), Some(&dev_exe), Some(&dev_dir)), Some(bundled));
-        assert_eq!(locate_helper_binary(None, Some(&dev_exe), None), Some(dev_helper));
-        assert_eq!(locate_helper_binary(None, None, None), None);
+        std::fs::create_dir_all(bundled.join("Contents/MacOS")).unwrap();
+        assert_eq!(
+            locate_helper(Some(&app), Some(&dev_exe), None),
+            Some(dev_helper.clone()),
+            "an app without its executable is skipped"
+        );
+        std::fs::write(bundled.join("Contents/MacOS/dito-updater"), b"").unwrap();
+        assert_eq!(locate_helper(Some(&app), Some(&dev_exe), Some(&dev_dir)), Some(bundled));
+        assert_eq!(locate_helper(None, Some(&dev_exe), None), Some(dev_helper));
+        assert_eq!(locate_helper(None, None, None), None);
     }
 
     #[tokio::test]

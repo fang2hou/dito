@@ -69,6 +69,10 @@ fn parse_payload_path(args: impl IntoIterator<Item = String>) -> Result<PathBuf,
                 let path = iter.next().ok_or_else(|| "missing path after --payload".to_owned())?;
                 payload = Some(PathBuf::from(path));
             }
+            // Read by AppKit from the argument domain, so the helper app's name follows Dito's language.
+            "-AppleLanguages" => {
+                iter.next().ok_or_else(|| "missing value after -AppleLanguages".to_owned())?;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -212,6 +216,9 @@ mod tests {
         assert!(parse_payload_path(Vec::<String>::new()).is_err());
         assert!(parse_payload_path(["--payload".into()]).is_err());
         assert!(parse_payload_path(["--other".into()]).is_err());
+        let with_language = ["--payload", "/tmp/p.json", "-AppleLanguages", "(zh-Hans)"].map(String::from);
+        assert_eq!(parse_payload_path(with_language), Ok(PathBuf::from("/tmp/p.json")));
+        assert!(parse_payload_path(["--payload", "/tmp/p.json", "-AppleLanguages"].map(String::from)).is_err());
     }
 
     #[test]
