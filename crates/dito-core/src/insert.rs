@@ -84,19 +84,23 @@ pub enum Verdict {
     Short {
         inserted: usize,
     },
-    /// The budget ran out while the caret was still moving: text is still arriving, so nothing is retried.
+    /// The look ended with the caret still changing: text may still be arriving.
     Moving,
-    /// The last reads saw no caret: no evidence either way.
+    /// The look ended before the caret could show it settled or moved: no caret at all, or too few readable reads
+    /// after an unreadable gap or a missed deadline.
     Unreadable,
+    /// The caret settled before where the insert started: the field was cleared or the caret moved elsewhere.
+    Behind,
 }
 
-impl Verdict {
-    pub fn outcome(self) -> Outcome {
-        match self {
-            Self::Confirmed => Outcome::Confirmed,
-            Self::Short { inserted } => Outcome::Refuted { inserted },
-            Self::Moving | Self::Unreadable => Outcome::Unknown,
-        }
+/// The one rule behind every retry, for each look: only a caret that settled short, with the field's content
+/// confirming the part that landed, refutes an attempt. Every other look is `Unknown`, which ends the delivery
+/// without a retry: a visible partial insert is acceptable, a duplication is not.
+pub fn look_outcome(verdict: Verdict, landed_part_confirmed: bool) -> Outcome {
+    match verdict {
+        Verdict::Confirmed => Outcome::Confirmed,
+        Verdict::Short { inserted } if landed_part_confirmed => Outcome::Refuted { inserted },
+        Verdict::Short { .. } | Verdict::Moving | Verdict::Unreadable | Verdict::Behind => Outcome::Unknown,
     }
 }
 
@@ -168,27 +172,21 @@ impl CaretWatch {
         match self.last {
             _ if self.confirmed => Verdict::Confirmed,
             None => Verdict::Unreadable,
-            Some(caret) if self.stable >= STABLE_POLLS => Verdict::Short { inserted: caret.saturating_sub(self.base) },
-            Some(_) if self.stable > 0 && self.moved => Verdict::Moving,
-            // Cut short by unreadable reads or the deadline before the caret could show it settled or moved.
+            Some(caret) if self.stable >= STABLE_POLLS && caret < self.base => Verdict::Behind,
+            Some(caret) if self.stable >= STABLE_POLLS => Verdict::Short { inserted: caret - self.base },
+            Some(_) if self.moved => Verdict::Moving,
             Some(_) => Verdict::Unreadable,
         }
     }
 }
 
-/// Combines a refuted look with the second look taken before any retry. Only evidence overrides the refute: a caret
-/// that reached the end, a field that changed or a caret still moving. A look that lost the focus or the caret keeps
-/// the refute, raised to any progress it saw first (pass that as `Refuted`), and a caret that moved back (a click
-/// elsewhere) never undoes what the first look saw land.
-pub fn reconcile(first: Outcome, second: Outcome, second_lost: bool) -> Outcome {
+/// Combines a refuted first look with the second look taken before any retry: the second look decides, since a retry
+/// types on top of what is there now. A second look behind the first (a click elsewhere) is unverified.
+pub fn reconcile(first: Outcome, second: Outcome) -> Outcome {
     match (first, second) {
-        (Outcome::Refuted { inserted: a }, Outcome::Refuted { inserted: b }) if second_lost => {
-            Outcome::Refuted { inserted: a.max(b) }
-        }
-        (Outcome::Refuted { .. }, _) if second_lost => first,
-        (Outcome::Refuted { inserted: a }, Outcome::Refuted { inserted: b }) => Outcome::Refuted { inserted: a.max(b) },
-        (Outcome::Refuted { .. }, _) => second,
-        _ => first,
+        (Outcome::Refuted { inserted: a }, Outcome::Refuted { inserted: b }) if b < a => Outcome::Unknown,
+        (Outcome::Refuted { .. }, second) => second,
+        (first, _) => first,
     }
 }
 
@@ -333,7 +331,7 @@ mod tests {
     fn a_caret_reaching_the_end_confirms_at_once() {
         let (verdicts, w) = watch(10, 5, &[Some(12), Some(15)]);
         assert_eq!(verdicts, [Watch::Keep, Watch::Confirmed]);
-        assert_eq!(w.verdict().outcome(), Outcome::Confirmed);
+        assert_eq!(look_outcome(w.verdict(), true), Outcome::Confirmed);
     }
 
     #[test]
@@ -341,7 +339,7 @@ mod tests {
         let (verdicts, w) = watch(10, 5, &[Some(10); MIN_POLLS]);
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
         assert!(verdicts[..MIN_POLLS - 1].iter().all(|&v| v == Watch::Keep));
-        assert_eq!(w.verdict().outcome(), Outcome::Refuted { inserted: 0 });
+        assert_eq!(look_outcome(w.verdict(), true), Outcome::Refuted { inserted: 0 });
     }
 
     #[test]
@@ -359,7 +357,7 @@ mod tests {
         let (verdicts, w) = watch(0, 190, &reads);
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
         assert_eq!(verdicts.iter().filter(|&&v| v == Watch::Settled).count(), 1);
-        assert_eq!(w.verdict().outcome(), Outcome::Refuted { inserted: 80 });
+        assert_eq!(look_outcome(w.verdict(), true), Outcome::Refuted { inserted: 80 });
     }
 
     #[test]
@@ -377,7 +375,7 @@ mod tests {
     fn unreadable_carets_settle_after_the_minimum_window_as_unknown() {
         let (verdicts, w) = watch(10, 5, &[None; MIN_POLLS]);
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
-        assert_eq!(w.verdict().outcome(), Outcome::Unknown);
+        assert_eq!(look_outcome(w.verdict(), true), Outcome::Unknown);
     }
 
     fn typed(base: usize, expected: usize) -> CaretWatch {
@@ -394,7 +392,7 @@ mod tests {
         let verdicts: Vec<Watch> = (0..w.max_polls).map(|i| w.observe(Some(i * 3))).collect();
         assert_eq!(verdicts.last(), Some(&Watch::Settled));
         assert_eq!(w.verdict(), Verdict::Moving);
-        assert_eq!(w.verdict().outcome(), Outcome::Unknown);
+        assert_eq!(look_outcome(w.verdict(), true), Outcome::Unknown);
     }
 
     #[test]
@@ -441,13 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn a_caret_that_moved_back_before_the_base_is_short_by_everything() {
-        let mut w = typed(50, 10);
-        run(&mut w, &[Some(0); MIN_POLLS]);
-        assert_eq!(w.verdict(), Verdict::Short { inserted: 0 });
-    }
-
-    #[test]
     fn a_stationary_caret_cut_short_by_the_deadline_is_unreadable_not_moving() {
         let mut w = typed(10, 190);
         run(&mut w, &[Some(10), Some(10)]);
@@ -474,17 +465,69 @@ mod tests {
         assert_eq!(w.verdict(), Verdict::Moving);
     }
 
+    /// The one rule behind every retry: text is typed or pasted again only from a second look whose caret settled
+    /// short, was never lost, has content confirming the landed part, and is not behind the first look. Every other
+    /// combination ends unverified, so a partial insert can stay visible but nothing is duplicated.
     #[test]
-    fn a_second_look_only_overrides_a_refute_with_evidence() {
-        let short = |inserted| Outcome::Refuted { inserted };
-        assert_eq!(reconcile(Outcome::Confirmed, short(0), false), Outcome::Confirmed);
-        assert_eq!(reconcile(short(50), Outcome::Unknown, true), short(50), "lost focus or caret keeps the refute");
-        assert_eq!(reconcile(short(50), Outcome::Unknown, false), Outcome::Unknown);
-        assert_eq!(reconcile(short(50), Outcome::Confirmed, false), Outcome::Confirmed);
-        assert_eq!(reconcile(short(50), short(120), false), short(120));
-        assert_eq!(reconcile(short(80), short(0), false), short(80), "a caret moved back never undoes what landed");
-        assert_eq!(reconcile(short(0), short(50), true), short(50), "progress seen before the look was lost counts");
-        assert_eq!(reconcile(short(80), short(30), true), short(80));
+    fn a_retry_needs_a_settled_unlost_confirmed_second_look() {
+        let verdicts = [
+            Verdict::Confirmed,
+            Verdict::Short { inserted: 0 },
+            Verdict::Short { inserted: 50 },
+            Verdict::Short { inserted: 80 },
+            Verdict::Moving,
+            Verdict::Unreadable,
+            Verdict::Behind,
+        ];
+        let looks: Vec<(Verdict, bool)> = verdicts.iter().flat_map(|&v| [(v, true), (v, false)]).collect();
+        for configured in [InsertMethod::KeyInput, InsertMethod::Paste] {
+            for &(v1, c1) in &looks {
+                for &(v2, c2) in &looks {
+                    let first = look_outcome(v1, c1);
+                    let fin = match first {
+                        Outcome::Refuted { .. } => reconcile(first, look_outcome(v2, c2)),
+                        _ => first,
+                    };
+                    let step = Flow::first(configured);
+                    let next = Flow::new(configured).advance(step, fin);
+                    let retried = matches!(next, Next::Attempt(_));
+                    let allowed = match (v1, c1, v2, c2) {
+                        (Verdict::Short { inserted: a }, true, Verdict::Short { inserted: b }, true) => b >= a,
+                        _ => false,
+                    };
+                    assert!(
+                        !retried || allowed,
+                        "{configured:?}: first {v1:?} ({c1}), second {v2:?} ({c2}) retried with {next:?}"
+                    );
+                    if let (Next::Attempt(Step::Type { from }), Verdict::Short { inserted: b }) = (next, v2) {
+                        assert_eq!(from, b, "a continuation starts where the settled second look saw the text end");
+                    }
+                    if allowed {
+                        assert_eq!(fin, look_outcome(v2, c2), "an allowed retry follows the second look");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_caret_moving_until_an_unreadable_last_read_is_still_moving() {
+        let mut w = typed(0, 190);
+        let mut reads: Vec<Option<usize>> = (1..w.max_polls).map(|i| Some(i * 4)).collect();
+        reads.push(None);
+        assert_eq!(run(&mut w, &reads).last(), Some(&Watch::Settled));
+        assert_eq!(w.verdict(), Verdict::Moving);
+        let mut w = typed(0, 190);
+        run(&mut w, &[Some(40), Some(60), None]);
+        w.expire();
+        assert_eq!(w.verdict(), Verdict::Moving);
+    }
+
+    #[test]
+    fn a_caret_settled_behind_the_base_is_not_a_short_insert() {
+        let mut w = typed(50, 10);
+        run(&mut w, &[Some(0); MIN_POLLS]);
+        assert_eq!(w.verdict(), Verdict::Behind);
     }
 
     #[test]

@@ -8,7 +8,7 @@ use dito_core::trace_log;
 use super::focus::{FocusTarget, own_pid, wait_for_stable_focus};
 use super::keyboard::post_type;
 use super::pasteboard::{PasteGuard, begin_paste, copy_to_clipboard};
-use super::verify::{ContentMark, Look, verify};
+use super::verify::{ContentMark, verify};
 use crate::with_autorelease_pool;
 
 /// The user's clipboard goes back no sooner than this after a paste, and only once the insert
@@ -159,34 +159,28 @@ impl Attempts<'_> {
 
     /// Every retry, whether a continuation or the other method, types or pastes on top of what is there. A slow
     /// target can still be applying the first attempt after its caret looked settled, so a refute gets one more
-    /// full look before the flow acts on it; [`reconcile`] decides which look wins.
+    /// full look, and [`reconcile`] lets only that look's verdict start a retry.
     fn second_look(
         &self,
         step: Step,
-        first: Look,
+        first: (Outcome, Option<usize>),
         content: Option<&ContentMark>,
         text: &str,
     ) -> (Outcome, Option<usize>) {
-        if !matches!(first.outcome, Outcome::Refuted { .. }) {
-            return (first.outcome, first.last);
+        if !matches!(first.0, Outcome::Refuted { .. }) {
+            return first;
         }
         let second = verify(self.target, step.kind(), self.expected_units(step), self.baseline, content, text);
-        // A lost look still read the caret before it lost it: that progress landed and must not be typed again.
-        let second_outcome = match (second.lost, second.last, self.baseline) {
-            (true, Some(caret), Some(base)) => Outcome::Refuted { inserted: caret.saturating_sub(base) },
-            _ => second.outcome,
-        };
-        let outcome = reconcile(first.outcome, second_outcome, second.lost);
-        if outcome != first.outcome {
+        let outcome = reconcile(first.0, second.0);
+        if outcome != first.0 {
             tracing::warn!(
                 "insert: {step:?} second look changed the verdict from {:?} (caret {:?}) to {outcome:?} (caret {:?})",
-                first.outcome,
-                first.last,
-                second.last
+                first.0,
+                first.1,
+                second.1
             );
         }
-        let last = if outcome == first.outcome { first.last.or(second.last) } else { second.last.or(first.last) };
-        (outcome, last)
+        (outcome, second.1.or(first.1))
     }
 
     fn post_suffix(&mut self, from: usize) -> bool {

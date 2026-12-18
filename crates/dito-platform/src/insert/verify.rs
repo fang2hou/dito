@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use dito_core::insert::{CaretWatch, Outcome, StepKind, VERIFY_POLL_MS, Verdict, Watch};
+use dito_core::insert::{CaretWatch, Outcome, StepKind, VERIFY_POLL_MS, Verdict, Watch, look_outcome};
 
 use super::ax::AxElement;
 use super::focus::{FocusTarget, read_focus};
@@ -49,26 +49,8 @@ fn content_changed_since(element: &AxElement, mark: &ContentMark, polls: &mut us
     }
 }
 
-/// One verification pass: the verdict, the last selection location seen (the next baseline), and whether the pass
-/// lost the focus or the caret, so an `Unknown` carries no evidence that anything landed.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Look {
-    pub(super) outcome: Outcome,
-    pub(super) last: Option<usize>,
-    pub(super) lost: bool,
-}
-
-impl Look {
-    fn seen(outcome: Outcome, last: Option<usize>) -> Self {
-        Self { outcome, last, lost: false }
-    }
-
-    fn lost(last: Option<usize>) -> Self {
-        Self { outcome: Outcome::Unknown, last, lost: true }
-    }
-}
-
-/// Returns what one pass saw; see [`Look`].
+/// Returns the verdict and the last selection location seen (the next baseline). Only a caret that settled short with
+/// the landed part confirmed in the field refutes ([`look_outcome`]); anything else is `Unknown`.
 ///
 /// Editors rewrite text as it arrives (smart quotes, `...` to `…`, markdown spacing), so the cursor can move by fewer
 /// units than posted even though everything landed. When the cursor verdict is a refute, the field's content gets a
@@ -84,7 +66,7 @@ pub(super) fn verify(
     before: Option<usize>,
     content: Option<&ContentMark>,
     text: &str,
-) -> Look {
+) -> (Outcome, Option<usize>) {
     let started = Instant::now();
     let mut polls = 0;
     let result = verify_counting(target, kind, expected, before, content, text, &mut polls);
@@ -92,18 +74,17 @@ pub(super) fn verify(
     dito_core::trace_log!(
         expected,
         base = ?before,
-        caret = ?result.last,
+        caret = ?result.1,
         polls,
         verify_ms,
-        outcome = ?result.outcome,
-        lost = result.lost,
+        outcome = ?result.0,
         "insert: verification finished"
     );
-    if matches!(result.outcome, Outcome::Refuted { .. }) {
+    if matches!(result.0, Outcome::Refuted { .. }) {
         tracing::warn!(
             "insert: caret settled short; base {before:?}, caret {:?}, expected {expected} units, {polls} polls, \
              verify_ms {verify_ms}",
-            result.last
+            result.1
         );
     }
     result
@@ -118,13 +99,13 @@ fn verify_counting(
     content: Option<&ContentMark>,
     text: &str,
     polls: &mut usize,
-) -> Look {
+) -> (Outcome, Option<usize>) {
     // Without a baseline the delta can never be observed, so the verdict is Unknown whatever
     // happens (key-window targets, secure fields); the poll loop would only add latency.
-    let Some(base) = before else { return Look::seen(Outcome::Unknown, None) };
+    let Some(base) = before else { return (Outcome::Unknown, None) };
     if is_xterm_input(&target.element) {
         tracing::info!("insert: the focus is a terminal's input proxy, which never shows what arrives; not verifiable");
-        return Look::seen(Outcome::Unknown, None);
+        return (Outcome::Unknown, None);
     }
     let mut watch = CaretWatch::new(base, expected, kind);
     let deadline = Instant::now() + watch.deadline();
@@ -133,7 +114,10 @@ fn verify_counting(
         *polls += 1;
         let cur = match read_focus() {
             Some(focused) if target.same_identity(&focused) => focused.cursor,
-            Some(_) => return Look::lost(watch.last()),
+            Some(_) => {
+                tracing::warn!("insert: focus left the field during verification; not retrying");
+                return (Outcome::Unknown, watch.last());
+            }
             None => None,
         };
         match watch.observe(cur) {
@@ -142,42 +126,55 @@ fn verify_counting(
                 break;
             }
             Watch::Keep => {}
-            Watch::Confirmed => return Look::seen(Outcome::Confirmed, watch.last()),
+            Watch::Confirmed => return (Outcome::Confirmed, watch.last()),
             Watch::Settled => break,
         }
     }
     let last = watch.last();
-    let verdict = match watch.verdict() {
-        Verdict::Unreadable => return Look::lost(last),
-        Verdict::Moving => {
+    let verdict = watch.verdict();
+    let Verdict::Short { inserted } = verdict else {
+        if !matches!(verdict, Verdict::Confirmed) {
             tracing::warn!(
-                "insert: caret still moving at the end of the look (base {base}, caret {last:?}); not retrying"
+                "insert: caret {verdict:?} at the end of the look (base {base}, caret {last:?}); not retrying"
             );
-            return Look::seen(Outcome::Unknown, last);
         }
-        verdict => verdict.outcome(),
+        return (look_outcome(verdict, false), last);
     };
-    if matches!(verdict, Outcome::Refuted { .. })
-        && let Some(caret) = last.filter(|&caret| caret > base)
-    {
-        let length = expected.saturating_mul(2).saturating_add(8).min(caret);
-        let nearby = target.element.text_for_range(caret - length, length);
-        let value = nearby.is_none().then(|| target.element.string("AXValue")).flatten();
-        let before_caret =
-            nearby.as_deref().or_else(|| value.as_deref().and_then(|value| prefix_at_utf16(value, caret)));
-        if landed_by_content(before_caret, text) {
-            tracing::info!("insert: cursor disagrees but the text is before the caret; counting it as confirmed");
-            return Look::seen(Outcome::Confirmed, last);
+    let caret = base + inserted;
+    let confirmed = if inserted == 0 {
+        let changed = content.is_some_and(|mark| content_changed_since(&target.element, mark, polls));
+        if changed {
+            tracing::info!(
+                "insert: the field changed but its cursor never moves; the cursor cannot verify this target"
+            );
         }
-    }
-    if last == Some(base)
-        && let Some(mark) = content
-        && content_changed_since(&target.element, mark, polls)
-    {
-        tracing::info!("insert: the field changed but its cursor never moves; the cursor cannot verify this target");
-        return Look::seen(Outcome::Unknown, last);
-    }
-    Look::seen(verdict, last)
+        !changed
+    } else {
+        let before_caret = text_before(&target.element, caret, expected);
+        if landed_by_content(before_caret.as_deref(), text) {
+            tracing::info!("insert: cursor disagrees but the text is before the caret; counting it as confirmed");
+            return (Outcome::Confirmed, last);
+        }
+        let landed: Vec<u16> = text.encode_utf16().take(inserted).collect();
+        let confirmed = landed_by_content(before_caret.as_deref(), &String::from_utf16_lossy(&landed));
+        if !confirmed {
+            tracing::warn!(
+                "insert: caret settled {inserted} units in, but the field does not show that part before it; \
+                 not retrying"
+            );
+        }
+        confirmed
+    };
+    (look_outcome(verdict, confirmed), last)
+}
+
+/// Up to twice the attempted length (plus a little) of the field's text ending at `caret`.
+fn text_before(element: &AxElement, caret: usize, expected: usize) -> Option<String> {
+    let length = expected.saturating_mul(2).saturating_add(8).min(caret);
+    element.text_for_range(caret - length, length).or_else(|| {
+        let value = element.string("AXValue")?;
+        prefix_at_utf16(&value, caret).map(str::to_owned)
+    })
 }
 
 /// xterm.js (Orca, VS Code, Hyper and other Electron terminals) takes keys and pastes in a hidden textarea that it
