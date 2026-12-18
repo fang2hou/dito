@@ -176,6 +176,11 @@ board = "20.04"
 item = "20.04.7"
 layer = "Speech detection"
 
+[settings.local-models.download-source]
+board = "20.04"
+item = "20.04.9"
+layer = "Download source"
+
 [settings.compare-models]
 board = "20.11"
 layer = "Compare Speech Models"
