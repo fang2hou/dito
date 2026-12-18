@@ -58,17 +58,6 @@ pub enum Outcome {
     },
 }
 
-/// `expected` is the UTF-16 length of the attempted text.
-pub fn outcome(expected: usize, before: Option<usize>, after: Option<usize>) -> Outcome {
-    match (before, after) {
-        (Some(before), Some(after)) => {
-            let inserted = after.saturating_sub(before);
-            if inserted >= expected { Outcome::Confirmed } else { Outcome::Refuted { inserted } }
-        }
-        _ => Outcome::Unknown,
-    }
-}
-
 /// Gap between caret reads while verifying an insert.
 pub const VERIFY_POLL_MS: u64 = 40;
 /// A look never settles before this many reads, so even an app that never moves its caret gets 320 ms.
@@ -125,6 +114,8 @@ pub struct CaretWatch {
     last: Option<usize>,
     /// Consecutive readable reads equal to `last`; an unreadable read resets it.
     stable: usize,
+    /// Two readable reads disagreed at some point: only then can a short look be blamed on a moving caret.
+    moved: bool,
     confirmed: bool,
 }
 
@@ -137,7 +128,7 @@ impl CaretWatch {
             StepKind::Paste => 0,
         };
         let max_polls = (MIN_POLLS + EXTRA_POLLS + chunks).min(MAX_POLLS);
-        Self { base, expected, max_polls, polls: 0, last: None, stable: 0, confirmed: false }
+        Self { base, expected, max_polls, polls: 0, last: None, stable: 0, moved: false, confirmed: false }
     }
 
     /// The wall-clock limit matching the poll budget: slow accessibility reads must not stretch a look.
@@ -149,6 +140,7 @@ impl CaretWatch {
         self.polls += 1;
         match caret {
             Some(caret) => {
+                self.moved |= self.last.is_some_and(|last| last != caret);
                 self.stable = if self.last == Some(caret) { self.stable + 1 } else { 1 };
                 self.last = Some(caret);
                 if caret >= self.base && caret - self.base >= self.expected {
@@ -177,17 +169,22 @@ impl CaretWatch {
             _ if self.confirmed => Verdict::Confirmed,
             None => Verdict::Unreadable,
             Some(caret) if self.stable >= STABLE_POLLS => Verdict::Short { inserted: caret.saturating_sub(self.base) },
-            Some(_) if self.stable == 0 => Verdict::Unreadable,
-            Some(_) => Verdict::Moving,
+            Some(_) if self.stable > 0 && self.moved => Verdict::Moving,
+            // Cut short by unreadable reads or the deadline before the caret could show it settled or moved.
+            Some(_) => Verdict::Unreadable,
         }
     }
 }
 
 /// Combines a refuted look with the second look taken before any retry. Only evidence overrides the refute: a caret
 /// that reached the end, a field that changed or a caret still moving. A look that lost the focus or the caret keeps
-/// the refute, and a caret that moved back (a click elsewhere) never undoes what the first look saw land.
+/// the refute, raised to any progress it saw first (pass that as `Refuted`), and a caret that moved back (a click
+/// elsewhere) never undoes what the first look saw land.
 pub fn reconcile(first: Outcome, second: Outcome, second_lost: bool) -> Outcome {
     match (first, second) {
+        (Outcome::Refuted { inserted: a }, Outcome::Refuted { inserted: b }) if second_lost => {
+            Outcome::Refuted { inserted: a.max(b) }
+        }
         (Outcome::Refuted { .. }, _) if second_lost => first,
         (Outcome::Refuted { inserted: a }, Outcome::Refuted { inserted: b }) => Outcome::Refuted { inserted: a.max(b) },
         (Outcome::Refuted { .. }, _) => second,
@@ -451,6 +448,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stationary_caret_cut_short_by_the_deadline_is_unreadable_not_moving() {
+        let mut w = typed(10, 190);
+        run(&mut w, &[Some(10), Some(10)]);
+        w.expire();
+        assert_eq!(w.verdict(), Verdict::Unreadable);
+    }
+
+    #[test]
+    fn a_caret_recovering_unmoved_after_an_unreadable_gap_is_unreadable_not_moving() {
+        let mut w = typed(0, 190);
+        let mut reads = vec![None; w.max_polls - 2];
+        reads.extend([Some(50), Some(50)]);
+        assert_eq!(run(&mut w, &reads).last(), Some(&Watch::Settled));
+        assert_eq!(w.verdict(), Verdict::Unreadable);
+    }
+
+    #[test]
+    fn a_change_across_an_unreadable_gap_still_counts_as_movement() {
+        let mut w = typed(0, 190);
+        let mut reads = vec![Some(40)];
+        reads.resize(w.max_polls - 1, None);
+        reads.push(Some(60));
+        run(&mut w, &reads);
+        assert_eq!(w.verdict(), Verdict::Moving);
+    }
+
+    #[test]
     fn a_second_look_only_overrides_a_refute_with_evidence() {
         let short = |inserted| Outcome::Refuted { inserted };
         assert_eq!(reconcile(Outcome::Confirmed, short(0), false), Outcome::Confirmed);
@@ -459,25 +483,8 @@ mod tests {
         assert_eq!(reconcile(short(50), Outcome::Confirmed, false), Outcome::Confirmed);
         assert_eq!(reconcile(short(50), short(120), false), short(120));
         assert_eq!(reconcile(short(80), short(0), false), short(80), "a caret moved back never undoes what landed");
-    }
-
-    #[test]
-    fn outcome_confirms_when_the_selection_moved_enough() {
-        assert_eq!(outcome(7, Some(5), Some(12)), Outcome::Confirmed);
-        assert_eq!(outcome(0, Some(5), Some(5)), Outcome::Confirmed);
-    }
-
-    #[test]
-    fn outcome_refutes_with_the_observed_delta() {
-        assert_eq!(outcome(10, Some(5), Some(8)), Outcome::Refuted { inserted: 3 });
-        assert_eq!(outcome(4, Some(9), Some(5)), Outcome::Refuted { inserted: 0 });
-    }
-
-    #[test]
-    fn unreadable_selections_are_unknown_never_refuted() {
-        assert_eq!(outcome(4, None, Some(9)), Outcome::Unknown);
-        assert_eq!(outcome(4, Some(9), None), Outcome::Unknown);
-        assert_eq!(outcome(4, None, None), Outcome::Unknown);
+        assert_eq!(reconcile(short(0), short(50), true), short(50), "progress seen before the look was lost counts");
+        assert_eq!(reconcile(short(80), short(30), true), short(80));
     }
 
     #[test]

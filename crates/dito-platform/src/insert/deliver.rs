@@ -171,7 +171,12 @@ impl Attempts<'_> {
             return (first.outcome, first.last);
         }
         let second = verify(self.target, step.kind(), self.expected_units(step), self.baseline, content, text);
-        let outcome = reconcile(first.outcome, second.outcome, second.lost);
+        // A lost look still read the caret before it lost it: that progress landed and must not be typed again.
+        let second_outcome = match (second.lost, second.last, self.baseline) {
+            (true, Some(caret), Some(base)) => Outcome::Refuted { inserted: caret.saturating_sub(base) },
+            _ => second.outcome,
+        };
+        let outcome = reconcile(first.outcome, second_outcome, second.lost);
         if outcome != first.outcome {
             tracing::warn!(
                 "insert: {step:?} second look changed the verdict from {:?} (caret {:?}) to {outcome:?} (caret {:?})",
