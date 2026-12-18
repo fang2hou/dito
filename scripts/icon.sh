@@ -2,6 +2,7 @@
 # App icon tooling around assets/icon/Dito.icon (an Icon Composer document; see docs/IMPLEMENTATION.md,
 # Engineering Traps).
 #   scripts/icon.sh compile <resources-dir>   build the Liquid Glass icon, with a flat ICNS fallback
+#                                             (DITO_REQUIRE_LAYERED_ICON=1 turns the fallback into an error)
 #   scripts/icon.sh preview [out-dir]         ictool: render every appearance to PNG (default /tmp/dito-icon-preview)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -47,10 +48,15 @@ compile_icon() (
     fi
     cp "$work/glass/Assets.car" "$work/glass/Dito.icns" "$out/"
   else
-    echo "Using the flat app icon (the layered icon requires a compatible Xcode)." >&2
     if [[ -s "$work/actool.log" ]]; then
       cat "$work/actool.log" >&2
     fi
+    if [[ "${DITO_REQUIRE_LAYERED_ICON:-}" == 1 ]]; then
+      echo "error: the layered app icon did not compile and DITO_REQUIRE_LAYERED_ICON=1 forbids the flat fallback" \
+        "(it needs Xcode 27 or later)." >&2
+      exit 1
+    fi
+    echo "Using the flat app icon (the layered icon requires a compatible Xcode)." >&2
     compile_flat "$work"
     cp "$work/Dito.icns" "$out/"
     # a stale Assets.car would bring the layered icon back
