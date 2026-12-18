@@ -49,7 +49,7 @@ The numbered section is normally the board itself, not a Section node wrapped ar
 | 21 HUD & Menu Bar | 21.00 Overview, 21.01 States, 21.02 Recording, 21.03 Errors, 21.04 Menu Bar, 21.05 HUD Motion Tokens, 21.06 HUD Processing, 21.07 HUD Width & Pop-ups, 21.08 Follow Pointer, 21.09 HUD Buttons, 21.10 Stop Motion Preview, 21.11 HUD Elastic Motion Preview, 21.12 Command Mode |
 | 22 Onboarding | 22.00 Overview, 22.01 Welcome, 22.02 Permissions, 22.03 How to Use, 22.04 Shortcut, 22.05 Engine, 22.06 Cloud, 22.07 Try It, 22.08 Page Slide, 22.09 Usage Demo, 22.10 Intro Film |
 | 23 Tools | 23.00 Tools Window Overview, 23.01 Transcripts, 23.02 Recording, 23.03 Transcript detail, 23.04 Compact rail, 23.05 Chat, 23.06 Local API, 23.07 MCP |
-| 30 App Icon | 30.01 App Icon |
+| 30 App Icon | 30.01 App Icon, 30.02 Updater Icon |
 
 ### Section ids
 
