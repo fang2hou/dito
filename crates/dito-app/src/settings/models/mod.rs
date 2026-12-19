@@ -3,6 +3,7 @@ mod chat_card;
 mod cloud_text_form;
 mod cloud_text_tiles;
 mod compare;
+mod download_source;
 mod installed_row;
 mod local_rows;
 mod local_text_form;

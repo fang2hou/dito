@@ -23,12 +23,14 @@ pub enum ModelState {
     NotInstalled,
     /// `fell_back` is set once the user's Hugging Face endpoint failed during this download and another URL is being
     /// tried for the file, and stays set until the download ends, so a notice built on it does not flicker. It says
-    /// nothing about whether that other URL then works.
+    /// nothing about whether that other URL then works. `custom_host` names the user's endpoint while the request in
+    /// flight goes to it, and is `None` for any other URL; a change of the setting only shows once a request uses it.
     Downloading {
         done: u64,
         total: u64,
         bytes_per_sec: f64,
         fell_back: bool,
+        custom_host: Option<String>,
     },
     /// A cancel here keeps the completed `.part` file. `fell_back` is as for `Downloading`.
     Verifying {
@@ -133,6 +135,7 @@ const MANIFEST_TTL: Duration = Duration::from_secs(5 * 60);
 struct Route<'a> {
     endpoint: Option<&'a HfEndpoint>,
     fell_back: &'a AtomicBool,
+    custom_host: &'a Mutex<Option<String>>,
 }
 
 /// Reports the percent, in steps of ten, each time a download first passes one after `start` bytes.
@@ -449,6 +452,7 @@ impl ModelManager {
         let allow_loopback = self.inner.manifest_url.as_deref().is_some_and(manifest::is_loopback_http);
 
         let fell_back = Arc::new(AtomicBool::new(false));
+        let custom_host = Arc::new(Mutex::new(None::<String>));
         // Not asked again for the rest of this download, so a dead endpoint costs one timeout, not one per file. A
         // different endpoint, or a new download, tries again.
         let mut failed_endpoint: Option<HfEndpoint> = None;
@@ -466,6 +470,7 @@ impl ModelManager {
             let f_size = f.size;
             let mut milestone = milestone_reached(base, total);
             let fell_back_now = fell_back.clone();
+            let host_now = custom_host.clone();
             let mut report = move |phase: download::Phase| match phase {
                 download::Phase::Fetching(p) => {
                     let done = base + p.done;
@@ -473,7 +478,11 @@ impl ModelManager {
                         trace_log!(model = %id, percent, done_bytes = done, total_bytes = total, "model download progress");
                     }
                     let fell_back = fell_back_now.load(Ordering::SeqCst);
-                    this.set(&id, ModelState::Downloading { done, total, bytes_per_sec: p.bytes_per_sec, fell_back });
+                    let custom_host = host_now.lock().expect("host mutex poisoned").clone();
+                    this.set(
+                        &id,
+                        ModelState::Downloading { done, total, bytes_per_sec: p.bytes_per_sec, fell_back, custom_host },
+                    );
                 }
                 download::Phase::Verifying => {
                     trace_log!(model = %id, "model download verifying");
@@ -482,9 +491,16 @@ impl ModelManager {
                 }
             };
             let fell_back_so_far = fell_back.load(Ordering::SeqCst);
+            let host_so_far = custom_host.lock().expect("host mutex poisoned").clone();
             self.set(
                 &spec.id,
-                ModelState::Downloading { done: completed, total, bytes_per_sec: 0.0, fell_back: fell_back_so_far },
+                ModelState::Downloading {
+                    done: completed,
+                    total,
+                    bytes_per_sec: 0.0,
+                    fell_back: fell_back_so_far,
+                    custom_host: host_so_far,
+                },
             );
             let candidates = match &manifest {
                 Some(manifest) => manifest.candidate_urls(&spec.id, &f.name, &f.url, allow_loopback),
@@ -499,7 +515,7 @@ impl ModelManager {
                 .clone()
                 .filter(|e| e.as_str() != self.inner.hf_origin && failed_endpoint.as_ref() != Some(e));
             let candidates = hf_source::prefer_endpoint(candidates, &self.inner.hf_origin, endpoint.as_ref());
-            let route = Route { endpoint: endpoint.as_ref(), fell_back: &fell_back };
+            let route = Route { endpoint: endpoint.as_ref(), fell_back: &fell_back, custom_host: &custom_host };
             let endpoint_failed =
                 self.fetch_from_candidates(spec, f, &candidates, &route, &part, &dest, cancel, &mut report).await?;
             if endpoint_failed {
@@ -561,6 +577,8 @@ impl ModelManager {
             if endpoint_failed && !is_endpoint(url) {
                 self.flag_fallback(&spec.id, route.fell_back);
             }
+            let host = route.endpoint.filter(|_| is_endpoint(url)).map(|endpoint| endpoint.host().to_owned());
+            self.set_custom_host(&spec.id, route.custom_host, host);
             let target = download::Target { url, part, dest, size: file.size, sha256: file.sha256.as_deref() };
             match download::fetch(&self.inner.client, &target, cancel, report).await {
                 Ok(()) => return Ok(endpoint_failed),
@@ -603,6 +621,15 @@ impl ModelManager {
                 Arc::make_mut(states).get_mut(id)
             {
                 *fell_back = true;
+            }
+        });
+    }
+
+    fn set_custom_host(&self, id: &str, current: &Mutex<Option<String>>, host: Option<String>) {
+        *current.lock().expect("host mutex poisoned") = host.clone();
+        self.inner.tx.send_modify(|states| {
+            if let Some(ModelState::Downloading { custom_host, .. }) = Arc::make_mut(states).get_mut(id) {
+                *custom_host = host;
             }
         });
     }
@@ -796,8 +823,13 @@ mod tests {
 
     #[test]
     fn eta_rounds_up_and_needs_a_measurable_speed() {
-        let downloading =
-            |bytes_per_sec| ModelState::Downloading { done: 100, total: 1_100, bytes_per_sec, fell_back: false };
+        let downloading = |bytes_per_sec| ModelState::Downloading {
+            done: 100,
+            total: 1_100,
+            bytes_per_sec,
+            fell_back: false,
+            custom_host: None,
+        };
         assert_eq!(downloading(300.0).eta_secs(), Some(4));
         assert_eq!(downloading(0.5).eta_secs(), None);
         assert_eq!(ModelState::Installed.eta_secs(), None);

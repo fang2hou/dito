@@ -51,6 +51,7 @@ const GROUPS: &[ShotGroup] = &[
     opt_in("inlineasr", |st, dir, cx| Box::pin(super::inline_asr::run(st, dir, cx))),
     opt_in("cloudspeechtiles", |st, dir, cx| Box::pin(super::cloud_speech_tiles::run(st, dir, cx))),
     opt_in("models", |st, dir, cx| Box::pin(pages::model_shots(st, dir, cx))),
+    opt_in("downloadsource", |st, dir, cx| Box::pin(pages::download_source_shots(st, dir, cx))),
     opt_in("chatmodel", |st, dir, cx| Box::pin(pages::chat_model_shots(st, dir, cx))),
     opt_in("chatmodelstatus", |st, dir, cx| Box::pin(pages::chat_model_status_shots(st, dir, cx))),
     opt_in("compare", |st, dir, cx| Box::pin(super::compare::compare_shots(st, dir, cx))),

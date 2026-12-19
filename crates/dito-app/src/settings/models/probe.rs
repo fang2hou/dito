@@ -35,6 +35,7 @@ impl ModelsPage {
                     total: 1_000_000_000,
                     bytes_per_sec: 11_000_000.,
                     fell_back: false,
+                    custom_host: None,
                 },
                 dito_local::ModelState::Failed {
                     message: dito_core::i18n::Lang::Ja.tr(dito_core::i18n::Tr::ModelsConnectionLost).to_string(),
@@ -117,6 +118,37 @@ impl ModelsPage {
                 }
             }
             "vad" => self.show_vad(cx),
+            // `arg` is `custom` or `hf`; the text is typed into the field after the switch, as the user would.
+            "download-source" => {
+                self.download_source.custom = arg == "custom";
+                self.preview_snapshot = None;
+                replace_text(&self.download_source.input, text, window, cx);
+            }
+            // The first Hugging Face hosted speech model downloads, from the mirror or, with `fallback`, after it.
+            "download-state" => {
+                let spec = self
+                    .st
+                    .models
+                    .catalog()
+                    .iter()
+                    .find(|m| {
+                        m.kind == dito_local::ModelKind::Asr
+                            && m.files.iter().any(|f| f.url.starts_with("https://huggingface.co/"))
+                    })
+                    .expect("a Hugging Face hosted speech model");
+                let fell_back = arg == "fallback";
+                let state = dito_local::ModelState::Downloading {
+                    done: if fell_back { 430_000_000 } else { 780_000_000 },
+                    total: 1_000_000_000,
+                    bytes_per_sec: if fell_back { 14_250_000. } else { 11_000_000. },
+                    fell_back,
+                    custom_host: (!fell_back).then(|| "hf-mirror.com".to_owned()),
+                };
+                self.preview_snapshot = Some(std::sync::Arc::new([(spec.id.clone(), state)].into_iter().collect()));
+                let tip = SharedString::from(format!("fallback-tip-{}", spec.id));
+                ui::force_hover(&self.motion.handle(), tip.into(), fell_back);
+                cx.notify();
+            }
             // The form shows a configuration that was just deleted until the page is drawn again, and a key typed
             // into that gap has nowhere to go.
             "delete-then-key" => {

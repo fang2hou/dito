@@ -626,6 +626,47 @@ pub async fn model_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     services::save_config(st, |c| *c = (*original).clone());
 }
 
+/// Opt-in: `DITO_SHOTS_ONLY=downloadsource`. The download source card (`design:settings/local-models/download-source`)
+/// in its states, and the progress line of a download from the mirror and after a fallback.
+pub async fn download_source_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
+    let original = st.cfg.get();
+    let mirror = "https://hf-mirror.com";
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let tag = theme_tag(appearance);
+        for (name, source, typed, download) in [
+            ("default", "hf", "", ""),
+            ("custom", "custom", mirror, "mirror"),
+            ("invalid", "custom", "http://hf-mirror.com", ""),
+            ("empty", "custom", "", ""),
+            ("fallback", "custom", mirror, "fallback"),
+        ] {
+            services::save_config(st, |c| {
+                c.general.display_language = DisplayLanguage::Ja;
+                c.general.appearance = appearance;
+                c.asr.source = Source::Local;
+                c.hf_endpoint = None;
+            });
+            open_page(st, Page::Models, cx);
+            cx.update(|cx| {
+                let (w, view) = settings::handle(cx).expect("settings window");
+                let _ = w.update(cx, |_, window, cx| {
+                    view.update(cx, |s, cx| {
+                        s.preview_models(Role::Asr, None, window, cx);
+                        s.probe_models("download-source", source, typed, window, cx);
+                        if !download.is_empty() {
+                            s.probe_models("download-state", download, "", window, cx);
+                        }
+                    })
+                });
+                resize_settings_window(cx, 1120., 1500.);
+            });
+            page_shot(cx, dir, &format!("download-source-{name}-{tag}.png")).await;
+        }
+    }
+    cx.update(|cx| resize_settings_window(cx, 1120., 860.));
+    services::save_config(st, |c| *c = (*original).clone());
+}
+
 /// Opt-in: `DITO_SHOTS_ONLY=chatmodel`. The chat model card (`design:settings/local-models/chat-model`) in its three
 /// states, in a window tall enough to show it under the text model card.
 pub async fn chat_model_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
