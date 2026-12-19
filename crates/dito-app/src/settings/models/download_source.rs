@@ -2,7 +2,6 @@
 
 use dito_core::config::{DEFAULT_HF_ENDPOINT, HfEndpoint};
 use dito_core::i18n::Tr;
-use dito_local::catalog::ModelSpec;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -28,16 +27,9 @@ fn typed_endpoint(text: &str) -> Option<Option<HfEndpoint>> {
     HfEndpoint::parse(text).ok().map(|endpoint| (!endpoint.is_default()).then_some(endpoint))
 }
 
-/// The host after the title, and in the progress line: the endpoint without its scheme and path.
-pub(super) fn endpoint_host(endpoint: Option<&HfEndpoint>) -> &str {
-    let url = endpoint.map_or(DEFAULT_HF_ENDPOINT, HfEndpoint::as_str);
-    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-    rest.split('/').next().unwrap_or(rest)
-}
-
-/// The source only applies to files under the Hugging Face origin; a model hosted elsewhere keeps its usual line.
-pub(super) fn hosted_on_hugging_face(spec: &ModelSpec) -> bool {
-    spec.files.iter().any(|file| file.url.strip_prefix(DEFAULT_HF_ENDPOINT).is_some_and(|rest| rest.starts_with('/')))
+/// The host after the title: the saved endpoint's, or Hugging Face's.
+fn endpoint_host(endpoint: Option<&HfEndpoint>) -> &str {
+    endpoint.map_or_else(|| DEFAULT_HF_ENDPOINT.trim_start_matches("https://"), HfEndpoint::host)
 }
 
 impl DownloadSourceForm {
@@ -64,12 +56,13 @@ impl DownloadSourceForm {
 }
 
 impl ModelsPage {
-    fn save_endpoint(&mut self, endpoint: Option<HfEndpoint>) {
+    fn save_endpoint(&mut self, endpoint: Option<HfEndpoint>) -> bool {
         if self.st.cfg.get().hf_endpoint == endpoint {
-            return;
+            return true;
         }
         let saved = services::try_save_config(&self.st, |cfg| cfg.hf_endpoint = endpoint).is_ok();
         self.note_save(saved);
+        saved
     }
 
     fn download_source_edited(&mut self, cx: &mut Context<Self>) {
@@ -79,19 +72,22 @@ impl ModelsPage {
         cx.notify();
     }
 
-    /// Hugging Face hides the field and keeps its text; choosing Custom again uses that text if it is valid.
+    /// Hugging Face hides the field and keeps its text; choosing Custom again uses that text if it is valid. A failed
+    /// save leaves the switch where it was, so it keeps matching the source in use.
     fn choose_download_source(&mut self, custom: bool, cx: &mut Context<Self>) {
-        self.download_source.custom = custom;
         let endpoint = if custom { typed_endpoint(&self.download_source.text(cx)) } else { Some(None) };
-        if let Some(endpoint) = endpoint {
-            self.save_endpoint(endpoint);
+        if endpoint.is_none_or(|endpoint| self.save_endpoint(endpoint)) {
+            self.download_source.custom = custom;
         }
         cx.notify();
     }
 
     fn restore_download_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.download_source.input.update(cx, |input, cx| input.set_value("", window, cx));
-        self.choose_download_source(false, cx);
+        if self.save_endpoint(None) {
+            self.download_source.input.update(cx, |input, cx| input.set_value("", window, cx));
+            self.download_source.custom = false;
+        }
+        cx.notify();
     }
 
     pub(super) fn download_source_card(&self, c: &Ctx, cx: &mut Context<Self>) -> Div {
@@ -115,12 +111,15 @@ impl ModelsPage {
                     .gap(px(2.))
                     .child(
                         div()
+                            .w_full()
+                            .min_w(px(0.))
                             .flex()
                             .items_baseline()
                             .gap(px(8.))
-                            .child(text(c.t(Tr::ModelsDownloadSource), 14., FontWeight::BOLD, p.text))
+                            .child(text(c.t(Tr::ModelsDownloadSource), 14., FontWeight::BOLD, p.text).flex_none())
                             .child(
                                 text(endpoint_host(endpoint.as_ref()).to_owned(), 14., FontWeight::NORMAL, p.muted)
+                                    .min_w(px(0.))
                                     .truncate(),
                             ),
                     )

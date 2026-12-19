@@ -35,6 +35,7 @@ impl ModelsPage {
                     total: 1_000_000_000,
                     bytes_per_sec: 11_000_000.,
                     fell_back: false,
+                    custom_host: None,
                 },
                 dito_local::ModelState::Failed {
                     message: dito_core::i18n::Lang::Ja.tr(dito_core::i18n::Tr::ModelsConnectionLost).to_string(),
@@ -130,7 +131,10 @@ impl ModelsPage {
                     .models
                     .catalog()
                     .iter()
-                    .find(|m| m.kind == dito_local::ModelKind::Asr && super::download_source::hosted_on_hugging_face(m))
+                    .find(|m| {
+                        m.kind == dito_local::ModelKind::Asr
+                            && m.files.iter().any(|f| f.url.starts_with("https://huggingface.co/"))
+                    })
                     .expect("a Hugging Face hosted speech model");
                 let fell_back = arg == "fallback";
                 let state = dito_local::ModelState::Downloading {
@@ -138,6 +142,7 @@ impl ModelsPage {
                     total: 1_000_000_000,
                     bytes_per_sec: if fell_back { 14_250_000. } else { 11_000_000. },
                     fell_back,
+                    custom_host: (!fell_back).then(|| "hf-mirror.com".to_owned()),
                 };
                 self.preview_snapshot = Some(std::sync::Arc::new([(spec.id.clone(), state)].into_iter().collect()));
                 let tip = SharedString::from(format!("fallback-tip-{}", spec.id));

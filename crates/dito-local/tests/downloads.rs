@@ -458,6 +458,27 @@ async fn the_endpoint_serves_the_file_and_hugging_face_is_not_asked() {
 }
 
 #[tokio::test]
+async fn the_host_of_a_transfer_in_flight_ignores_a_later_change_of_the_endpoint() {
+    let m = Mirrored::new("a", 400_000).await;
+    m.mirror.add_file("a", payload(400_000));
+    m.mirror.behavior(|b| b.download_chunk_delay = Duration::from_millis(20));
+    let host = m.mirror.url.trim_start_matches("http://").to_owned();
+    m.mgr.start_download("a").unwrap();
+    let first = until(&m.mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > 0)).await;
+    let ModelState::Downloading { custom_host, done: before, .. } = first else { unreachable!() };
+    assert_eq!(custom_host.as_deref(), Some(host.as_str()));
+
+    m.hf.cfg.update(|c| c.hf_endpoint = None).unwrap();
+    let later =
+        until(&m.mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > before + 32 * 1024)).await;
+    let ModelState::Downloading { custom_host, .. } = later else { unreachable!() };
+    assert_eq!(custom_host.as_deref(), Some(host.as_str()), "the bytes still come from the endpoint");
+    m.mirror.behavior(|b| b.download_chunk_delay = Duration::ZERO);
+    until(&m.mgr, "a", |s| *s == ModelState::Installed).await;
+    assert!(Mirrored::served(&m.hf.srv, "a").is_empty());
+}
+
+#[tokio::test]
 async fn without_an_endpoint_only_hugging_face_is_asked() {
     let m = Mirrored::new("a", 50_000).await;
     m.hf.cfg.update(|c| c.hf_endpoint = None).unwrap();

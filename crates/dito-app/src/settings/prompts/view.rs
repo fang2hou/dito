@@ -466,33 +466,14 @@ fn context_help(
     let key = ElementId::from(id);
     let on = ui::is_hovered(&key) || focus.contains_focused(window, cx);
     let p = *p;
-    div()
-        .id(id)
+    ui::context_help(key.clone(), &p, on)
         .track_focus(focus)
-        .relative()
-        .size(px(24.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .on_hover(ui::hover_tracker(key.clone()))
         .on_key_down(|event, w, cx| {
             if event.keystroke.key == "escape" {
                 w.blur(cx);
                 w.refresh();
             }
         })
-        .child(ui::tweened((key.clone(), "opacity").into(), if on { 1. } else { 0.6 }, 160, move |a| {
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(p.text)
-                .opacity(a)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(text("i", 13., FontWeight::BOLD, p.card).font_family("Outfit").line_height(px(16.)))
-        }))
         // Keep the positioned box out of the icon's flex layout at every animation frame.
         // Only the bubble moves; animating a wrapper changes the containing block mid-pop.
         .child(

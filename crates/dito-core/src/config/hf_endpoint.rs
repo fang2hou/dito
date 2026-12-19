@@ -70,6 +70,13 @@ impl HfEndpoint {
         &self.0
     }
 
+    /// The authority, port included, as shown to the user: `https://mirror.example.com:8443/hf` is
+    /// `mirror.example.com:8443`.
+    pub fn host(&self) -> &str {
+        let rest = self.0.split_once("://").map_or(self.0.as_str(), |(_, rest)| rest);
+        rest.split('/').next().unwrap_or(rest)
+    }
+
     pub fn is_default(&self) -> bool {
         self.0 == DEFAULT_HF_ENDPOINT
     }
@@ -143,6 +150,7 @@ mod tests {
         assert_eq!(parsed("https://192.168.1.2"), "https://192.168.1.2");
         assert!(parsed("https://huggingface.co/") == DEFAULT_HF_ENDPOINT);
         assert!(HfEndpoint::parse("https://huggingface.co/").unwrap().is_default());
+        assert_eq!(HfEndpoint::parse("https://mirror.example.com:8443/hf").unwrap().host(), "mirror.example.com:8443");
     }
 
     #[test]

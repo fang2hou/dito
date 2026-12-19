@@ -5,7 +5,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::action::model_action;
-use super::download_source::{HUGGING_FACE, endpoint_host, hosted_on_hugging_face};
+use super::download_source::HUGGING_FACE;
 use super::page::{ModelsPage, Tab};
 use crate::assets::Ic;
 use crate::settings::{Ctx, role};
@@ -100,21 +100,17 @@ impl ModelsPage {
         let mut fell_back_tip = false;
         let (status, color, actions): (SharedString, Hsla, Vec<RowAction>) = match state {
             ModelState::Installed => return self.installed_row(c, cx, tab, spec, selected, parts),
-            ModelState::Downloading { done, total, fell_back, .. } => {
+            ModelState::Downloading { done, total, fell_back, custom_host, .. } => {
                 let transferred = amount(*done, *total);
                 let mut progress = match state.eta_secs() {
                     Some(secs) => format!("{transferred}（{}）", ui::fmt_eta(c.lang, secs)),
                     None => transferred,
                 };
-                if hosted_on_hugging_face(spec) {
-                    let endpoint = self.st.cfg.get().hf_endpoint.clone();
-                    let host =
-                        if *fell_back { Some(HUGGING_FACE) } else { endpoint.as_ref().map(|e| endpoint_host(Some(e))) };
-                    if let Some(host) = host {
-                        progress = fmt::download_from_host(c.lang, host, &progress);
-                    }
-                    fell_back_tip = *fell_back;
+                let host = if *fell_back { Some(HUGGING_FACE) } else { custom_host.as_deref() };
+                if let Some(host) = host {
+                    progress = fmt::download_from_host(c.lang, host, &progress);
                 }
+                fell_back_tip = *fell_back;
                 let pause = action("pause", Tr::ModelsPause, BtnKind::Secondary, Ic::Pause, ModelManager::pause);
                 (progress.into(), p.model_meta, vec![pause, cancel()])
             }
@@ -159,7 +155,7 @@ impl ModelsPage {
         actions: Vec<RowAction>,
     ) -> RowParts {
         let RowParts { body, ctl } = parts;
-        let line = status_line(status, color).min_w(px(0.)).gap(px(8.));
+        let line = status_line(status, color).min_w(px(0.)).gap(px(4.));
         let tip_id = ElementId::from(SharedString::from(format!("fallback-tip-{}", spec.id)));
         let line = line
             .when(fell_back_tip, |line| line.child(fallback_help(&c.p, tip_id, c.t(Tr::ModelsDownloadFallbackTip))));
@@ -259,25 +255,7 @@ pub(super) fn status_line(label: impl Into<SharedString>, color: Hsla) -> Div {
 /// The shared Context Help glyph, with its explanation in the hover tip.
 fn fallback_help(p: &Palette, id: ElementId, label: SharedString) -> Stateful<Div> {
     ui::tip_label(id.clone(), label);
-    let (fg, bg) = (p.card, p.text);
-    div()
-        .id(id.clone())
-        .relative()
-        .size(px(16.))
-        .flex_none()
-        .on_hover(ui::hover_tracker(id.clone()))
-        .child(ui::tweened((id.clone(), "opacity").into(), if ui::is_hovered(&id) { 1. } else { 0.6 }, 160, move |a| {
-            div()
-                .size(px(16.))
-                .rounded_full()
-                .bg(bg)
-                .opacity(a)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(text("i", 13., FontWeight::BOLD, fg).font_family("Outfit").line_height(px(16.)))
-        }))
-        .child(ui::tip_above(p, &id))
+    ui::context_help(id.clone(), p, false).child(ui::tip_above(p, &id))
 }
 
 /// The arc is preserved even below 12 px.

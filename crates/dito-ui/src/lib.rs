@@ -10,6 +10,7 @@ mod chip;
 mod choice_surface;
 mod code_block;
 mod config_tiles;
+mod context_help;
 mod copy_button;
 mod dialog;
 mod edge_fade;
@@ -61,6 +62,7 @@ pub use chip::{chip_surface, selection_ring, wordbook_chip_surface};
 pub use choice_surface::choice_surface;
 pub use code_block::{code_block, code_block_with};
 pub use config_tiles::{ConfigTile, TilePlus, TileRowState, cbk_id, cbk_move, tile_row};
+pub use context_help::context_help;
 pub use copy_button::{copy_button, copy_button_with, ghost_copy_button};
 pub use dialog::{
     ConfirmStyle, DialogAnswer, ToolDialogHeader, confirm_dialog, confirm_dialog_with_header, dialog_button,
