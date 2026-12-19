@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use dito_core::i18n::Lang;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_foundation::NSString;
 
@@ -267,30 +268,97 @@ pub fn relaunch_app(target_app: &Path) -> Result<(), SwapError> {
     Ok(())
 }
 
+/// The helper app inside the main app's `Contents/Helpers`, and its executable (both written by
+/// `scripts/updater-app.sh`).
+pub const HELPER_APP_NAME: &str = "Dito Updater.app";
+pub const HELPER_EXECUTABLE: &str = "dito-updater";
+const HELPER_COPY_PREFIX: &str = "helper-";
+
+/// `-AppleLanguages (<lproj>)` for the helper, so the name the Dock and the menu bar show follows Dito's language
+/// setting rather than the system's. The tag must match the helper's `<lproj>.lproj` folder names.
+pub fn helper_language_args(lang: Lang) -> [OsString; 2] {
+    let tag = match lang {
+        Lang::Ja => "ja",
+        Lang::En => "en",
+        Lang::Zh => "zh-Hans",
+        Lang::ZhHant => "zh-Hant",
+        Lang::Ko => "ko",
+        Lang::Mn => "mn",
+        Lang::Fr => "fr",
+    };
+    ["-AppleLanguages".into(), format!("({tag})").into()]
+}
+
+/// Removes the copies earlier helpers ran from, except the one `own_exe` runs from. Only the helper that holds the
+/// helper lock may call it: Dito's own lock probe holds nothing, so a helper it just started may not have locked yet,
+/// and every other copy belongs to a helper that will fail to lock and quit. Best effort: it visits every copy and
+/// returns the first error.
+pub fn remove_helper_copies(work_dir: &Path, own_exe: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(work_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let own_exe = std::fs::canonicalize(own_exe)?;
+    let mut first_error = None;
+    for entry in entries {
+        let result = entry.and_then(|entry| {
+            let path = entry.path();
+            if !entry.file_name().to_string_lossy().starts_with(HELPER_COPY_PREFIX) || !entry.file_type()?.is_dir() {
+                return Ok(());
+            }
+            if std::fs::canonicalize(&path).is_ok_and(|copy| own_exe.starts_with(copy)) {
+                return Ok(());
+            }
+            std::fs::remove_dir_all(path)
+        });
+        match result {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                first_error.get_or_insert(error);
+            }
+            _ => {}
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+/// Bundled, the helper is an app whose executable runs directly (not through LaunchServices), which keeps its pid,
+/// stdio and arguments; it still takes its name and icon from the app around it. Unbundled dev builds pass the bare
+/// binary.
+fn helper_executable(copy: &Path) -> PathBuf {
+    if copy.extension().is_some_and(|ext| ext == "app") {
+        copy.join("Contents/MacOS").join(HELPER_EXECUTABLE)
+    } else {
+        copy.to_path_buf()
+    }
+}
+
 /// Starts the helper from a copy outside the app bundle, so the swap can replace the bundle the helper came from. The
 /// copy keeps its code signature, runs in a session of its own, and survives Dito quitting. Returns its process id.
+/// `helper_src` is the helper app, or a bare helper binary in unbundled dev builds.
 pub fn spawn_detached_updater(
     helper_src: &Path,
     work_dir: &Path,
     args: &[OsString],
     log_path: &Path,
 ) -> io::Result<u32> {
-    if let Some(bundle) = helper_src.ancestors().find(|dir| dir.extension().is_some_and(|ext| ext == "app"))
+    // The outermost app: the helper app itself sits inside Dito's bundle.
+    if let Some(bundle) = helper_src.ancestors().filter(|dir| dir.extension().is_some_and(|ext| ext == "app")).last()
         && work_dir.starts_with(bundle)
     {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "the helper must run from outside the app bundle"));
     }
     let name = helper_src.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no helper name"))?;
-    let copy_dir = work_dir.join(format!("helper-{}", unique_tag()));
+    let copy_dir = work_dir.join(format!("{HELPER_COPY_PREFIX}{}", unique_tag()));
     std::fs::create_dir_all(&copy_dir)?;
     let spawn = || -> io::Result<u32> {
-        let helper = copy_dir.join(name);
-        ditto(helper_src, &helper).map_err(io::Error::other)?;
+        let copy = copy_dir.join(name);
+        ditto(helper_src, &copy).map_err(io::Error::other)?;
         if let Some(parent) = log_path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let log = std::fs::OpenOptions::new().create(true).append(true).open(log_path)?;
-        let mut command = Command::new(&helper);
+        let mut command = Command::new(helper_executable(&copy));
         command.args(args).current_dir(work_dir).stdin(Stdio::null()).stdout(log.try_clone()?).stderr(log);
         // SAFETY: `setsid` is async-signal-safe and touches no memory of the parent.
         unsafe {
@@ -406,16 +474,32 @@ mod tests {
         assert_eq!(std::fs::read_dir(target.parent().unwrap()).unwrap().count(), 0);
     }
 
-    #[test]
-    fn the_helper_runs_detached_from_a_copy_outside_the_bundle() {
+    fn write_script(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
 
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, body).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn wait_for_line(log: &Path) -> String {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let text = std::fs::read_to_string(log).unwrap_or_default();
+            if text.ends_with('\n') {
+                return text;
+            }
+            assert!(Instant::now() < deadline, "the helper wrote nothing");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_helper_runs_detached_from_a_copy_outside_the_bundle() {
         let dir = tempfile::tempdir().unwrap();
-        let helpers = dir.path().join("Dito.app/Contents/Helpers");
-        std::fs::create_dir_all(&helpers).unwrap();
-        let helper = helpers.join("dito-updater");
-        std::fs::write(&helper, "#!/bin/sh\necho \"$0 $1 $$ $(ps -o pgid= -p $$)\"\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let helper = dir.path().join("Dito.app/Contents/Helpers").join(HELPER_APP_NAME);
+        let executable = helper.join("Contents/MacOS").join(HELPER_EXECUTABLE);
+        write_script(&executable, "#!/bin/sh\necho \"$0 $1 $$ $(ps -o pgid= -p $$)\"\n");
         let log = dir.path().join("logs/nested/updater.log");
         let inside = dir.path().join("Dito.app/Contents/work");
         let refused = spawn_detached_updater(&helper, &inside, &[], &log);
@@ -423,20 +507,59 @@ mod tests {
 
         let work = dir.path().join("work");
         spawn_detached_updater(&helper, &work, &["--payload".into()], &log).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let line = loop {
-            let text = std::fs::read_to_string(&log).unwrap_or_default();
-            if text.ends_with('\n') {
-                break text;
-            }
-            assert!(Instant::now() < deadline, "the helper wrote nothing");
-            std::thread::sleep(Duration::from_millis(20));
-        };
+        let line = wait_for_line(&log);
         let fields: Vec<&str> = line.split_whitespace().collect();
-        assert!(fields[0].starts_with(work.to_str().unwrap()), "{line}");
-        assert_eq!(fields[1], "--payload");
-        assert_eq!(fields[2], fields[3], "a new session makes the helper its own process group leader");
-        assert!(helper.exists(), "the source helper stays in place");
+        let copy_prefix = work.join(HELPER_COPY_PREFIX);
+        assert!(fields[0].starts_with(copy_prefix.to_str().unwrap()), "{line}");
+        assert!(line.contains(&format!("/{HELPER_APP_NAME}/Contents/MacOS/{HELPER_EXECUTABLE} ")), "{line}");
+        assert_eq!(fields[fields.len() - 3], "--payload");
+        assert_eq!(
+            fields[fields.len() - 2],
+            fields[fields.len() - 1],
+            "a new session makes the helper its own process group leader"
+        );
+        assert!(executable.exists(), "the source helper stays in place");
+    }
+
+    #[test]
+    fn a_bare_helper_binary_runs_as_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let helper = dir.path().join("target/debug").join(HELPER_EXECUTABLE);
+        write_script(&helper, "#!/bin/sh\necho \"$0\"\n");
+        let log = dir.path().join("updater.log");
+        let work = dir.path().join("work");
+        spawn_detached_updater(&helper, &work, &[], &log).unwrap();
+        let line = wait_for_line(&log);
+        assert!(line.trim_end().ends_with(&format!("/{HELPER_EXECUTABLE}")), "{line}");
+        assert!(line.starts_with(work.to_str().unwrap()), "{line}");
+    }
+
+    #[test]
+    fn stale_helper_copies_are_removed_but_the_running_copy_and_other_files_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let work = dir.path().join("work");
+        let own_exe = work.join("helper-9-1").join(HELPER_APP_NAME).join("Contents/MacOS").join(HELPER_EXECUTABLE);
+        assert!(remove_helper_copies(&work, &own_exe).is_ok(), "a missing work dir is nothing to clean");
+        write_script(&own_exe, "#!/bin/sh\n");
+        std::fs::create_dir_all(work.join("helper-1-0").join(HELPER_APP_NAME).join("Contents")).unwrap();
+        std::fs::create_dir_all(work.join("helper-2-3")).unwrap();
+        std::fs::write(work.join("helper.lock"), b"").unwrap();
+        std::fs::write(work.join("updater.log"), b"").unwrap();
+        std::fs::create_dir_all(work.join("staging")).unwrap();
+        remove_helper_copies(&work, &own_exe).unwrap();
+        let mut left: Vec<_> =
+            std::fs::read_dir(&work).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["helper-9-1", "helper.lock", "staging", "updater.log"]);
+        assert!(own_exe.is_file(), "the lock holder never deletes the copy it runs from");
+    }
+
+    #[test]
+    fn helper_language_args_name_the_helper_lproj_folders() {
+        let tags: Vec<_> =
+            Lang::ALL.iter().map(|lang| helper_language_args(*lang)[1].to_string_lossy().into_owned()).collect();
+        assert_eq!(tags, ["(ja)", "(en)", "(zh-Hans)", "(zh-Hant)", "(ko)", "(mn)", "(fr)"]);
+        assert_eq!(helper_language_args(Lang::Ja)[0], "-AppleLanguages");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub use staging::{
     stage_release, verify_staged_app,
 };
 pub use swap::{
-    SwapBackup, SwapError, activate_app, atomic_swap_app, atomic_swap_app_checked, live_pids_besides,
-    live_running_pids_besides, relaunch_app, request_app_quit, running_pids_for_app, spawn_detached_updater,
-    unexpected_running_pids, wait_for_pid_exit,
+    HELPER_APP_NAME, HELPER_EXECUTABLE, SwapBackup, SwapError, activate_app, atomic_swap_app, atomic_swap_app_checked,
+    helper_language_args, live_pids_besides, live_running_pids_besides, relaunch_app, remove_helper_copies,
+    request_app_quit, running_pids_for_app, spawn_detached_updater, unexpected_running_pids, wait_for_pid_exit,
 };

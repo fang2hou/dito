@@ -223,6 +223,14 @@ jobs:
           grep -E '^Authority=Developer ID Application: ' <<< "$details"
           grep -E '^Timestamp=' <<< "$details"
           codesign -d --entitlements - --xml "$app" 2>/dev/null | grep -F com.apple.security.device.audio-input
+          helper="$app/Contents/Helpers/Dito Updater.app"
+          codesign --verify --strict --verbose=2 "$helper"
+          helper_details=$(codesign -dv --verbose=4 "$helper" 2>&1)
+          grep -Fx 'Identifier=com.fang2hou.dito.updater' <<< "$helper_details"
+          grep -F 'flags=0x10000(runtime)' <<< "$helper_details"
+          grep -E '^Authority=Developer ID Application: ' <<< "$helper_details"
+          grep -E '^Timestamp=' <<< "$helper_details"
+          grep -E '^Info.plist entries=' <<< "$helper_details"
       - name: Check the layered app icon and the deployment target
         run: |
           app=target/bundle/Dito.app
@@ -230,7 +238,7 @@ jobs:
           [[ -s "$app/Contents/Resources/Dito.icns" ]] || { echo "::error::Dito.icns is missing: macOS before 26 needs the flat icon"; exit 1; }
           [[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleIconName" "$app/Contents/Info.plist") == Dito ]]
           [[ $(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist") == 13.0 ]]
-          for bin in Contents/MacOS/dito Contents/Helpers/dito-updater; do
+          for bin in Contents/MacOS/dito "Contents/Helpers/Dito Updater.app/Contents/MacOS/dito-updater"; do
             vtool -show-build "$app/$bin"
             vtool -show-build "$app/$bin" | grep -E '^ +minos 11\.0$'
           done

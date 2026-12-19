@@ -122,10 +122,6 @@ if [[ "$(basename "$bin")" == dito ]]; then
   bin_dir="$(cd "$(dirname "$bin")" && pwd)"
   mkdir -p "$app/Contents/MacOS"
   cp "$bin" "$app/Contents/MacOS/dito"
-  if [[ -x "$bin_dir/dito-updater" ]]; then
-    mkdir -p "$app/Contents/Helpers"
-    cp "$bin_dir/dito-updater" "$app/Contents/Helpers/dito-updater"
-  fi
   # Liquid Glass icon, same pipeline as bundle.sh (cached; see docs/IMPLEMENTATION.md, Engineering Traps).
   # With CFBundleIconName present the system draws the icon from Assets.car in every
   # appearance, and system.rs::set_app_icon keeps out of the way.
@@ -162,9 +158,17 @@ PLIST
   if [[ ! -s "$app/Contents/Resources/Assets.car" ]]; then
     /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist"
   fi
+  updater_app=""
+  if [[ -x "$bin_dir/dito-updater" ]]; then
+    # shellcheck source=scripts/updater-app.sh
+    source "$(dirname "$0")/updater-app.sh"
+    write_updater_app "$app/Contents/Helpers" "$bin_dir/dito-updater" "$bundle_id.updater" \
+      "$app/Contents/Resources" "$bundle_version"
+    updater_app="$app/Contents/Helpers/$UPDATER_APP_NAME"
+  fi
   if [[ -n "$signing_sha1" ]]; then
-    if [[ -f "$app/Contents/Helpers/dito-updater" ]]; then
-      codesign --force --sign "$signing_sha1" "$app/Contents/Helpers/dito-updater"
+    if [[ -n "$updater_app" ]]; then
+      codesign --force --sign "$signing_sha1" "$updater_app"
     fi
     codesign --force --identifier "$bundle_id" --sign "$signing_sha1" "$app"
   fi

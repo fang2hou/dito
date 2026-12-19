@@ -110,7 +110,7 @@ A waveform icon showing the engine status and today's character count, with shor
 
 - Dito checks the release manifest on GitHub Pages silently at launch when auto-check is enabled, without opening any window or sending usage data. Preferences (auto-check on launch and the update channel: Stable, Beta or Alpha, each also taking every more stable channel, never downgrading) and manual checks live on the Dito について page under アップデート (`design:settings/about`), its only home.
 - While an update is available, a 6 pt gold indicator appears on Dito について in both the expanded sidebar and the collapsed rail (`design:settings/sidebar/update-indicator`), leaving the brand health dot strictly for engine health.
-- Installing runs in a standalone signed helper window (`Contents/Helpers/dito-updater`, `design:settings/updater`) copied outside the app bundle so it stays visible while Dito quits, replaces the bundle atomically with rollback on failure, and relaunches. Every downloaded disk image is verified by SHA-256, Developer ID code signature, Team ID and Gatekeeper assessment before installation, and restarting is blocked while dictation or meeting transcription is active.
+- Installing runs in a standalone signed helper window (`Contents/Helpers/Dito Updater.app`, `design:settings/updater`) copied outside the app bundle so it stays visible while Dito quits, replaces the bundle atomically with rollback on failure, and relaunches. Every downloaded disk image is verified by SHA-256, Developer ID code signature, Team ID and Gatekeeper assessment before installation, and restarting is blocked while dictation or meeting transcription is active.
 
 ## Dock
 

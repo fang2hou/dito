@@ -69,6 +69,10 @@ fn parse_payload_path(args: impl IntoIterator<Item = String>) -> Result<PathBuf,
                 let path = iter.next().ok_or_else(|| "missing path after --payload".to_owned())?;
                 payload = Some(PathBuf::from(path));
             }
+            // Read by AppKit from the argument domain, so the helper app's name follows Dito's language.
+            "-AppleLanguages" => {
+                iter.next().ok_or_else(|| "missing value after -AppleLanguages".to_owned())?;
+            }
             other => return Err(format!("unknown argument: {other}")),
         }
     }
@@ -126,6 +130,16 @@ fn main() {
                 std::process::exit(1);
             }
         };
+
+    // Only under the lock: a helper Dito started a moment ago may still be launching from its copy.
+    match std::env::current_exe() {
+        Ok(own_exe) => {
+            if let Err(error) = dito_platform::updater::remove_helper_copies(&work_dir, &own_exe) {
+                tracing::warn!("could not remove earlier updater copies: {error}");
+            }
+        }
+        Err(error) => tracing::warn!("could not locate the running updater, keeping earlier copies: {error}"),
+    }
 
     dito_core::i18n::set_system_language(dito_platform::system::system_language());
     let lang = payload.language.resolve();
@@ -212,6 +226,9 @@ mod tests {
         assert!(parse_payload_path(Vec::<String>::new()).is_err());
         assert!(parse_payload_path(["--payload".into()]).is_err());
         assert!(parse_payload_path(["--other".into()]).is_err());
+        let with_language = ["--payload", "/tmp/p.json", "-AppleLanguages", "(zh-Hans)"].map(String::from);
+        assert_eq!(parse_payload_path(with_language), Ok(PathBuf::from("/tmp/p.json")));
+        assert!(parse_payload_path(["--payload", "/tmp/p.json", "-AppleLanguages"].map(String::from)).is_err());
     }
 
     #[test]
