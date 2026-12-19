@@ -129,18 +129,17 @@ impl ClipboardSwap {
         Self::begin_on(&System, &WRITES, text)
     }
 
-    /// The old clipboard is read before taking the lock. It is kept for the restore only if nothing wrote to the
-    /// clipboard meanwhile; otherwise the text simply stays after the paste.
+    /// The old clipboard is read before taking the lock. Anything written to the clipboard meanwhile is newer than
+    /// that read and is left alone: the paste then fails before it writes or sends anything.
     fn begin_on(board: &impl Board, writes: &Mutex<Writes>, text: &str) -> Result<Self, InsertError> {
         let (write_before, count_before) = (lock(writes).latest, board.change_count());
         let prev = board.snapshot();
         let mut writes = lock(writes);
-        let unchanged = writes.latest == write_before && board.change_count() == count_before;
-        if !unchanged {
-            tracing::info!("insert: the clipboard changed while it was read; it will not be restored after the paste");
+        if writes.latest != write_before || board.change_count() != count_before {
+            return Err(InsertError::ClipboardChanged);
         }
         board.write_text(text)?;
-        Ok(Self { prev: prev.filter(|_| unchanged), write: writes.record(), count_after_write: board.change_count() })
+        Ok(Self { prev, write: writes.record(), count_after_write: board.change_count() })
     }
 
     pub fn restore(&self) {
@@ -259,6 +258,10 @@ fn read_after_copy_on(
         tracing::warn!("selection: the clipboard cannot be read; not copying the selection over it");
         return Copied::NotStarted;
     };
+    if lock(writes).latest != write_before {
+        tracing::info!("selection: Dito wrote to the clipboard while it was read; not copying over that write");
+        return Copied::Nothing;
+    }
     let before = board.change_count();
     if !copy() {
         return Copied::NotStarted;
@@ -428,14 +431,13 @@ mod tests {
     }
 
     #[test]
-    fn a_write_during_the_paste_snapshot_is_never_restored_over() {
+    fn a_write_during_the_paste_snapshot_cancels_the_paste_before_it_writes() {
         let writes = Mutex::new(Writes::default());
         let board = Stub::new(&writes, "user's");
         *board.during_read.borrow_mut() = Some(Box::new(|b: &Stub| copy_on(b, b.writes, "history").unwrap()));
-        let swap = ClipboardSwap::begin_on(&board, &writes, "dictated").unwrap();
-        swap.restore_on(&board, &writes);
-        assert_eq!(board.restores.get(), 0, "a snapshot taken across a write is dropped");
-        assert_eq!(*board.text.borrow(), "dictated");
+        let swap = ClipboardSwap::begin_on(&board, &writes, "dictated");
+        assert!(matches!(swap, Err(InsertError::ClipboardChanged)), "{swap:?}");
+        assert_eq!(*board.text.borrow(), "history", "the newer write is never overwritten");
     }
 
     #[test]
@@ -453,6 +455,26 @@ mod tests {
         );
         assert_eq!(copied, Copied::Text("selected".into()));
         assert_eq!(*board.text.borrow(), "user's");
+    }
+
+    #[test]
+    fn a_dito_write_during_the_selection_snapshot_sends_no_copy() {
+        let writes = Mutex::new(Writes::default());
+        let board = Stub::new(&writes, "user's");
+        *board.during_read.borrow_mut() = Some(Box::new(|b: &Stub| copy_on(b, b.writes, "history").unwrap()));
+        let copy_sent = Cell::new(false);
+        let copied = read_after_copy_on(
+            &board,
+            &writes,
+            || {
+                copy_sent.set(true);
+                true
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(copied, Copied::Nothing);
+        assert!(!copy_sent.get(), "the app's Copy must not run over the newer write");
+        assert_eq!(*board.text.borrow(), "history");
     }
 
     #[test]
