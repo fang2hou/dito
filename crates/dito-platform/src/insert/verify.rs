@@ -1,12 +1,12 @@
 use std::time::{Duration, Instant};
 
-use dito_core::insert::{Outcome, outcome};
+use dito_core::insert::{CaretWatch, Outcome, Step, VERIFY_POLL_MS, Watch};
 
 use super::ax::AxElement;
 use super::focus::{FocusTarget, read_focus};
+use super::terminals::in_terminal;
 
-const VERIFY_TRIES: usize = 8;
-const VERIFY_POLL: Duration = Duration::from_millis(40);
+const VERIFY_POLL: Duration = Duration::from_millis(VERIFY_POLL_MS);
 /// How long a field may take to show new text. Terminals serve their accessibility text from a
 /// cache (Ghostty keeps it for 500 ms after a read), so an earlier look still shows the old text.
 const CONTENT_SETTLE: Duration = Duration::from_millis(600);
@@ -28,8 +28,10 @@ impl ContentMark {
         Some(Self { length, tail, read_at: Instant::now() })
     }
 
+    /// A tail that could not be read on one side is no evidence of a change.
     fn differs_from(&self, earlier: &Self) -> bool {
-        self.length != earlier.length || self.tail != earlier.tail
+        let tails_differ = matches!((&self.tail, &earlier.tail), (Some(now), Some(then)) if now != then);
+        self.length != earlier.length || tails_differ
     }
 }
 
@@ -50,92 +52,98 @@ fn content_changed_since(element: &AxElement, mark: &ContentMark, polls: &mut us
     }
 }
 
-/// Returns the verdict and the last selection location seen (the next baseline).
+/// Confirmed only when the caret reaches the end of the text, or when the field shows the whole text before the caret
+/// (editors rewrite text as it arrives: smart quotes, `...` to `…`, markdown spacing). Everything else after a
+/// dispatch is `NotConfirmed`, which never leads to another dispatch.
 ///
-/// Editors rewrite text as it arrives (smart quotes, `...` to `…`, markdown spacing), so the cursor can move by fewer
-/// units than posted even though everything landed. When the cursor verdict is a refute, the field's content gets a
-/// second look before declaring failure.
-///
-/// Terminals (Ghostty and friends) report a selection that stays at 0 whatever is typed. A cursor
-/// that did not move is therefore no proof that nothing landed: when the field changed since
-/// `content` was read, the cursor cannot be trusted and the result is unverifiable, not a failure.
+/// Terminals (Ghostty and friends) report a selection that stays at 0 whatever is typed. In a terminal, a caret that
+/// never moved over a field that really changed since `content` was read means the target cannot be verified, and the
+/// insert is accepted. In any other app the same reading is not confirmed: it is as likely a stale caret over a
+/// partly landed text.
 pub(super) fn verify(
     target: &FocusTarget,
-    expected: usize,
+    step: Step,
     before: Option<usize>,
     content: Option<&ContentMark>,
     text: &str,
-) -> (Outcome, Option<usize>) {
+) -> Outcome {
     let started = Instant::now();
     let mut polls = 0;
-    let result = verify_counting(target, expected, before, content, text, &mut polls);
-    dito_core::trace_log!(
-        expected,
-        polls,
-        verify_ms = started.elapsed().as_millis() as u64,
-        outcome = ?result.0,
-        "insert: verification finished"
-    );
-    result
+    let expected = text.encode_utf16().count();
+    let (outcome, caret) = verify_counting(target, step, expected, before, content, text, &mut polls);
+    let verify_ms = started.elapsed().as_millis() as u64;
+    dito_core::trace_log!(expected, base = ?before, caret = ?caret, polls, verify_ms, outcome = ?outcome, "insert: verification finished");
+    if outcome == Outcome::NotConfirmed {
+        tracing::warn!(
+            "insert: not confirmed; base {before:?}, caret {caret:?}, expected {expected} units, {polls} polls, \
+             verify_ms {verify_ms}"
+        );
+    }
+    outcome
 }
 
-/// [`verify`], counting every read of the cursor or the content in `polls`.
+/// [`verify`], counting every read of the cursor or the content in `polls`; also returns the last caret read.
 fn verify_counting(
     target: &FocusTarget,
+    step: Step,
     expected: usize,
     before: Option<usize>,
     content: Option<&ContentMark>,
     text: &str,
     polls: &mut usize,
 ) -> (Outcome, Option<usize>) {
-    // Without a baseline the delta can never be observed, so the verdict is Unknown whatever
-    // happens (key-window targets, secure fields); the poll loop would only add latency.
-    let Some(base) = before else { return (Outcome::Unknown, None) };
+    // Without a baseline the delta can never be observed (key-window targets, secure fields); the poll loop would
+    // only add latency.
+    let Some(base) = before else { return (Outcome::Unverifiable, None) };
     if is_xterm_input(&target.element) {
         tracing::info!("insert: the focus is a terminal's input proxy, which never shows what arrives; not verifiable");
-        return (Outcome::Unknown, None);
+        return (Outcome::Unverifiable, None);
     }
-    let mut last = None;
-    for _ in 0..VERIFY_TRIES {
+    let fixed_caret = in_terminal(&target.element);
+    let mut watch = CaretWatch::new(base, expected, step, fixed_caret);
+    let deadline = Instant::now() + watch.deadline();
+    loop {
         std::thread::sleep(VERIFY_POLL);
         *polls += 1;
         let cur = match read_focus() {
             Some(focused) if target.same_identity(&focused) => focused.cursor,
-            Some(_) => return (Outcome::Unknown, last),
-            None => continue,
+            Some(_) => {
+                tracing::warn!("insert: focus left the field during verification");
+                return (Outcome::NotConfirmed, watch.last());
+            }
+            None => None,
         };
-        if cur.is_some() {
-            last = cur;
-        }
-        if let Some(a) = cur
-            && a >= base
-            && a - base >= expected
-        {
-            return (Outcome::Confirmed, cur);
+        match watch.observe(cur) {
+            Watch::Keep if Instant::now() < deadline => {}
+            Watch::Keep | Watch::Ended => break,
+            Watch::Confirmed => return (Outcome::Confirmed, watch.last()),
         }
     }
-    let verdict = outcome(expected, Some(base), last);
-    if matches!(verdict, Outcome::Refuted { .. })
-        && let Some(caret) = last.filter(|&caret| caret > base)
+    let last = watch.last();
+    if let Some(caret) = last.filter(|&caret| caret > base)
+        && landed_by_content(text_before(&target.element, caret, expected).as_deref(), text)
     {
-        let length = expected.saturating_mul(2).saturating_add(8).min(caret);
-        let nearby = target.element.text_for_range(caret - length, length);
-        let value = nearby.is_none().then(|| target.element.string("AXValue")).flatten();
-        let before_caret =
-            nearby.as_deref().or_else(|| value.as_deref().and_then(|value| prefix_at_utf16(value, caret)));
-        if landed_by_content(before_caret, text) {
-            tracing::info!("insert: cursor disagrees but the text is before the caret; counting it as confirmed");
-            return (Outcome::Confirmed, last);
-        }
+        tracing::info!("insert: cursor disagrees but the text is before the caret; counting it as confirmed");
+        return (Outcome::Confirmed, last);
     }
-    if last == Some(base)
+    if fixed_caret
+        && watch.never_moved()
         && let Some(mark) = content
         && content_changed_since(&target.element, mark, polls)
     {
         tracing::info!("insert: the field changed but its cursor never moves; the cursor cannot verify this target");
-        return (Outcome::Unknown, last);
+        return (Outcome::Unverifiable, last);
     }
-    (verdict, last)
+    (Outcome::NotConfirmed, last)
+}
+
+/// Up to twice the attempted length (plus a little) of the field's text ending at `caret`.
+fn text_before(element: &AxElement, caret: usize, expected: usize) -> Option<String> {
+    let length = expected.saturating_mul(2).saturating_add(8).min(caret);
+    element.text_for_range(caret - length, length).or_else(|| {
+        let value = element.string("AXValue")?;
+        prefix_at_utf16(&value, caret).map(str::to_owned)
+    })
 }
 
 /// xterm.js (Orca, VS Code, Hyper and other Electron terminals) takes keys and pastes in a hidden textarea that it
@@ -178,7 +186,22 @@ fn landed_by_content(value: Option<&str>, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_xterm_input_proxy, landed_by_content, prefix_at_utf16};
+    use std::time::Instant;
+
+    use super::{ContentMark, is_xterm_input_proxy, landed_by_content, prefix_at_utf16};
+
+    fn mark(length: usize, tail: Option<&str>) -> ContentMark {
+        ContentMark { length, tail: tail.map(str::to_owned), read_at: Instant::now() }
+    }
+
+    #[test]
+    fn only_a_real_change_counts_as_a_changed_field() {
+        assert!(mark(12, Some("ab")).differs_from(&mark(10, Some("ab"))));
+        assert!(mark(10, Some("ac")).differs_from(&mark(10, Some("ab"))));
+        assert!(!mark(10, None).differs_from(&mark(10, Some("ab"))), "a failed tail read is no change");
+        assert!(!mark(10, Some("ab")).differs_from(&mark(10, None)), "a failed tail read is no change");
+        assert!(!mark(10, Some("ab")).differs_from(&mark(10, Some("ab"))));
+    }
 
     #[test]
     fn the_xterm_input_proxy_is_recognized_by_class_or_label() {

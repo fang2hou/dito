@@ -45,50 +45,99 @@ impl<'a> Iterator for Utf16Chunks<'a> {
     }
 }
 
-/// `Refuted.inserted` is the number of UTF-16 units observed landing during this attempt (0 = nothing landed, partial
-/// = some chunks dropped).
+/// What one insert attempt came to. Once anything was dispatched the flow never dispatches the text again: a
+/// verification that cannot confirm the insert leaves the field as it is and puts the text on the clipboard, because
+/// accessibility reads from Chromium and Electron trail what has landed and a retry would type it twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
+    /// The caret reached the end of the text, or the field shows the whole text before the caret.
     Confirmed,
-    /// The AX cursor could not be read before or after: retrying would risk duplicating text
-    /// that may have landed, so the attempt is accepted.
-    Unknown,
-    Refuted {
-        inserted: usize,
-    },
+    /// The target can never be verified (no caret, a terminal's input proxy, a caret that stays put while the field
+    /// changes): the insert is accepted.
+    Unverifiable,
+    /// Something was dispatched but the insert could not be confirmed: lost focus or caret, a caret short of the end
+    /// or behind the start, a field that does not show the text, a timeout, or a dispatch that failed partway.
+    NotConfirmed,
+    /// Nothing reached the target: the attempt failed before its first event was posted.
+    NotDispatched,
 }
 
-/// `expected` is the UTF-16 length of the attempted text.
-pub fn outcome(expected: usize, before: Option<usize>, after: Option<usize>) -> Outcome {
-    match (before, after) {
-        (Some(before), Some(after)) => {
-            let inserted = after.saturating_sub(before);
-            if inserted >= expected { Outcome::Confirmed } else { Outcome::Refuted { inserted } }
+/// Gap between caret reads while verifying an insert.
+pub const VERIFY_POLL_MS: u64 = 40;
+/// In a terminal, a caret still at the start after this many reads ends the look early: terminals never move it.
+const MIN_POLLS: usize = 8;
+/// Reads allowed beyond the minimum for the caret to reach the end: one second, plus one read per chunk when typing.
+const EXTRA_POLLS: usize = 25;
+/// No look lasts longer than three seconds, however long the text.
+const MAX_POLLS: usize = 75;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Watch {
+    Keep,
+    Confirmed,
+    Ended,
+}
+
+/// Watches the caret after an insert until it reaches the end of the text. Chromium and Electron serve the caret from
+/// a cache that trails the renderer, so a caret short of the end is only ever "not confirmed", never a measure of
+/// what landed.
+#[derive(Debug, Clone)]
+pub struct CaretWatch {
+    base: usize,
+    expected: usize,
+    max_polls: usize,
+    polls: usize,
+    last: Option<usize>,
+    left_base: bool,
+    fixed_caret: bool,
+}
+
+impl CaretWatch {
+    /// `expected` is the UTF-16 length of the text. Typing lands chunk by chunk, so its budget grows with the chunk
+    /// count; a paste lands at once. `fixed_caret` is for targets known to keep their caret in place (terminals),
+    /// whose look may end early.
+    pub fn new(base: usize, expected: usize, step: Step, fixed_caret: bool) -> Self {
+        let chunks = match step {
+            Step::Type => expected.div_ceil(TYPE_CHUNK_UNITS),
+            Step::Paste => 0,
+        };
+        let max_polls = (MIN_POLLS + EXTRA_POLLS + chunks).min(MAX_POLLS);
+        Self { base, expected, max_polls, polls: 0, last: None, left_base: false, fixed_caret }
+    }
+
+    /// The wall-clock limit matching the poll budget: slow accessibility reads must not stretch a look.
+    pub fn deadline(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.max_polls as u64 * VERIFY_POLL_MS)
+    }
+
+    pub fn observe(&mut self, caret: Option<usize>) -> Watch {
+        self.polls += 1;
+        if let Some(caret) = caret {
+            self.last = Some(caret);
+            self.left_base |= caret != self.base;
+            if caret >= self.base && caret - self.base >= self.expected {
+                return Watch::Confirmed;
+            }
         }
-        _ => Outcome::Unknown,
+        let parked = self.fixed_caret && self.never_moved();
+        if self.polls >= self.max_polls || (self.polls >= MIN_POLLS && parked) { Watch::Ended } else { Watch::Keep }
+    }
+
+    /// The last caret read, if any.
+    pub fn last(&self) -> Option<usize> {
+        self.last
+    }
+
+    /// Every readable read so far was at the start: the caret never moved.
+    pub fn never_moved(&self) -> bool {
+        !self.left_base && self.last == Some(self.base)
     }
 }
 
-/// `Type { from }` starts at the UTF-16 offset `from`; `from > 0` continues after a partial insert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    Type { from: usize },
-    Paste,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepKind {
     Type,
     Paste,
-}
-
-impl Step {
-    pub fn kind(self) -> StepKind {
-        match self {
-            Step::Type { .. } => StepKind::Type,
-            Step::Paste => StepKind::Paste,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,68 +147,44 @@ pub enum Next {
     CopyToClipboard,
 }
 
-/// At most one attempt with the other method and one continuation after a partial insert. Once anything has landed,
-/// the whole text is never retried (that would duplicate the prefix).
+/// The configured method first; the other method only when nothing was dispatched; the clipboard when nothing could
+/// be dispatched or a dispatched insert was not confirmed.
 #[derive(Debug, Clone)]
 pub struct Flow {
-    typing_used: bool,
-    paste_used: bool,
+    tried_other: bool,
 }
 
 impl Flow {
-    pub fn new(configured: InsertMethod) -> Self {
-        let mut flow = Self { typing_used: false, paste_used: false };
-        flow.mark_used(Flow::first(configured).kind());
-        flow
+    pub fn new() -> Self {
+        Self { tried_other: false }
     }
 
     pub fn first(configured: InsertMethod) -> Step {
         match configured {
-            InsertMethod::KeyInput => Step::Type { from: 0 },
+            InsertMethod::KeyInput => Step::Type,
             InsertMethod::Paste => Step::Paste,
         }
     }
 
-    fn mark_used(&mut self, kind: StepKind) {
-        match kind {
-            StepKind::Type => self.typing_used = true,
-            StepKind::Paste => self.paste_used = true,
-        }
-    }
-
-    fn other_unused(&self, kind: StepKind) -> Option<Step> {
-        match kind {
-            StepKind::Type if !self.paste_used => Some(Step::Paste),
-            StepKind::Paste if !self.typing_used => Some(Step::Type { from: 0 }),
-            _ => None,
-        }
-    }
-
-    /// `Refuted.inserted` is always below the attempted length, so a continuation offset is always within the text.
     pub fn advance(&mut self, attempted: Step, result: Outcome) -> Next {
-        let inserted = match result {
-            Outcome::Confirmed | Outcome::Unknown => return Next::Done,
-            Outcome::Refuted { inserted } => inserted,
-        };
-        let next = match attempted {
-            // Fresh typing landed nothing: one attempt with the other mechanism.
-            Step::Type { from: 0 } if inserted == 0 => self.other_unused(StepKind::Type).map(Next::Attempt),
-            // Fresh typing landed part of it: continue with the missing suffix.
-            Step::Type { from: 0 } => Some(Next::Attempt(Step::Type { from: inserted })),
-            // A continuation never gets the whole text again, whatever it landed.
-            Step::Type { .. } => None,
-            // Paste landed nothing: one typing attempt. A partial paste cannot be continued
-            // (no offset to resume from), and retyping would duplicate the pasted prefix.
-            Step::Paste if inserted == 0 => self.other_unused(StepKind::Paste).map(Next::Attempt),
-            Step::Paste => None,
-        };
-        match next {
-            Some(Next::Attempt(step)) => {
-                self.mark_used(step.kind());
-                Next::Attempt(step)
+        match result {
+            Outcome::Confirmed | Outcome::Unverifiable => Next::Done,
+            Outcome::NotConfirmed => Next::CopyToClipboard,
+            Outcome::NotDispatched if !self.tried_other => {
+                self.tried_other = true;
+                Next::Attempt(match attempted {
+                    Step::Type => Step::Paste,
+                    Step::Paste => Step::Type,
+                })
             }
-            _ => Next::CopyToClipboard,
+            Outcome::NotDispatched => Next::CopyToClipboard,
         }
+    }
+}
+
+impl Default for Flow {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -192,68 +217,109 @@ mod tests {
     }
 
     #[test]
-    fn outcome_confirms_when_the_selection_moved_enough() {
-        assert_eq!(outcome(7, Some(5), Some(12)), Outcome::Confirmed);
-        assert_eq!(outcome(0, Some(5), Some(5)), Outcome::Confirmed);
+    fn newlines_are_chunked_like_any_other_unit() {
+        let text = "同时还有一个问题：\n目前图标一直固定在最亮状态。\n1. APP 和 Updater";
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let cs = chunks(&units, TYPE_CHUNK_UNITS);
+        assert!(cs.iter().all(|c| c.len() <= TYPE_CHUNK_UNITS));
+        assert_eq!(String::from_utf16(&cs.concat()).unwrap(), text);
+    }
+
+    fn watch(expected: usize, step: Step, reads: &[Option<usize>]) -> (Vec<Watch>, CaretWatch) {
+        let mut w = CaretWatch::new(10, expected, step, true);
+        let verdicts = reads.iter().map(|&read| w.observe(read)).collect();
+        (verdicts, w)
     }
 
     #[test]
-    fn outcome_refutes_with_the_observed_delta() {
-        assert_eq!(outcome(10, Some(5), Some(8)), Outcome::Refuted { inserted: 3 });
-        assert_eq!(outcome(4, Some(9), Some(5)), Outcome::Refuted { inserted: 0 });
+    fn a_caret_reaching_the_end_confirms_at_once() {
+        let (verdicts, _) = watch(5, Step::Type, &[Some(12), Some(15)]);
+        assert_eq!(verdicts, [Watch::Keep, Watch::Confirmed]);
     }
 
     #[test]
-    fn unreadable_selections_are_unknown_never_refuted() {
-        assert_eq!(outcome(4, None, Some(9)), Outcome::Unknown);
-        assert_eq!(outcome(4, Some(9), None), Outcome::Unknown);
-        assert_eq!(outcome(4, None, None), Outcome::Unknown);
+    fn in_a_terminal_a_caret_parked_at_the_start_ends_the_look_after_the_minimum() {
+        let (verdicts, w) = watch(5, Step::Type, &[Some(10); MIN_POLLS]);
+        assert_eq!(verdicts.last(), Some(&Watch::Ended));
+        assert!(verdicts[..MIN_POLLS - 1].iter().all(|&v| v == Watch::Keep));
+        assert!(w.never_moved());
     }
 
     #[test]
-    fn typed_input_falls_through_to_paste_then_clipboard_when_nothing_lands() {
-        let mut flow = Flow::new(InsertMethod::KeyInput);
-        assert_eq!(Flow::first(InsertMethod::KeyInput), Step::Type { from: 0 });
-        assert_eq!(flow.advance(Step::Type { from: 0 }, Outcome::Refuted { inserted: 0 }), Next::Attempt(Step::Paste));
-        assert_eq!(flow.advance(Step::Paste, Outcome::Refuted { inserted: 0 }), Next::CopyToClipboard);
+    fn outside_a_terminal_a_parked_caret_keeps_watching_until_the_budget() {
+        let mut w = CaretWatch::new(10, 5, Step::Type, false);
+        let budget = w.max_polls;
+        let verdicts: Vec<Watch> = (0..budget).map(|_| w.observe(Some(10))).collect();
+        assert!(verdicts[..budget - 1].iter().all(|&v| v == Watch::Keep));
+        assert_eq!(verdicts.last(), Some(&Watch::Ended));
     }
 
     #[test]
-    fn paste_first_falls_through_to_typing_then_clipboard() {
-        let mut flow = Flow::new(InsertMethod::Paste);
-        assert_eq!(Flow::first(InsertMethod::Paste), Step::Paste);
-        assert_eq!(flow.advance(Step::Paste, Outcome::Refuted { inserted: 0 }), Next::Attempt(Step::Type { from: 0 }));
-        assert_eq!(flow.advance(Step::Type { from: 0 }, Outcome::Refuted { inserted: 0 }), Next::CopyToClipboard);
+    fn a_caret_short_of_the_end_keeps_watching_until_the_budget() {
+        let mut w = CaretWatch::new(10, 190, Step::Type, false);
+        let budget = w.max_polls;
+        let verdicts: Vec<Watch> = (0..budget).map(|_| w.observe(Some(60))).collect();
+        assert!(verdicts[..budget - 1].iter().all(|&v| v == Watch::Keep));
+        assert_eq!(verdicts.last(), Some(&Watch::Ended));
+        assert!(!w.never_moved());
     }
 
     #[test]
-    fn a_partial_typing_continues_with_only_the_missing_suffix() {
-        let mut flow = Flow::new(InsertMethod::KeyInput);
-        assert_eq!(
-            flow.advance(Step::Type { from: 0 }, Outcome::Refuted { inserted: 3 }),
-            Next::Attempt(Step::Type { from: 3 })
+    fn the_budget_is_capped_and_paste_does_not_scale_with_chunks() {
+        assert_eq!(CaretWatch::new(0, 100_000, Step::Type, false).max_polls, MAX_POLLS);
+        assert_eq!(CaretWatch::new(0, 100_000, Step::Paste, false).max_polls, MIN_POLLS + EXTRA_POLLS);
+        assert!(
+            CaretWatch::new(0, 190, Step::Type, false).max_polls
+                > CaretWatch::new(0, 190, Step::Paste, false).max_polls
         );
-        // The continuation drops its own chunks: no more retries, the prefix must not be duplicated.
-        assert_eq!(flow.advance(Step::Type { from: 3 }, Outcome::Refuted { inserted: 2 }), Next::CopyToClipboard);
+    }
+
+    /// Drives the flow the way delivery does: `results` answers each attempt in turn, and an attempt counts as a
+    /// dispatch unless it reports `NotDispatched`.
+    fn deliver(configured: InsertMethod, results: &[Outcome]) -> (Next, Vec<Step>, usize) {
+        let mut flow = Flow::new();
+        let mut step = Flow::first(configured);
+        let mut steps = Vec::new();
+        let mut dispatches = 0;
+        for &result in results {
+            steps.push(step);
+            if result != Outcome::NotDispatched {
+                dispatches += 1;
+            }
+            match flow.advance(step, result) {
+                Next::Attempt(next) => step = next,
+                end => return (end, steps, dispatches),
+            }
+        }
+        panic!("the flow asked for more attempts than {results:?}");
     }
 
     #[test]
-    fn a_stalled_continuation_never_restarts_the_whole_text() {
-        let mut flow = Flow::new(InsertMethod::KeyInput);
-        flow.advance(Step::Type { from: 0 }, Outcome::Refuted { inserted: 3 });
-        assert_eq!(flow.advance(Step::Type { from: 3 }, Outcome::Refuted { inserted: 0 }), Next::CopyToClipboard);
+    fn a_dispatched_insert_is_never_dispatched_again() {
+        let after_dispatch = [
+            (Outcome::Confirmed, Next::Done),
+            (Outcome::Unverifiable, Next::Done),
+            (Outcome::NotConfirmed, Next::CopyToClipboard),
+        ];
+        for configured in [InsertMethod::KeyInput, InsertMethod::Paste] {
+            for (result, expected) in after_dispatch {
+                for pre_dispatch_failure in [false, true] {
+                    let script: Vec<Outcome> =
+                        if pre_dispatch_failure { vec![Outcome::NotDispatched, result] } else { vec![result] };
+                    let (end, steps, dispatches) = deliver(configured, &script);
+                    assert_eq!(dispatches, 1, "{configured:?} {script:?}");
+                    assert_eq!(end, expected, "{configured:?} {script:?}");
+                    assert_eq!(steps.len(), script.len(), "{configured:?} {script:?}");
+                }
+            }
+        }
     }
 
     #[test]
-    fn a_partial_paste_goes_straight_to_clipboard() {
-        let mut flow = Flow::new(InsertMethod::Paste);
-        assert_eq!(flow.advance(Step::Paste, Outcome::Refuted { inserted: 4 }), Next::CopyToClipboard);
-    }
-
-    #[test]
-    fn confirmed_or_unknown_attempts_end_the_flow() {
-        let mut flow = Flow::new(InsertMethod::KeyInput);
-        assert_eq!(flow.advance(Step::Type { from: 0 }, Outcome::Confirmed), Next::Done);
-        assert_eq!(flow.advance(Step::Type { from: 0 }, Outcome::Unknown), Next::Done);
+    fn a_failure_before_dispatch_switches_method_once_then_falls_back_to_the_clipboard() {
+        let (end, steps, dispatches) = deliver(InsertMethod::KeyInput, &[Outcome::NotDispatched, Outcome::Confirmed]);
+        assert_eq!((end, steps, dispatches), (Next::Done, vec![Step::Type, Step::Paste], 1));
+        let (end, steps, dispatches) = deliver(InsertMethod::Paste, &[Outcome::NotDispatched, Outcome::NotDispatched]);
+        assert_eq!((end, steps, dispatches), (Next::CopyToClipboard, vec![Step::Paste, Step::Type], 0));
     }
 }

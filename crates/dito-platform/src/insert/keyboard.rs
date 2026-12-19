@@ -28,26 +28,42 @@ fn post_key(keycode: u16, down: bool, flags: Option<CGEventFlags>, text: Option<
     true
 }
 
-/// Returns false only when events could not be posted at all; whether they land is verified separately.
-pub(super) fn post_type(units: &[u16]) -> bool {
-    let mut ok = true;
-    for chunk in Utf16Chunks::new(units, TYPE_CHUNK_UNITS) {
-        ok &= post_key(0, true, None, Some(chunk));
-        ok &= post_key(0, false, None, Some(chunk));
-        std::thread::sleep(Duration::from_millis(TYPE_CHUNK_GAP_MS));
-    }
-    ok
+/// How much of an insert reached the event stream. `Partly` means some events went out before one could not be
+/// built: the target may hold any prefix of the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Posted {
+    Nothing,
+    Partly,
+    All,
 }
 
-pub(super) fn post_paste() -> bool {
+/// Stops at the first event that cannot be built; whether the posted events land is verified separately.
+pub(super) fn post_type(units: &[u16]) -> Posted {
+    for (index, chunk) in Utf16Chunks::new(units, TYPE_CHUNK_UNITS).enumerate() {
+        if !post_key(0, true, None, Some(chunk)) {
+            return if index == 0 { Posted::Nothing } else { Posted::Partly };
+        }
+        // Text rides only on the key-down, where every target inserts it; a key-up has nothing to insert.
+        if !post_key(0, false, None, None) {
+            return Posted::Partly;
+        }
+        std::thread::sleep(Duration::from_millis(TYPE_CHUNK_GAP_MS));
+    }
+    Posted::All
+}
+
+pub(super) fn post_paste() -> Posted {
     post_command_key(KEYCODE_V)
 }
 
 pub(super) fn post_copy() -> bool {
-    post_command_key(KEYCODE_C)
+    post_command_key(KEYCODE_C) == Posted::All
 }
 
-fn post_command_key(keycode: u16) -> bool {
+fn post_command_key(keycode: u16) -> Posted {
     let command = Some(CGEventFlags::CGEventFlagCommand);
-    post_key(keycode, true, command, None) && post_key(keycode, false, command, None)
+    if !post_key(keycode, true, command, None) {
+        return Posted::Nothing;
+    }
+    if post_key(keycode, false, command, None) { Posted::All } else { Posted::Partly }
 }
