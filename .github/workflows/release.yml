@@ -231,17 +231,39 @@ jobs:
           grep -E '^Authority=Developer ID Application: ' <<< "$helper_details"
           grep -E '^Timestamp=' <<< "$helper_details"
           grep -E '^Info.plist entries=' <<< "$helper_details"
-      - name: Check the layered app icon and the deployment target
+      - name: Check the layered app icons and the deployment target
         run: |
           app=target/bundle/Dito.app
-          [[ -s "$app/Contents/Resources/Assets.car" ]] || { echo "::error::Assets.car is missing: the layered icon was not compiled"; exit 1; }
-          [[ -s "$app/Contents/Resources/Dito.icns" ]] || { echo "::error::Dito.icns is missing: macOS before 26 needs the flat icon"; exit 1; }
-          [[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleIconName" "$app/Contents/Info.plist") == Dito ]]
+          check_icon() {
+            local bundle=$1 name=$2
+            [[ -s "$bundle/Contents/Resources/Assets.car" ]] || { echo "::error::$bundle: Assets.car is missing: the layered icon was not compiled"; exit 1; }
+            [[ -s "$bundle/Contents/Resources/$name.icns" ]] || { echo "::error::$bundle: $name.icns is missing: macOS before 26 needs the flat icon"; exit 1; }
+            [[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleIconName" "$bundle/Contents/Info.plist") == "$name" ]]
+            [[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleIconFile" "$bundle/Contents/Info.plist") == "$name" ]]
+            info=$(assetutil --info "$bundle/Contents/Resources/Assets.car")
+            echo "$info"
+            grep -F "\"Name\" : \"$name\"" <<< "$info"
+          }
+          check_icon "$app" Dito
+          check_icon "$app/Contents/Helpers/Dito Updater.app" DitoUpdater
           [[ $(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist") == 13.0 ]]
           for bin in Contents/MacOS/dito "Contents/Helpers/Dito Updater.app/Contents/MacOS/dito-updater"; do
             vtool -show-build "$app/$bin"
             vtool -show-build "$app/$bin" | grep -E '^ +minos 11\.0$'
           done
+      - name: Render the icon previews
+        continue-on-error: true
+        run: |
+          scripts/icon.sh preview target/icon-preview/Dito Dito
+          scripts/icon.sh preview target/icon-preview/DitoUpdater DitoUpdater
+      - name: Upload the icon previews
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: icon-previews
+          path: target/icon-preview
+          if-no-files-found: warn
+          retention-days: 7
       - name: Notarize, staple and assess the DMG
         env:
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}

@@ -94,7 +94,7 @@ bundle_version=$(scripts/workspace-version.sh --bundle)
 # shellcheck source=scripts/updater-app.sh
 source scripts/updater-app.sh
 write_updater_app "$app/Contents/Helpers" "target/$profile/dito-updater" com.fang2hou.dito.updater \
-  "$app/Contents/Resources" "$bundle_version"
+  compile "$bundle_version"
 updater_app="$app/Contents/Helpers/$UPDATER_APP_NAME"
 
 plutil -replace CFBundleVersion -string "$bundle_version" "$app/Contents/Info.plist"
