@@ -53,8 +53,10 @@ fn restore_pasteboard(items: &PasteboardItems) -> bool {
     pb.writeObjects(&NSArray::from_slice(&writing))
 }
 
-/// Dito's own clipboard writes, numbered in order. Every write, and a restore's check and write together, happen under
-/// [`WRITES`], so an older paste's restore can never land over a newer Dito write that slipped in between.
+/// Dito's own clipboard writes on the insertion path (paste, its restore, the fallback copy, the selection copy's
+/// restore, and History's copy through [`copy_to_clipboard`]), numbered in order. Each write and a restore's check and
+/// write happen together under [`WRITES`], so an older restore can never land over a newer one of these writes. The
+/// lock is never held across a read of another app's pasteboard data, which a slow provider can stall, or a sleep.
 #[derive(Debug, Default)]
 struct Writes {
     latest: u64,
@@ -75,8 +77,42 @@ impl Writes {
 
 static WRITES: Mutex<Writes> = Mutex::new(Writes { latest: 0 });
 
-fn writes() -> MutexGuard<'static, Writes> {
-    WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+fn lock(writes: &Mutex<Writes>) -> MutexGuard<'_, Writes> {
+    writes.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The pasteboard operations the write ordering depends on; tests drive them with a stub.
+trait Board {
+    fn change_count(&self) -> isize;
+    /// May wait on another app that provides its data on demand.
+    fn snapshot(&self) -> Option<PasteboardItems>;
+    fn plain_text(&self) -> Option<String>;
+    fn write_text(&self, text: &str) -> Result<(), InsertError>;
+    fn restore(&self, items: &PasteboardItems) -> bool;
+}
+
+struct System;
+
+impl Board for System {
+    fn change_count(&self) -> isize {
+        NSPasteboard::generalPasteboard().changeCount()
+    }
+
+    fn snapshot(&self) -> Option<PasteboardItems> {
+        snapshot_pasteboard()
+    }
+
+    fn plain_text(&self) -> Option<String> {
+        NSPasteboard::generalPasteboard().stringForType(&NSString::from_str(PLAIN_TEXT)).map(|text| text.to_string())
+    }
+
+    fn write_text(&self, text: &str) -> Result<(), InsertError> {
+        write_text(&NSPasteboard::generalPasteboard(), text)
+    }
+
+    fn restore(&self, items: &PasteboardItems) -> bool {
+        restore_pasteboard(items)
+    }
 }
 
 /// Text written over the clipboard for a paste, with what it replaced. The restore puts every type back, unless the
@@ -90,24 +126,38 @@ pub struct ClipboardSwap {
 
 impl ClipboardSwap {
     pub fn begin(text: &str) -> Result<Self, InsertError> {
-        let mut writes = writes();
-        let prev = snapshot_pasteboard();
-        let pb = NSPasteboard::generalPasteboard();
-        write_text(&pb, text)?;
-        Ok(Self { prev, write: writes.record(), count_after_write: pb.changeCount() })
+        Self::begin_on(&System, &WRITES, text)
+    }
+
+    /// The old clipboard is read before taking the lock. It is kept for the restore only if nothing wrote to the
+    /// clipboard meanwhile; otherwise the text simply stays after the paste.
+    fn begin_on(board: &impl Board, writes: &Mutex<Writes>, text: &str) -> Result<Self, InsertError> {
+        let (write_before, count_before) = (lock(writes).latest, board.change_count());
+        let prev = board.snapshot();
+        let mut writes = lock(writes);
+        let unchanged = writes.latest == write_before && board.change_count() == count_before;
+        if !unchanged {
+            tracing::info!("insert: the clipboard changed while it was read; it will not be restored after the paste");
+        }
+        board.write_text(text)?;
+        Ok(Self { prev: prev.filter(|_| unchanged), write: writes.record(), count_after_write: board.change_count() })
     }
 
     pub fn restore(&self) {
+        self.restore_on(&System, &WRITES);
+    }
+
+    fn restore_on(&self, board: &impl Board, writes: &Mutex<Writes>) {
         let Some(prev) = &self.prev else {
             dito_core::trace_log!("insert: the clipboard could not be read before the paste; nothing to restore");
             return;
         };
-        let mut writes = writes();
-        if !writes.owns(self.write, self.count_after_write, NSPasteboard::generalPasteboard().changeCount()) {
+        let mut writes = lock(writes);
+        if !writes.owns(self.write, self.count_after_write, board.change_count()) {
             tracing::info!("insert: clipboard changed since the paste; keeping the newer content");
             return;
         }
-        let restored = restore_pasteboard(prev);
+        let restored = board.restore(prev);
         writes.record();
         dito_core::trace_log!(items = prev.len(), restored, "insert: clipboard restore finished");
     }
@@ -115,12 +165,11 @@ impl ClipboardSwap {
     /// Leaves `text` on the clipboard for good: the paste's own write stays where nothing came after it, since an app
     /// may still be reading it for a Cmd+V already sent, and `text` is written again otherwise.
     fn keep(self, text: &str) -> Result<(), InsertError> {
-        let mut writes = writes();
-        let pb = NSPasteboard::generalPasteboard();
-        if writes.owns(self.write, self.count_after_write, pb.changeCount()) {
+        let mut writes = lock(&WRITES);
+        if writes.owns(self.write, self.count_after_write, System.change_count()) {
             return Ok(());
         }
-        write_text(&pb, text)?;
+        System.write_text(text)?;
         writes.record();
         Ok(())
     }
@@ -194,36 +243,53 @@ pub(super) enum Copied {
 /// the pasteboard may take to change; no change means the app had nothing to copy. `copy` returns `false` when it could
 /// not be started, in which case the pasteboard has not been touched.
 pub(super) fn read_after_copy(copy: impl FnOnce() -> bool, wait: Duration) -> Copied {
-    let Some(prev) = snapshot_pasteboard() else {
+    read_after_copy_on(&System, &WRITES, copy, wait)
+}
+
+/// A Dito write while the app copies (History's copy button) makes the capture worthless: the text read may be that
+/// write, and restoring would undo it. The capture is then dropped and nothing is restored.
+fn read_after_copy_on(
+    board: &impl Board,
+    writes: &Mutex<Writes>,
+    copy: impl FnOnce() -> bool,
+    wait: Duration,
+) -> Copied {
+    let write_before = lock(writes).latest;
+    let Some(prev) = board.snapshot() else {
         tracing::warn!("selection: the clipboard cannot be read; not copying the selection over it");
         return Copied::NotStarted;
     };
-    let pb = NSPasteboard::generalPasteboard();
-    let before = pb.changeCount();
+    let before = board.change_count();
     if !copy() {
         return Copied::NotStarted;
     }
     let deadline = Instant::now() + wait;
-    while pb.changeCount() == before {
+    while board.change_count() == before {
         if Instant::now() >= deadline {
             return Copied::Nothing;
         }
         std::thread::sleep(CHANGE_POLL);
     }
-    let mut settled = pb.changeCount();
+    let mut settled = board.change_count();
     for _ in 0..SETTLE_TRIES {
         std::thread::sleep(SETTLE_POLL);
-        let now = pb.changeCount();
+        let now = board.change_count();
         if now == settled {
             break;
         }
         settled = now;
     }
-    let text = pb.stringForType(&NSString::from_str(PLAIN_TEXT)).map(|text| text.to_string());
-    let copied = classify(&snapshot_pasteboard().unwrap_or_default(), text);
-    let mut writes = writes();
-    if pb.changeCount() == settled {
-        restore_pasteboard(&prev);
+    let text = board.plain_text();
+    let copied = classify(&board.snapshot().unwrap_or_default(), text);
+    let mut writes = lock(writes);
+    if writes.latest != write_before {
+        tracing::info!(
+            "selection: Dito wrote to the clipboard while copying; dropping the copy and keeping that write"
+        );
+        return Copied::Nothing;
+    }
+    if board.change_count() == settled {
+        board.restore(&prev);
         writes.record();
     } else {
         tracing::info!("selection: clipboard changed while copying; keeping the newer content");
@@ -264,8 +330,12 @@ fn marks_empty_selection(bytes: &[u8]) -> bool {
 
 /// Also used by the history UI for its copy action.
 pub fn copy_to_clipboard(text: &str) -> Result<(), InsertError> {
-    let mut writes = writes();
-    write_text(&NSPasteboard::generalPasteboard(), text)?;
+    copy_on(&System, &WRITES, text)
+}
+
+fn copy_on(board: &impl Board, writes: &Mutex<Writes>, text: &str) -> Result<(), InsertError> {
+    let mut writes = lock(writes);
+    board.write_text(text)?;
     writes.record();
     Ok(())
 }
@@ -279,7 +349,130 @@ fn write_text(pasteboard: &NSPasteboard, text: &str) -> Result<(), InsertError> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Copied, PLAIN_TEXT, PasteboardItems, Writes, classify, marks_empty_selection};
+    use std::cell::{Cell, RefCell};
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::{
+        Board, ClipboardSwap, Copied, InsertError, PLAIN_TEXT, PasteboardItems, Writes, classify, copy_on,
+        marks_empty_selection, read_after_copy_on,
+    };
+
+    type DuringRead<'a> = Box<dyn FnOnce(&Stub<'a>) + 'a>;
+
+    /// A pasteboard holding plain text. Every read of its data checks that `WRITES` is free, as a slow provider must
+    /// never stall a Dito write; `during_read` runs inside the first read, like a write landing while a provider is slow.
+    struct Stub<'a> {
+        writes: &'a Mutex<Writes>,
+        count: Cell<isize>,
+        text: RefCell<String>,
+        restores: Cell<usize>,
+        during_read: RefCell<Option<DuringRead<'a>>>,
+    }
+
+    impl<'a> Stub<'a> {
+        fn new(writes: &'a Mutex<Writes>, text: &str) -> Self {
+            Self {
+                writes,
+                count: Cell::new(1),
+                text: RefCell::new(text.into()),
+                restores: Cell::new(0),
+                during_read: RefCell::new(None),
+            }
+        }
+
+        /// Another app (or the copied app) writing `text`.
+        fn app_writes(&self, text: &str) {
+            self.count.set(self.count.get() + 1);
+            *self.text.borrow_mut() = text.into();
+        }
+    }
+
+    impl Board for Stub<'_> {
+        fn change_count(&self) -> isize {
+            self.count.get()
+        }
+
+        fn snapshot(&self) -> Option<PasteboardItems> {
+            assert!(self.writes.try_lock().is_ok(), "WRITES held across a pasteboard data read");
+            if let Some(hook) = self.during_read.borrow_mut().take() {
+                hook(self);
+            }
+            Some(vec![vec![(PLAIN_TEXT.into(), self.text.borrow().as_bytes().to_vec())]])
+        }
+
+        fn plain_text(&self) -> Option<String> {
+            Some(self.text.borrow().clone())
+        }
+
+        fn write_text(&self, text: &str) -> Result<(), InsertError> {
+            self.app_writes(text);
+            Ok(())
+        }
+
+        fn restore(&self, items: &PasteboardItems) -> bool {
+            self.restores.set(self.restores.get() + 1);
+            self.app_writes(std::str::from_utf8(&items[0][0].1).unwrap());
+            true
+        }
+    }
+
+    #[test]
+    fn a_paste_reads_the_old_clipboard_outside_the_lock_and_restores_it() {
+        let writes = Mutex::new(Writes::default());
+        let board = Stub::new(&writes, "user's");
+        let swap = ClipboardSwap::begin_on(&board, &writes, "dictated").unwrap();
+        assert_eq!(*board.text.borrow(), "dictated");
+        swap.restore_on(&board, &writes);
+        assert_eq!(*board.text.borrow(), "user's");
+    }
+
+    #[test]
+    fn a_write_during_the_paste_snapshot_is_never_restored_over() {
+        let writes = Mutex::new(Writes::default());
+        let board = Stub::new(&writes, "user's");
+        *board.during_read.borrow_mut() = Some(Box::new(|b: &Stub| copy_on(b, b.writes, "history").unwrap()));
+        let swap = ClipboardSwap::begin_on(&board, &writes, "dictated").unwrap();
+        swap.restore_on(&board, &writes);
+        assert_eq!(board.restores.get(), 0, "a snapshot taken across a write is dropped");
+        assert_eq!(*board.text.borrow(), "dictated");
+    }
+
+    #[test]
+    fn a_selection_copy_returns_the_selection_and_restores_the_clipboard() {
+        let writes = Mutex::new(Writes::default());
+        let board = Stub::new(&writes, "user's");
+        let copied = read_after_copy_on(
+            &board,
+            &writes,
+            || {
+                board.app_writes("selected");
+                true
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(copied, Copied::Text("selected".into()));
+        assert_eq!(*board.text.borrow(), "user's");
+    }
+
+    #[test]
+    fn a_dito_write_during_a_selection_copy_drops_the_capture_and_keeps_the_write() {
+        let writes = Mutex::new(Writes::default());
+        let board = Stub::new(&writes, "user's");
+        let copied = read_after_copy_on(
+            &board,
+            &writes,
+            || {
+                board.app_writes("selected");
+                copy_on(&board, &writes, "history").unwrap();
+                true
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(copied, Copied::Nothing, "the text read may be Dito's write, not the selection");
+        assert_eq!(board.restores.get(), 0);
+        assert_eq!(*board.text.borrow(), "history");
+    }
 
     fn item(types: &[(&str, &str)]) -> PasteboardItems {
         vec![types.iter().map(|(ty, data)| (ty.to_string(), data.as_bytes().to_vec())).collect()]
