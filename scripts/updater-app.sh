@@ -2,8 +2,9 @@
 # The update helper ships as its own app, so the Dock, Cmd-Tab and the menu bar show a localized name instead of the
 # executable's file name, and the system draws its icon from Assets.car in every appearance.
 # Sourced by bundle.sh and dev-runner.sh:
-#   write_updater_app <Contents/Helpers dir> <dito-updater binary> <bundle id> <main app Contents/Resources> <version>
-# The icon files are copied from the main app's Resources, so icon.sh must have run there first.
+#   write_updater_app <Contents/Helpers dir> <dito-updater binary> <bundle id> <icon.sh command> <version>
+# <icon.sh command> is compile (release bundles) or compile-cached (dev wrappers); the helper gets its own DitoUpdater
+# icon, never a copy of the main app's.
 
 UPDATER_APP_NAME="Dito Updater.app"
 
@@ -26,16 +27,12 @@ write_updater_name_strings() {
 }
 
 write_updater_app() {
-  local helpers=$1 binary=$2 bundle_id=$3 icon_resources=$4 version=$5
-  local app="$helpers/$UPDATER_APP_NAME" icon_file
+  local helpers=$1 binary=$2 bundle_id=$3 icon_command=$4 version=$5
+  local app="$helpers/$UPDATER_APP_NAME"
   rm -rf "$app"
   mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
   cp "$binary" "$app/Contents/MacOS/dito-updater"
-  for icon_file in Assets.car Dito.icns; do
-    if [[ -s "$icon_resources/$icon_file" ]]; then
-      cp "$icon_resources/$icon_file" "$app/Contents/Resources/"
-    fi
-  done
+  "$(dirname "${BASH_SOURCE[0]}")/icon.sh" "$icon_command" "$app/Contents/Resources" DitoUpdater || return
   write_updater_name_strings "$app/Contents/Resources"
   cat >"$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -57,8 +54,8 @@ write_updater_app() {
   <key>CFBundleDisplayName</key><string>Dito アップデート</string>
   <key>CFBundleIdentifier</key><string>BUNDLE_ID</string>
   <key>CFBundleExecutable</key><string>dito-updater</string>
-  <key>CFBundleIconFile</key><string>Dito</string>
-  <key>CFBundleIconName</key><string>Dito</string>
+  <key>CFBundleIconFile</key><string>DitoUpdater</string>
+  <key>CFBundleIconName</key><string>DitoUpdater</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleVersion</key><string>0.1.0</string>
   <key>CFBundleShortVersionString</key><string>0.1.0</string>
@@ -75,7 +72,7 @@ PLIST
   if [[ ! -s "$app/Contents/Resources/Assets.car" ]]; then
     /usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$plist"
   fi
-  if [[ ! -s "$app/Contents/Resources/Dito.icns" ]]; then
+  if [[ ! -s "$app/Contents/Resources/DitoUpdater.icns" ]]; then
     /usr/libexec/PlistBuddy -c "Delete :CFBundleIconFile" "$plist"
   fi
 }

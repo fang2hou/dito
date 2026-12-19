@@ -157,7 +157,7 @@ fn main() {
     let app = gpui_kit::application().with_assets(UpdaterAssets).with_quit_mode(QuitMode::LastWindowClosed);
     app.run(move |cx| {
         gpui_kit::init(cx);
-        dito_platform::system::set_app_icon(include_bytes!("../../../assets/icon/AppIcon-1024.png"));
+        dito_platform::system::set_app_icon(include_bytes!("../../../assets/icon/DitoUpdater-1024.png"));
         cx.text_system().add_fonts(bundled_fonts()).expect("updater fonts");
         dito_ui::install_reduce_motion_source(dito_platform::system::reduce_motion);
         dito_ui::init_text_system(cx);

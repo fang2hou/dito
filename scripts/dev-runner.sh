@@ -163,7 +163,7 @@ PLIST
     # shellcheck source=scripts/updater-app.sh
     source "$(dirname "$0")/updater-app.sh"
     write_updater_app "$app/Contents/Helpers" "$bin_dir/dito-updater" "$bundle_id.updater" \
-      "$app/Contents/Resources" "$bundle_version"
+      compile-cached "$bundle_version"
     updater_app="$app/Contents/Helpers/$UPDATER_APP_NAME"
   fi
   if [[ -n "$signing_sha1" ]]; then
