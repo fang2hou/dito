@@ -65,10 +65,8 @@ struct Sample {
     polish: Option<(usize, f32)>,
 }
 
-/// The polish time of `out`, when the text model the estimates belong to polished it. A tiered polish target's time
-/// would skew them.
-fn primary_polish(out: &Output) -> Option<f32> {
-    (out.polished.is_some() && out.secondary_label.is_none()).then(|| out.polish_ms as f32 / 1000.)
+fn polish_secs(out: &Output) -> Option<f32> {
+    out.polished.is_some().then_some(out.polish_ms as f32 / 1000.)
 }
 
 /// How long each step of the most recent dictation took. Kept per engine, so a newly selected model has no time
@@ -82,7 +80,7 @@ pub struct StepTimes {
 impl StepTimes {
     pub(super) fn record(&mut self, models: Models, out: &Output) {
         self.asr = Some((models.asr, out.asr_ms as f32 / 1000.));
-        if let Some(secs) = primary_polish(out) {
+        if let Some(secs) = polish_secs(out) {
             self.polish = Some((models.polish, secs));
         }
     }
@@ -123,7 +121,7 @@ impl TimingHistory {
     /// polish rate is learned from every dictation the text model polished, whatever its speech took.
     pub fn record(&mut self, models: Models, clip_ms: u64, out: &Output) {
         let asr = (out.asr_audio_ms == clip_ms).then(|| (clip_ms as f32 / 1000., out.asr_ms as f32 / 1000.));
-        let polish = primary_polish(out).map(|secs| (out.raw.chars().count(), secs));
+        let polish = polish_secs(out).map(|secs| (out.raw.chars().count(), secs));
         if asr.is_none() && polish.is_none() {
             return;
         }
@@ -160,7 +158,6 @@ mod tests {
             asr_ms: 8600,
             asr_audio_ms: 10_000,
             polish_ms: 4600,
-            secondary_label: None,
         };
         history.record(models, 10_000, &out);
         assert!(history.transcription(1, 10.) > history.transcription(3, 10.));
@@ -174,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tail_only_recognition_teaches_polish_and_a_secondary_polish_teaches_speech() {
+    fn a_tail_only_recognition_teaches_polish_and_not_speech() {
         let models = Models { asr: 1, polish: 2 };
         let slow = Output {
             raw: "word ".repeat(16),
@@ -184,19 +181,13 @@ mod tests {
             asr_ms: 20_000,
             asr_audio_ms: 10_000,
             polish_ms: 20_000,
-            secondary_label: None,
         };
         let untaught = TimingHistory::default();
 
         let mut tail_only = TimingHistory::default();
-        tail_only.record(models, 10_000, &Output { asr_audio_ms: 2_000, ..slow.clone() });
+        tail_only.record(models, 10_000, &Output { asr_audio_ms: 2_000, ..slow });
         assert_eq!(tail_only.transcription(1, 10.), untaught.transcription(1, 10.), "a tail does not teach speech");
         assert!(tail_only.polishing(2, 80) > untaught.polishing(2, 80), "its polish still teaches");
-
-        let mut secondary = TimingHistory::default();
-        secondary.record(models, 10_000, &Output { secondary_label: Some("target".into()), ..slow.clone() });
-        assert!(secondary.transcription(1, 10.) > untaught.transcription(1, 10.), "its speech still teaches");
-        assert_eq!(secondary.polishing(2, 80), untaught.polishing(2, 80), "the target's polish does not");
     }
 
     #[test]
@@ -217,7 +208,6 @@ mod tests {
             asr_ms: 400,
             asr_audio_ms: 1_000,
             polish_ms: 700,
-            secondary_label: None,
         };
         let mut times = StepTimes::default();
         times.record(Models::new(&asr, &polish), &out);

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use dito_core::audio::AudioClip;
-use dito_core::config::{CloudAsrConfigurations, Config, PolishEscalation, Source, TextModelRef};
+use dito_core::config::{CloudAsrConfigurations, Config, Source};
 use dito_core::factory::{EngineFactory, Engines};
 use dito_core::provider::{AsrRequest, TextRequest};
 use dito_core::secrets::{MemorySecrets, SecretStore};
@@ -100,28 +100,4 @@ async fn the_text_warm_up_leaves_speech_alone() {
     factory.warm_up_text(&cfg).await;
     assert_eq!(speech.connections(), 0, "the speech request opens its own connection");
     assert_eq!(text.requests().len(), 1);
-}
-
-#[tokio::test]
-async fn a_cloud_tiered_polish_target_warms_up_beside_a_local_text_model() {
-    let speech = Loopback::start(TRANSCRIPT).await.unwrap();
-    let text = Loopback::start(REPLY).await.unwrap();
-    let (mut cfg, factory) = cloud_cfg(&speech, &text);
-    cfg.text_model.source = Source::Local;
-    cfg.polish.escalation = PolishEscalation {
-        enabled: true,
-        target: Some(TextModelRef::Cloud("compat".into())),
-        min_chars: Some(280),
-        app_bundle_ids: Vec::new(),
-    };
-
-    factory.warm_up_text(&cfg).await;
-    let probes = text.requests();
-    assert_eq!(probes.len(), 1, "the target is probed once");
-    assert_eq!((probes[0].method.as_str(), probes[0].path.as_str()), ("HEAD", "/"));
-    assert!(!probes[0].has_header("authorization"), "a probe carries no key");
-
-    cfg.polish.escalation.enabled = false;
-    factory.warm_up_text(&cfg).await;
-    assert_eq!(text.requests().len(), 1, "a switched-off target is not warmed up");
 }

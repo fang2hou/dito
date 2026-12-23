@@ -3,10 +3,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
-use crate::config::{
-    Config, ConfigStore, DEFAULT_ASR_LOCAL, DEFAULT_TEXT_LOCAL, EngineConfig, InsertMethod, PolishEscalation, Source,
-    TextModelRef,
-};
+use crate::config::{Config, ConfigStore, DEFAULT_ASR_LOCAL, DEFAULT_TEXT_LOCAL, InsertMethod, Source};
 use crate::controller::{
     CapturedSelection, Env, FocusWarmer, Frontmost, MusicMute, MuteSession, Recorder, RecorderError, ResultWrite,
     SampleTap, SelectionSource, Sink,
@@ -353,41 +350,11 @@ impl Drop for RunningWarmUp {
     }
 }
 
-/// The tiered polish target the rig's engines serve, with the local status they report for it.
-#[derive(Clone)]
-struct SecondaryEngine {
-    model: Arc<MockTextModel>,
-    status: Option<EngineStatus>,
-    /// How often the pipeline asked for the model.
-    resolved: Arc<AtomicUsize>,
-}
-
-impl SecondaryEngine {
-    fn new(model: MockTextModel, status: Option<EngineStatus>) -> Self {
-        Self { model: Arc::new(model), status, resolved: Arc::default() }
-    }
-
-    fn resolved(&self) -> usize {
-        self.resolved.load(Ordering::SeqCst)
-    }
-}
-
-/// A text model whose calls the test can still count once the rig owns it.
-struct Shared(Arc<MockTextModel>);
-
-#[async_trait::async_trait]
-impl TextModel for Shared {
-    async fn polish(&self, req: &TextRequest<'_>) -> ProviderResult<String> {
-        self.0.polish(req).await
-    }
-}
-
 /// The rig's engines with a warm-up that never finishes, so no test passes if a run waits for one.
 struct EndlessWarmUp {
     engines: FixedEngines,
     warm_ups: Arc<WarmUps>,
     asr_status: Option<EngineStatus>,
-    secondary: Option<SecondaryEngine>,
 }
 
 #[async_trait::async_trait]
@@ -406,21 +373,6 @@ impl Engines for EndlessWarmUp {
 
     fn transcriber_status(&self, _: &Config) -> Option<EngineStatus> {
         self.asr_status.clone()
-    }
-
-    fn text_model_status(&self, _: &Config) -> Option<EngineStatus> {
-        None
-    }
-
-    fn text_model_status_for(&self, _: &EngineConfig) -> Option<EngineStatus> {
-        self.secondary.as_ref().and_then(|secondary| secondary.status.clone())
-    }
-
-    async fn escalation_text_model(&self, engine: &EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
-        let secondary = self.secondary.as_ref().expect("a test that escalates gives the rig a secondary engine");
-        secondary.resolved.fetch_add(1, Ordering::SeqCst);
-        assert_ne!(engine.label(), format!("local:{DEFAULT_TEXT_LOCAL}"), "the target is never the text model");
-        Ok(secondary.model.clone())
     }
 
     async fn warm_up(&self, _: &Config) {
@@ -501,8 +453,6 @@ struct RigOptions {
     meeting: Option<tokio::sync::watch::Receiver<crate::transcription::TranscriptionStatus>>,
     /// Leading samples the recorder trims from a stopped recording, as on Bluetooth.
     lead_trimmed: usize,
-    escalation: PolishEscalation,
-    secondary: Option<SecondaryEngine>,
     cursor_contexts: Vec<Option<Surrounding>>,
 }
 
@@ -543,8 +493,6 @@ impl Default for RigOptions {
             speech: None,
             meeting: None,
             lead_trimmed: 0,
-            escalation: PolishEscalation::default(),
-            secondary: None,
             cursor_contexts: Vec::new(),
         }
     }
@@ -602,7 +550,6 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
             c.general.record_mode = options.mode;
             c.general.music_mute = options.music_mute;
             c.polish.enabled = !options.polish_off;
-            c.polish.escalation = options.escalation.clone();
         })
         .unwrap();
     let store = Arc::new(Store::open_in_memory().unwrap());
@@ -668,12 +615,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         },
         config: config.clone(),
         store: store.clone(),
-        engines: Arc::new(EndlessWarmUp {
-            engines,
-            warm_ups: warm_ups.clone(),
-            asr_status: options.asr_status,
-            secondary: options.secondary,
-        }),
+        engines: Arc::new(EndlessWarmUp { engines, warm_ups: warm_ups.clone(), asr_status: options.asr_status }),
         audio_dir: Some(audio_dir),
         detectors: options.detectors.then(|| Arc::new(CountingDetectors(detectors.clone())) as Arc<dyn VoiceDetectors>),
         meeting: options.meeting,
@@ -2652,212 +2594,3 @@ async fn a_retry_and_a_dictation_without_polish_read_no_cursor_context() {
 }
 
 mod chord_hold;
-
-const LONG_DICTATION: &str = "Please move the review to Thursday and send the draft to everyone first.";
-const SECONDARY_TEXT: &str = "From the secondary model.";
-
-fn escalation(target: TextModelRef) -> PolishEscalation {
-    PolishEscalation {
-        enabled: true,
-        target: Some(target),
-        min_chars: Some(40),
-        app_bundle_ids: vec!["com.apple.mail".into()],
-    }
-}
-
-fn cloud_target() -> TextModelRef {
-    TextModelRef::Cloud("compat".into())
-}
-
-struct TieredRun {
-    rig: Rig,
-    primary: Arc<MockTextModel>,
-    secondary: SecondaryEngine,
-}
-
-fn tiered_rig(
-    transcript: &str,
-    primary: MockTextModel,
-    secondary: SecondaryEngine,
-    escalation: PolishEscalation,
-    frontmost: FakeFront,
-) -> TieredRun {
-    let primary = Arc::new(primary);
-    let rig = rig(
-        MockTranscriber::new(transcript),
-        Shared(primary.clone()),
-        RigOptions { escalation, secondary: Some(secondary.clone()), frontmost, ..Default::default() },
-    );
-    TieredRun { rig, primary, secondary }
-}
-
-impl TieredRun {
-    async fn dictate(&self, outcome: HudState) -> crate::store::HistoryEntry {
-        self.rig.h.send(Command::KeyDown);
-        self.rig.h.send(Command::Finish);
-        wait_for(&self.rig.h, |state| *state == outcome).await;
-        history_of(&self.rig.store, 1).await.remove(0)
-    }
-
-    fn secondary_label(&self) -> Option<String> {
-        self.rig.config.get().escalation_engine().map(|engine| engine.label())
-    }
-}
-
-fn slack() -> FakeFront {
-    FakeFront("Slack", "com.tinyspeck.slackmacgap")
-}
-
-#[tokio::test]
-async fn a_long_dictation_is_polished_by_the_secondary_model_and_its_label_is_recorded() {
-    let secondary = SecondaryEngine::new(MockTextModel::default().script_provider([Ok(SECONDARY_TEXT.into())]), None);
-    let run = tiered_rig(LONG_DICTATION, MockTextModel::default(), secondary, escalation(cloud_target()), slack());
-    let entry = run.dictate(HudState::Inserted).await;
-    assert_eq!(*run.rig.sink.delivered.lock().unwrap(), [SECONDARY_TEXT]);
-    assert_eq!((run.secondary.resolved(), run.secondary.model.calls(), run.primary.calls()), (1, 1, 0));
-    assert_eq!(entry.polished.as_deref(), Some(SECONDARY_TEXT));
-    assert_eq!(entry.error, None);
-    assert_eq!(entry.engines.polish, run.secondary_label(), "the row names the model that polished");
-    assert_eq!(entry.engines.asr, default_labels().asr);
-}
-
-#[tokio::test]
-async fn a_short_dictation_into_a_listed_app_is_polished_by_the_secondary_model() {
-    let secondary = SecondaryEngine::new(MockTextModel::default().script_provider([Ok(SECONDARY_TEXT.into())]), None);
-    let mail = FakeFront("Mail", "com.apple.mail");
-    let run = tiered_rig("hello", MockTextModel::default(), secondary, escalation(cloud_target()), mail);
-    run.dictate(HudState::Inserted).await;
-    assert_eq!(*run.rig.sink.delivered.lock().unwrap(), [SECONDARY_TEXT]);
-    assert_eq!((run.secondary.model.calls(), run.primary.calls()), (1, 0));
-
-    let secondary = SecondaryEngine::new(MockTextModel::default(), None);
-    let run = tiered_rig("hello", MockTextModel::default(), secondary, escalation(cloud_target()), slack());
-    run.dictate(HudState::Inserted).await;
-    assert_eq!((run.secondary.resolved(), run.primary.calls()), (0, 1), "a short dictation elsewhere stays primary");
-}
-
-#[tokio::test]
-async fn a_failing_secondary_model_hands_the_run_to_the_text_model_without_losing_the_polish() {
-    for failure in [
-        ProviderError::retryable(ErrorKind::Network, "before response"),
-        ProviderError::new(ErrorKind::Auth, "bad key"),
-        ProviderError::retryable(ErrorKind::BadResponse, "leaked scaffold"),
-    ] {
-        let secondary = SecondaryEngine::new(MockTextModel::default().script_provider([Err(failure)]), None);
-        let run = tiered_rig(LONG_DICTATION, MockTextModel::default(), secondary, escalation(cloud_target()), slack());
-        let entry = run.dictate(HudState::Inserted).await;
-        assert_eq!(run.secondary.model.calls(), 1, "the secondary model is not retried");
-        assert_eq!(run.primary.calls(), 1);
-        assert_eq!(*run.rig.sink.delivered.lock().unwrap(), [crate::provider::mock::rule_polish(LONG_DICTATION)]);
-        assert!(entry.polished.is_some());
-        assert_eq!(entry.error, None);
-        assert_eq!(entry.engines, default_labels(), "the text model polished");
-    }
-
-    let empty = MockTextModel::default().script_provider([Ok("  ".into())]);
-    let run = tiered_rig(
-        LONG_DICTATION,
-        MockTextModel::default(),
-        SecondaryEngine::new(empty, None),
-        escalation(cloud_target()),
-        slack(),
-    );
-    run.dictate(HudState::Inserted).await;
-    assert_eq!(run.primary.calls(), 1, "rejected output falls back too");
-}
-
-#[tokio::test]
-async fn a_slow_failing_secondary_model_adds_nothing_to_the_text_models_polish_time() {
-    const SECONDARY_DELAY: Duration = Duration::from_millis(250);
-    let slow = MockTextModel::default().with_delay(SECONDARY_DELAY).script([Err(ErrorKind::Network)]);
-    let run = tiered_rig(
-        LONG_DICTATION,
-        MockTextModel::default(),
-        SecondaryEngine::new(slow, None),
-        escalation(cloud_target()),
-        slack(),
-    );
-    let entry = run.dictate(HudState::Inserted).await;
-    assert_eq!((run.secondary.model.calls(), run.primary.calls()), (1, 1));
-    let polish_ms = entry.timings.polish.expect("the text model polished");
-    assert!(polish_ms < SECONDARY_DELAY.as_millis() as u64, "the row times the text model alone: {polish_ms} ms");
-    let text_model = run.rig.config.get().text_model.clone();
-    let recorded = run.rig.h.step_times().polishing_secs(&text_model).expect("the text model's time is recorded");
-    assert!(recorded < SECONDARY_DELAY.as_secs_f32(), "the estimates get the text model's time alone: {recorded} s");
-}
-
-#[tokio::test]
-async fn when_both_models_fail_the_transcript_is_delivered_with_the_polish_error() {
-    let secondary = SecondaryEngine::new(MockTextModel::default().script([Err(ErrorKind::Network)]), None);
-    let primary = MockTextModel::default().script([Err(ErrorKind::RateLimit)]);
-    let run = tiered_rig(LONG_DICTATION, primary, secondary, escalation(cloud_target()), slack());
-    let entry = run.dictate(HudState::Inserted).await;
-    assert_eq!(*run.rig.sink.delivered.lock().unwrap(), [LONG_DICTATION]);
-    assert_eq!((run.secondary.model.calls(), run.primary.calls()), (1, 1));
-    assert_eq!(entry.raw, LONG_DICTATION);
-    assert_eq!(entry.polished, None);
-    assert!(entry.error.is_some(), "the text model's error is kept with the transcript");
-    assert_eq!(entry.engines, default_labels());
-}
-
-#[tokio::test]
-async fn stopping_during_the_secondary_polish_ends_the_run_without_asking_the_text_model() {
-    let slow = MockTextModel::default().with_delay(Duration::from_secs(30));
-    let run = tiered_rig(
-        LONG_DICTATION,
-        MockTextModel::default(),
-        SecondaryEngine::new(slow, None),
-        escalation(cloud_target()),
-        slack(),
-    );
-    run.rig.h.send(Command::KeyDown);
-    run.rig.h.send(Command::Finish);
-    wait_for(&run.rig.h, |state| *state == HudState::Polishing).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while run.secondary.model.calls() == 0 {
-        assert!(std::time::Instant::now() < deadline, "the secondary model was never asked");
-        tokio::task::yield_now().await;
-    }
-    run.rig.h.send(Command::Stop);
-    wait_for(&run.rig.h, |state| *state == HudState::Hidden).await;
-    let entry = history_of(&run.rig.store, 1).await.remove(0);
-    assert_eq!(entry.kind, HistoryKind::Cancelled);
-    assert!(run.rig.sink.delivered.lock().unwrap().is_empty());
-    settle().await;
-    assert_eq!(run.primary.calls(), 0, "a stopped run is not polished again by the text model");
-}
-
-#[tokio::test]
-async fn a_local_secondary_model_is_used_only_while_it_is_already_running() {
-    let target = TextModelRef::Local("qwen3.5-27b".into());
-    for status in [None, Some(EngineStatus::Stopped), Some(EngineStatus::Loading), Some(EngineStatus::NotInstalled)] {
-        let secondary = SecondaryEngine::new(MockTextModel::default(), status.clone());
-        let run = tiered_rig(LONG_DICTATION, MockTextModel::default(), secondary, escalation(target.clone()), slack());
-        let entry = run.dictate(HudState::Inserted).await;
-        assert_eq!(run.secondary.resolved(), 0, "{status:?}: nothing asks the backend to load the model");
-        assert_eq!(run.primary.calls(), 1);
-        assert_eq!(entry.engines, default_labels());
-    }
-
-    let running = SecondaryEngine::new(
-        MockTextModel::default().script_provider([Ok(SECONDARY_TEXT.into())]),
-        Some(EngineStatus::Running),
-    );
-    let run = tiered_rig(LONG_DICTATION, MockTextModel::default(), running, escalation(target), slack());
-    let entry = run.dictate(HudState::Inserted).await;
-    assert_eq!((run.secondary.resolved(), run.primary.calls()), (1, 0));
-    assert_eq!(entry.engines.polish.as_deref(), Some("local:qwen3.5-27b"));
-}
-
-#[tokio::test]
-async fn the_default_settings_never_resolve_or_call_a_secondary_model() {
-    let off = PolishEscalation { enabled: false, ..escalation(cloud_target()) };
-    let mail = || FakeFront("Mail", "com.apple.mail");
-    for policy in [PolishEscalation::default(), off] {
-        let secondary = SecondaryEngine::new(MockTextModel::default(), Some(EngineStatus::Running));
-        let run = tiered_rig(LONG_DICTATION, MockTextModel::default(), secondary, policy, mail());
-        let entry = run.dictate(HudState::Inserted).await;
-        assert_eq!((run.secondary.resolved(), run.secondary.model.calls(), run.primary.calls()), (0, 0, 1));
-        assert_eq!(entry.engines, default_labels());
-    }
-}
