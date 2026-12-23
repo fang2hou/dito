@@ -30,7 +30,13 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[4] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from figcraft_nodes import flatten_nodes
 
 IDENTITY = [1, 0, 0, 1, 0, 0]
 MCP = Path.home() / ".local/bin/figcraft-live-mcp"
@@ -44,9 +50,7 @@ def die(msg: str, code: int = 2) -> None:
 
 def load(path: str) -> dict[int, dict]:
     try:
-        return {
-            int(k): v for k, v in json.loads(Path(path).read_text())["nodes"].items()
-        }
+        return flatten_nodes(json.loads(Path(path).read_text()))
     except (OSError, KeyError, ValueError) as exc:
         die(f"cannot read {path} as a figcraft-cli JSON export: {exc}")
 
@@ -93,11 +97,9 @@ def write(out: str, label: str, ops: list) -> None:
 
 def changed_masters(nodes: dict, plan: dict, prefix: str) -> dict[int, dict]:
     ids = masters_of(nodes, prefix)
-    return {
-        ids[n]: v
-        for n, v in plan.items()
-        if n in ids and (v["s"] != 1 or v["tx"] or v["ty"])
-    }
+    if missing := sorted(set(plan) - set(ids)):
+        die(f"no {prefix}* master for these plan entries: {', '.join(missing)}")
+    return {ids[n]: v for n, v in plan.items() if v["s"] != 1 or v["tx"] or v["ty"]}
 
 
 def cmd_masters(a: argparse.Namespace) -> None:
@@ -313,7 +315,10 @@ def call(name: str, args: dict, project: str | None) -> dict:
     for line in run.stdout.splitlines():
         reply = json.loads(line)
         if reply.get("id") == 1:
-            return json.loads(reply["result"]["content"][0]["text"])
+            text = reply["result"]["content"][0]["text"]
+            if reply["result"].get("isError"):
+                die(f"figcraft-live {name}: {text}", 4)
+            return json.loads(text)
     die(f"no reply from figcraft-live-mcp: {run.stderr.strip()[:300]}", 4)
 
 
@@ -364,6 +369,21 @@ def convert(design: Path, out: Path) -> None:
         die(f"figcraft-cli convert failed: {run.stderr.strip()[:300]}", 4)
 
 
+def require_active(path: Path, project: str | None) -> dict:
+    """Commands reach whichever tab is in front, so stop unless that tab is `path`."""
+    reply = call("exec", {"command": "doc.list", "params": {}}, project)
+    if not reply.get("ok"):
+        die(f"doc.list failed: {reply.get('error')}", 4)
+    tab = next((t for t in reply["result"] if t["active"]), {})
+    if not tab.get("path") or Path(tab["path"]).resolve() != path:
+        die(
+            f"the active FigCraft document is {tab.get('path') or tab.get('name')}, not {path}; "
+            "open it with figcraft-live `ensure` first",
+            4,
+        )
+    return tab
+
+
 def save(design: Path, project: str | None) -> None:
     reply = call(
         "exec",
@@ -376,9 +396,14 @@ def save(design: Path, project: str | None) -> None:
 
 def cmd_sync(a: argparse.Namespace) -> None:
     """masters, instances and repair as one run. Without --apply it only counts the commands."""
-    design, tmp = Path(a.design).resolve(), Path(a.workdir)
-    tmp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="icon-keylines-") as tmp:
+        sync_in(Path(tmp).resolve(), a)
+
+
+def sync_in(tmp: Path, a: argparse.Namespace) -> None:
+    design = Path(a.design).resolve()
     before, after = tmp / "before.json", tmp / "after.json"
+    candidate = tmp / "candidate.figcraft"
     convert(design, before)
     for name, fn in (("masters", cmd_masters), ("instances", cmd_instances)):
         ns = argparse.Namespace(
@@ -395,11 +420,15 @@ def cmd_sync(a: argparse.Namespace) -> None:
             file=sys.stderr,
         )
         return
+    if require_active(design, a.project)["dirty"]:
+        die(f"{design} has unsaved changes in FigCraft; save or revert them first", 4)
     for name in ("masters", "instances"):
         ops, label = read_batch(str(tmp / f"{name}.json"))
         run_batches(ops, label, a.chunk, a.project)
-    save(design, a.project)
-    convert(design, after)
+    # Saving moves the tab to the candidate, so the design on disk stays untouched until the result passes.
+    require_active(design, a.project)
+    save(candidate, a.project)
+    convert(candidate, after)
     cmd_repair(
         argparse.Namespace(
             before=str(before),
@@ -409,9 +438,20 @@ def cmd_sync(a: argparse.Namespace) -> None:
         )
     )
     ops, label = read_batch(str(tmp / "repair.json"))
+    require_active(candidate, a.project)
     run_batches(ops, label, a.chunk, a.project)
+    require_active(candidate, a.project)
+    save(candidate, a.project)
+    check = [sys.executable, str(SCRIPTS / "check-design-icons.py"), str(candidate)]
+    if subprocess.run(check, check=False).returncode:
+        die(
+            f"the result fails the design check, so {design} was not changed. The FigCraft tab now holds "
+            f"{candidate}; close it, fix the plan and open the design again",
+            4,
+        )
+    require_active(candidate, a.project)
     save(design, a.project)
-    print("saved; now run the project's design check", file=sys.stderr)
+    print(f"checked and saved {design}", file=sys.stderr)
 
 
 def svg_paths(svg: str) -> list[tuple[str, float, float]]:
@@ -563,11 +603,6 @@ def main() -> None:
     )
     sy.add_argument("--prefix", default="lucide/")
     sy.add_argument("--skip", default="")
-    sy.add_argument(
-        "--workdir",
-        default="/tmp/icon-keylines",
-        help="where batches and exports are written [/tmp/icon-keylines]",
-    )
     sy.add_argument("--chunk", type=int, default=600)
     sy.add_argument("--project", default=None)
     sy.set_defaults(fn=cmd_sync)

@@ -23,15 +23,16 @@ The design leads, so the FigCraft masters change before any SVG does.
 
    `--no-shift check` keeps the approved 1 pt drop of `check`, which the HUD outcome contract depends on. The last line counts the icons that change. A normalized set can still report one residual 0.5 pt shift (`download`, whose first shift was capped at 1 pt); bake it and plan again until the count stops changing.
 
-2. **Sync the design.** Dry run first; it counts the commands and edits nothing. Then apply it to the open document.
+2. **Sync the design.** Dry run first; it counts the commands and edits nothing. Then open the design with `figcraft-live` `ensure` and apply it.
 
    ```sh
    uv run --script $S/figcraft_sync.py sync design/dito.figcraft /tmp/plan.json
    uv run --script $S/figcraft_sync.py sync design/dito.figcraft /tmp/plan.json --apply --project "$PWD"
-   mise run check:design
    ```
 
-   `--apply` scales the masters, resets every instance to follow them, saves, repairs what the reset disturbs (instance sizes, scaled HUD shadows and edge strokes, bindings, rectangle corners, drifted instances) and saves again. A master with no SVG (for example `lucide/circle`) is not in the plan; add its `s`, `tx`, `ty` to the plan JSON first. If `check:design` fails, read the failing master or instance and rerun `sync` only after the cause is fixed, because a second run scales the masters again.
+   `--apply` scales the masters, resets every instance to follow them and repairs what the reset disturbs (instance sizes, scaled HUD shadows and edge strokes, bindings, rectangle corners, drifted instances). It works on a candidate file in a temporary folder of its own, runs the design check on it, and saves over the design only when the check passes. A master with no SVG (for example `lucide/circle`) is not in the plan; add its `s`, `tx`, `ty` to the plan JSON first.
+
+   It stops without changing the design file when a plan entry has no master, when the design is not the active FigCraft tab or has unsaved changes, and when the result fails the check. After a failed run the tab holds the edited icons: close the `candidate.figcraft` tab, or run `file.revert` if the tab still holds the design, open the design again with `ensure`, fix the plan and rerun. An icon the check rejects, such as `download` when its residual shift would pass the 1 pt limit, comes out of the plan, for the design and for step 3.
 
 3. **Bake the SVGs** from the same plan so code follows the design.
 
