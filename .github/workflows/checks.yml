@@ -51,9 +51,9 @@ jobs:
       - name: Compare with the target branch
         id: diff
         run: |
-          files=$(git diff --name-only --no-renames HEAD^1 HEAD)
-          inputs='^(crates/|pages/|design/asr-templates/|assets/icon/|Cargo\.(toml|lock)$|rustfmt\.toml$|\.cargo/|scripts/(check|setup-macos)\.sh$|mise\.toml$|\.github/workflows/checks\.yml$)'
-          if grep -qE "$inputs" <<< "$files"; then rust=true; else rust=false; fi
+          inputs=(crates pages design/asr-templates assets/icon Cargo.toml Cargo.lock rustfmt.toml .cargo
+            scripts/check.sh scripts/setup-macos.sh mise.toml .github/workflows/checks.yml)
+          if git diff --quiet HEAD^1 HEAD -- "${inputs[@]}"; then rust=false; else rust=true; fi
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
 
   rust:
