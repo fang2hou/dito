@@ -3,3 +3,6 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 [advisories]
 unmaintained = "workspace"
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, not vulnerable, and dito-ui parses only the Outfit font compiled into the app; to be replaced with skrifa" },
+]
