@@ -1,5 +1,6 @@
 //! Replaces the installed app after it has quit. The new app is first put next to the old one, then one `RENAME_SWAP`
-//! exchanges the two, so `target_app` is the old app or the new one at every moment.
+//! exchanges the two, so `target_app` is the old app or the new one at every moment. Where macOS refuses the exchange,
+//! two renames do it, and a failure between them restores the old app.
 
 use std::ffi::{CString, OsString};
 use std::io;
@@ -50,22 +51,17 @@ impl SwapBackup {
         std::fs::remove_dir_all(&self.backup_path)
     }
 
-    /// Puts the previous app back when the new one does not launch.
+    /// Puts the previous app back when the new one does not launch, and stages the new one again.
     pub fn rollback(self, target_app: &Path) -> Result<(), SwapError> {
-        exchange(&self.backup_path, target_app)
-            .map_err(|error| SwapError::Failed(format!("restoring {}: {error}", target_app.display())))?;
-        self.return_new_app();
+        let failed_app = replace(&self.backup_path, target_app, "failed", &exchange, &rename)?;
+        stage_again(&failed_app, &self.staged_app);
         Ok(())
     }
+}
 
-    /// Clears the place next to the target, which holds the new app here, and leaves that app staged for another try.
-    fn return_new_app(&self) {
-        let _ = if self.staged_app.exists() {
-            std::fs::remove_dir_all(&self.backup_path)
-        } else {
-            std::fs::rename(&self.backup_path, &self.staged_app)
-        };
-    }
+/// Clears the place next to the target and leaves the new app staged for another try.
+fn stage_again(new_app: &Path, staged_app: &Path) {
+    let _ = if staged_app.exists() { std::fs::remove_dir_all(new_app) } else { std::fs::rename(new_app, staged_app) };
 }
 
 /// Lists process IDs currently running from `target_app`, matched by both bundle identifier and canonical bundle path.
@@ -182,44 +178,77 @@ pub fn wait_for_pid_exit(pid: u32, timeout: Duration) -> Result<(), SwapError> {
     result
 }
 
-/// Exchanges `target_app` with the staged app. `before_swap` runs once the new app is in place next to the target, right
-/// before the exchange. When anything fails, `target_app` is untouched and the new app is staged again.
+/// Puts the staged app in place of `target_app`. `before_swap` runs once the new app is next to the target, right before
+/// it is replaced. When anything fails, `target_app` is the old app and the new one is staged again.
 pub fn swap_app(
     staged_app: &Path,
     target_app: &Path,
     before_swap: impl FnOnce() -> Result<(), SwapError>,
 ) -> Result<SwapBackup, SwapError> {
-    swap_with(staged_app, target_app, before_swap, |from, to| std::fs::rename(from, to))
+    swap_with(staged_app, target_app, before_swap, &exchange, &rename)
 }
+
+type Move<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 
 fn swap_with(
     staged_app: &Path,
     target_app: &Path,
     before_swap: impl FnOnce() -> Result<(), SwapError>,
-    rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    exchange: Move,
+    rename: Move,
 ) -> Result<SwapBackup, SwapError> {
-    let (Some(parent), Some(name)) = (target_app.parent(), target_app.file_name()) else {
-        return Err(SwapError::Failed(format!("{} has no parent folder", target_app.display())));
-    };
-    let mut backup = OsString::from(".");
-    backup.push(name);
-    backup.push(format!(".backup.{}", unique_tag()));
-    let swap = SwapBackup { backup_path: parent.join(backup), staged_app: staged_app.to_owned() };
-    let placed = match rename(staged_app, &swap.backup_path) {
+    let new_app = sibling(target_app, "new")?;
+    let placed = match rename(staged_app, &new_app) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            ditto(staged_app, &swap.backup_path).map_err(|error| error.to_string())
+            ditto(staged_app, &new_app).map_err(|error| error.to_string())
         }
         renamed => renamed.map_err(|error| error.to_string()),
     };
-    placed
+    let backup_path = placed
         .map_err(|error| SwapError::Failed(format!("staging next to the app: {error}")))
         .and_then(|()| before_swap())
-        .and_then(|()| {
-            exchange(&swap.backup_path, target_app)
-                .map_err(|error| SwapError::RolledBack(format!("installing the new app: {error}")))
-        })
-        .inspect_err(|_| swap.return_new_app())?;
-    Ok(swap)
+        .and_then(|()| replace(&new_app, target_app, "backup", exchange, rename))
+        .inspect_err(|_| stage_again(&new_app, staged_app))?;
+    Ok(SwapBackup { backup_path, staged_app: staged_app.to_owned() })
+}
+
+/// Puts `incoming` in place of `target_app` and returns where the replaced app is now: at `incoming` after the exchange,
+/// or under the `aside` name when macOS refused it and two renames did the work.
+fn replace(
+    incoming: &Path,
+    target_app: &Path,
+    aside: &str,
+    exchange: Move,
+    rename: Move,
+) -> Result<PathBuf, SwapError> {
+    let Err(refused) = exchange(incoming, target_app) else { return Ok(incoming.to_owned()) };
+    tracing::warn!(target = %target_app.display(), "could not exchange the apps, renaming them instead: {refused}");
+    let aside = sibling(target_app, aside)?;
+    rename(target_app, &aside)
+        .map_err(|error| SwapError::Failed(format!("moving the installed app aside: {error}")))?;
+    let Err(error) = rename(incoming, target_app) else { return Ok(aside) };
+    Err(match rename(&aside, target_app) {
+        Ok(()) => SwapError::RolledBack(format!("moving the other app into place: {error}")),
+        Err(restore) => SwapError::Failed(format!(
+            "moving the other app into place: {error}; restoring the installed app also failed ({restore}), it is at {}",
+            aside.display()
+        )),
+    })
+}
+
+/// A hidden name next to `target_app`; `cleanup` knows the kinds.
+fn sibling(target_app: &Path, kind: &str) -> Result<PathBuf, SwapError> {
+    let (Some(parent), Some(name)) = (target_app.parent(), target_app.file_name()) else {
+        return Err(SwapError::Failed(format!("{} has no parent folder", target_app.display())));
+    };
+    let mut file = OsString::from(".");
+    file.push(name);
+    file.push(format!(".{kind}.{}", unique_tag()));
+    Ok(parent.join(file))
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
 }
 
 fn exchange(a: &Path, b: &Path) -> io::Result<()> {
@@ -399,7 +428,7 @@ mod tests {
         let backup = swap_app(&staged, &target, || Ok(())).unwrap();
         assert_eq!((marker(&target), marker(&backup.backup_path)), ("new".into(), "old".into()));
         let name = backup.backup_path.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(name.starts_with(".Dito.app.backup."), "{name}");
+        assert!(name.starts_with(".Dito.app.new."), "the old app has the place of the new one: {name}");
         assert_eq!(backup.backup_path.parent(), target.parent());
         assert!(!staged.exists(), "on one volume the staged app is moved, not copied");
         backup.remove().unwrap();
@@ -411,7 +440,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (staged, target) = staged_and_target(dir.path());
         let other_volume = |_: &Path, _: &Path| Err(io::Error::from_raw_os_error(libc::EXDEV));
-        let backup = swap_with(&staged, &target, || Ok(()), other_volume).unwrap();
+        let backup = swap_with(&staged, &target, || Ok(()), &exchange, &other_volume).unwrap();
         assert_eq!((marker(&target), marker(&staged)), ("new".into(), "new".into()));
         backup.rollback(&target).unwrap();
         assert_eq!((marker(&target), marker(&staged)), ("old".into(), "new".into()));
@@ -419,13 +448,42 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_exchange_leaves_the_target_folder_as_it_was_and_the_new_app_staged() {
+    fn a_missing_target_leaves_its_folder_empty_and_the_new_app_staged() {
         let dir = tempfile::tempdir().unwrap();
         let (staged, target) = staged_and_target(dir.path());
         std::fs::remove_dir_all(&target).unwrap();
-        assert!(matches!(swap_app(&staged, &target, || Ok(())), Err(SwapError::RolledBack(_))));
+        assert!(matches!(swap_app(&staged, &target, || Ok(())), Err(SwapError::Failed(_))));
         assert!(names(target.parent().unwrap()).is_empty());
         assert_eq!(marker(&staged), "new");
+    }
+
+    fn refused(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from_raw_os_error(libc::EPERM))
+    }
+
+    #[test]
+    fn a_refused_exchange_falls_back_to_renames() {
+        let dir = tempfile::tempdir().unwrap();
+        let (staged, target) = staged_and_target(dir.path());
+        let backup = swap_with(&staged, &target, || Ok(()), &refused, &rename).unwrap();
+        assert_eq!((marker(&target), marker(&backup.backup_path)), ("new".into(), "old".into()));
+        assert_eq!(names(target.parent().unwrap()).len(), 2, "only the app and its backup");
+        backup.remove().unwrap();
+        assert_eq!(names(target.parent().unwrap()), ["Dito.app"]);
+    }
+
+    #[test]
+    fn the_old_app_comes_back_when_the_second_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let (staged, target) = staged_and_target(dir.path());
+        let new_app_refused = |from: &Path, to: &Path| {
+            let is_new = from.file_name().unwrap().to_string_lossy().starts_with(".Dito.app.new.");
+            if is_new && to == target { refused(from, to) } else { rename(from, to) }
+        };
+        let result = swap_with(&staged, &target, || Ok(()), &refused, &new_app_refused);
+        assert!(matches!(result, Err(SwapError::RolledBack(_))), "{result:?}");
+        assert_eq!((marker(&target), marker(&staged)), ("old".into(), "new".into()));
+        assert_eq!(names(target.parent().unwrap()), ["Dito.app"]);
     }
 
     #[test]
@@ -563,7 +621,7 @@ mod tests {
         let (staged, target) = staged_and_target(dir.path());
         let result = swap_app(&staged, &target, || {
             let entries = names(target.parent().unwrap());
-            assert!(entries.iter().any(|name| name.starts_with(".Dito.app.backup.")), "{entries:?}");
+            assert!(entries.iter().any(|name| name.starts_with(".Dito.app.new.")), "{entries:?}");
             Err(SwapError::Failed("relaunch detected".into()))
         });
         assert_eq!(result, Err(SwapError::Failed("relaunch detected".into())));
