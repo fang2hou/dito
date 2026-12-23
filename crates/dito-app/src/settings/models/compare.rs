@@ -136,6 +136,13 @@ impl Compare {
             scrolled_for: Cell::new(("closed", 0)),
         }
     }
+
+    /// Every round goes with the dialog; a recording in progress is dropped, which releases the microphone and the
+    /// dictation shortcut.
+    pub(super) fn end(&mut self) {
+        self.stage = Stage::Closed;
+        self.shown.clear();
+    }
 }
 
 impl ModelsPage {
@@ -200,13 +207,11 @@ impl ModelsPage {
         cx.notify();
     }
 
-    /// Every round goes with the dialog; a recording in progress is dropped.
     fn close_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(self.compare.stage, Stage::Closed) {
             return;
         }
-        self.compare.stage = Stage::Closed;
-        self.compare.shown.clear();
+        self.compare.end();
         window.blur(cx);
         cx.emit(ModalChanged);
         cx.notify();
