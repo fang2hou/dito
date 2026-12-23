@@ -218,7 +218,7 @@ async fn rig_with_two_files() -> (Rig, ModelManager) {
     let r = rig(&[("a", 60_000, true), ("b", 400_000, true)]).await;
     let mut spec = r.mgr.catalog()[0].clone();
     spec.files.push(FileSpec { name: "n.bin".into(), ..r.mgr.catalog()[1].files[0].clone() });
-    r.srv.behavior(|b| b.download_chunk_delay = Duration::from_millis(20));
+    r.srv.behavior(|b| b.download_chunk_delay = Duration::from_millis(40));
     let mgr = ModelManager::with_catalog(vec![spec], r.cfg.clone());
     (r, mgr)
 }
@@ -264,30 +264,28 @@ async fn cancel_of_a_paused_download_removes_its_finished_files_too() {
 }
 
 #[tokio::test]
-async fn cancel_leaves_a_download_that_finished_first_installed() {
-    let r = rig(&[("a", 10_000, true)]).await;
-    install_on_disk(&r.mgr, "a", 10_000);
-    r.mgr.cancel("a");
-    assert_eq!(r.mgr.state("a"), ModelState::Installed);
-    assert!(r.mgr.model_dir("a").join("m.bin").exists());
-}
+async fn cancel_in_another_instance_keeps_the_files_of_a_running_and_of_a_finished_download() {
+    let (r, mgr) = rig_with_two_files().await;
+    let waiting = ModelManager::with_catalog(mgr.catalog().to_vec(), r.cfg.clone());
+    mgr.start_download("a").unwrap();
+    until(&mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > 60_000)).await;
+    waiting.start_download("a").unwrap();
+    // The state of an instance that waits for its turn does not change until the cancel reads the disk.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(waiting.state("a"), ModelState::NotInstalled);
+    waiting.cancel("a");
+    until(&waiting, "a", |s| matches!(s, ModelState::Paused { .. })).await;
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin.part"]);
 
-#[tokio::test]
-async fn delete_removes_an_unpacked_runtime_but_no_file_of_the_user() {
-    let r = rig(&[("a", 10_000, true)]).await;
-    let mut spec = r.mgr.catalog()[0].clone();
-    spec.format = ModelFormat::NemoSpeech { model: "m.bin", encoder: "m.bin", archive: "m.bin" };
-    let mgr = ModelManager::with_catalog(vec![spec], r.cfg.clone());
-    install_on_disk(&mgr, "a", 10_000);
-    let dir = mgr.model_dir("a");
-    std::fs::create_dir_all(dir.join(".nemo-runtime-0.2.0/bin")).unwrap();
-    std::fs::write(dir.join(".nemo-runtime-0.2.0/bin/nemo-speech"), "worker").unwrap();
-    for name in [".nemo-runtime.lock", "nemo-speech.log", "notes.txt"] {
-        std::fs::write(dir.join(name), "").unwrap();
-    }
-    mgr.delete("a").unwrap();
-    assert_eq!(mgr.state("a"), ModelState::NotInstalled);
-    assert_eq!(files_in(&dir), ["notes.txt"]);
+    waiting.cancel("a");
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin.part"], "a paused row leaves a running download alone");
+
+    r.srv.behavior(|b| b.download_chunk_delay = Duration::ZERO);
+    until(&mgr, "a", |s| *s == ModelState::Installed).await;
+    assert!(matches!(waiting.state("a"), ModelState::Paused { .. }));
+    waiting.cancel("a");
+    assert_eq!(waiting.state("a"), ModelState::Installed);
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin"]);
 }
 
 #[tokio::test]

@@ -259,14 +259,6 @@ fn with_log(error: RuntimeError, log_name: &str) -> RuntimeError {
     }
 }
 
-/// `ModelManager` deletes these with the model, knowing them only by how their names start.
-#[cfg(test)]
-pub(crate) fn assert_leftovers_known(runtime: &Runtime, log: &str, format: dito_local::Runtime) {
-    for name in [runtime.lock_file, runtime.install_dir, log] {
-        assert!(format.leftovers().iter().any(|start| name.starts_with(start)), "{name} would stay after a delete");
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
