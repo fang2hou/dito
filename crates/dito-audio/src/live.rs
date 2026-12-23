@@ -10,10 +10,11 @@ use dito_core::transcription::{AudioSource, ChunkSink, LiveAudio, LiveInput};
 
 use crate::capture::{AutoOverrides, Microphone, resolve_input};
 use crate::resample::Resampler;
-use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, hold, keep_current, open_stream};
+use crate::stream::{Ended, OPEN_TIMEOUT, Pace, StreamThread, device_error, hold, keep_current, open_stream};
 
-/// How often a system audio stream checks that it still records the device the sound goes to.
-const OUTPUT_CHECK: Duration = Duration::from_secs(1);
+/// A system audio stream checks once a second that it still records the device the sound goes to. The session shows a
+/// banner when it gives up.
+const OUTPUT_PACE: Pace = Pace { check: Duration::from_secs(1), retry: Duration::from_secs(1), tries: Some(5) };
 
 /// `microphone` gives the configured input device (empty for automatic) and the automatic picking overrides; it is
 /// read at every open.
@@ -133,7 +134,7 @@ impl LiveAudio for LiveCapture {
                         tracing::info!("the system audio stream was opened again on the current output");
                         Ok(tap)
                     };
-                    if let Some(error) = keep_current(stop, OUTPUT_CHECK, tap, OutputTap::is_current, open)
+                    if let Some(error) = keep_current(stop, &OUTPUT_PACE, tap, OutputTap::is_current, open)
                         && let Ok(mut lost) = report.lock()
                     {
                         *lost = Some(error.to_string());
@@ -156,6 +157,8 @@ mod tests {
 
     #[test]
     fn stopping_does_not_wait_for_a_stream_that_is_still_opening() {
+        const EVERY: Duration = Duration::from_millis(1);
+        const PACE: Pace = Pace { check: EVERY, retry: EVERY, tries: Some(5) };
         let (chunks, heard) = mpsc::channel::<Vec<f32>>();
         let on_chunk: ChunkSink = Box::new(move |chunk| drop(chunks.send(chunk.to_vec())));
         let sink: SharedSink = Arc::new(Mutex::new(Some(on_chunk)));
@@ -168,7 +171,7 @@ mod tests {
                 let _ = open_done.recv();
                 Ok(1)
             };
-            kept.send(keep_current(stop, Duration::from_millis(1), stream, |_| false, open).is_none()).unwrap();
+            kept.send(keep_current(stop, &PACE, stream, |_| false, open).is_none()).unwrap();
         };
         let thread = StreamThread::open("test", OPEN_TIMEOUT, || Ok(0), keep).unwrap();
         let live = LiveStream { _sink: SinkOwner(sink), _thread: thread, lost: Ended::default() };

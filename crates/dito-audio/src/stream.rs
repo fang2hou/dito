@@ -9,8 +9,16 @@ use dito_core::controller::RecorderError;
 
 pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A Bluetooth device is not ready the moment it becomes the default, so opening another stream is tried this often.
-const REOPEN_TRIES: u32 = 5;
+/// How [`keep_current`] looks after a stream.
+pub(crate) struct Pace {
+    /// Between two looks at a running stream.
+    pub(crate) check: Duration,
+    /// Between two tries to open another one: a Bluetooth device is not ready the moment it becomes the default, and a
+    /// lost one may still be listed for a moment.
+    pub(crate) retry: Duration,
+    /// Failed tries in a row before it gives up; `None` goes on until it is stopped.
+    pub(crate) tries: Option<u32>,
+}
 
 /// Why Core Audio stopped a stream, set from its error callback.
 pub(crate) type Ended = Arc<Mutex<Option<String>>>;
@@ -68,13 +76,15 @@ pub(crate) fn hold<S>(_stream: S, stop: &mpsc::Receiver<()>) {
 /// Opens `stream` again whenever it is no longer current, until `stop` closes. Returns why it gave up, if it did.
 pub(crate) fn keep_current<S>(
     stop: &mpsc::Receiver<()>,
-    every: Duration,
+    pace: &Pace,
     stream: S,
     is_current: impl Fn(&S) -> bool,
     mut open: impl FnMut() -> Result<S, RecorderError>,
 ) -> Option<RecorderError> {
     let (mut stream, mut failures) = (Some(stream), 0);
-    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(every) {
+    while let Err(mpsc::RecvTimeoutError::Timeout) =
+        stop.recv_timeout(if stream.is_some() { pace.check } else { pace.retry })
+    {
         if stream.as_ref().is_some_and(&is_current) {
             continue;
         }
@@ -83,7 +93,7 @@ pub(crate) fn keep_current<S>(
             Ok(opened) => (stream, failures) = (Some(opened), 0),
             Err(error) => {
                 failures += 1;
-                if failures == REOPEN_TRIES {
+                if Some(failures) == pace.tries {
                     return Some(error);
                 }
             }
@@ -168,11 +178,10 @@ mod tests {
 
     use super::*;
 
-    const EVERY: Duration = Duration::from_millis(1);
-
     /// Runs `keep_current` over numbered streams, from 0. `current` says which are still current, `opens` answers each
     /// open in turn, and the stop comes with the first look at a current stream, so opening after that one fails.
-    fn keep(current: impl Fn(&u32) -> bool, opens: Vec<Option<u32>>) -> Option<String> {
+    fn keep(tries: Option<u32>, current: impl Fn(&u32) -> bool, opens: Vec<Option<u32>>) -> Option<String> {
+        const EVERY: Duration = Duration::from_millis(1);
         let (stop, stopped) = mpsc::channel::<()>();
         let (stop, opens) = (RefCell::new(Some(stop)), RefCell::new(opens.into_iter()));
         let is_current = |stream: &u32| {
@@ -186,22 +195,22 @@ mod tests {
             let next = opens.borrow_mut().next().expect("no further open is expected");
             next.ok_or(RecorderError::NoInputDevice)
         };
-        let lost = keep_current(&stopped, EVERY, 0, is_current, open);
+        let lost = keep_current(&stopped, &Pace { check: EVERY, retry: EVERY, tries }, 0, is_current, open);
         assert_eq!(opens.borrow().len(), 0, "an expected open did not happen");
         lost.map(|error| error.to_string())
     }
 
     #[test]
     fn only_a_stream_that_is_no_longer_current_is_opened_again() {
-        assert_eq!(keep(|_| true, vec![]), None);
-        assert_eq!(keep(|stream| *stream == 3, vec![Some(1), Some(2), Some(3)]), None);
+        assert_eq!(keep(Some(5), |_| true, vec![]), None);
+        assert_eq!(keep(Some(5), |stream| *stream == 3, vec![Some(1), Some(2), Some(3)]), None);
     }
 
     #[test]
     fn a_device_that_takes_a_moment_is_waited_for_and_one_that_never_opens_is_lost() {
         let second_try = vec![None, None, None, None, Some(1), None, None, None, None, Some(2)];
-        assert_eq!(keep(|stream| *stream == 2, second_try), None);
-        assert_eq!(keep(|_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
+        assert_eq!(keep(Some(5), |stream| *stream == 2, second_try), None);
+        assert_eq!(keep(Some(5), |_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
     }
 
     /// Its drop says that the stream was closed.

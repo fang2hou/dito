@@ -10,7 +10,7 @@ use dito_core::audio::{AudioClip, SAMPLE_RATE};
 use dito_core::controller::{Recorder, RecorderError, SampleTap};
 
 use crate::resample::Resampler;
-use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, keep_current, open_stream};
+use crate::stream::{Ended, OPEN_TIMEOUT, Pace, StreamThread, device_error, keep_current, open_stream};
 use crate::transport;
 
 /// Hard cap so a forgotten recording cannot eat memory (10 minutes).
@@ -22,8 +22,10 @@ const SWITCH_THRESHOLD: f32 = 3.0;
 /// Below this peak level a probe counts as silence, so noise floors never win.
 const SILENCE_FLOOR: f32 = 0.004;
 
-/// How often a recording checks that its microphone is still there.
-const LOSS_CHECK: Duration = Duration::from_millis(100);
+/// A recording without a microphone tries to open one until it ends: the user is still speaking and sees only a flat
+/// waveform.
+const MICROPHONE_PACE: Pace =
+    Pace { check: Duration::from_millis(100), retry: Duration::from_millis(250), tries: None };
 
 /// A Bluetooth headset in its call profile (HFP) buffers the link, so its last syllable arrives after the key is
 /// released. A finished recording waits for this much more audio, at most `BLUETOOTH_TAIL_TIMEOUT`.
@@ -361,7 +363,7 @@ impl Inner {
     }
 
     /// Goes on with what `replace` opens, its name and whether it is a Bluetooth device, whenever the microphone of a
-    /// recording is lost, until `stop` disconnects. Without a replacement the level stays at 0.
+    /// recording is lost, until `stop` disconnects. The level stays at 0 until one opens.
     fn keep_recording<S>(
         &self,
         mut name: String,
@@ -371,22 +373,27 @@ impl Inner {
         is_live: impl Fn(&S) -> bool,
         replace: impl Fn() -> Result<(S, String, bool), RecorderError>,
     ) {
+        let mut waiting = false;
         let open = || {
             self.level.store(0, Ordering::Relaxed);
             bluetooth.store(false, Ordering::Relaxed);
-            let (microphone, opened, on_bluetooth) = replace()?;
+            let (microphone, opened, on_bluetooth) = replace().inspect_err(|error| {
+                if !std::mem::replace(&mut waiting, true) {
+                    tracing::warn!("the recording lost {name} and no microphone opens yet: {error}");
+                }
+            })?;
             bluetooth.store(on_bluetooth, Ordering::Relaxed);
             tracing::info!("the recording lost {name} and goes on with {opened}");
-            // A device that only changed its sample rate comes back under its own name.
-            if opened != name {
+            // A device that only changed its sample rate comes back at once under its own name.
+            let notable = std::mem::take(&mut waiting) || opened != name;
+            // The recording may have ended while this one opened.
+            if notable && stop.try_recv() != Err(mpsc::TryRecvError::Disconnected) {
                 self.set_notice(&opened);
-                name = opened;
             }
+            name = opened;
             Ok(microphone)
         };
-        if let Some(error) = keep_current(stop, LOSS_CHECK, microphone, is_live, open) {
-            tracing::warn!("the recording lost its microphone and no other one opened: {error}");
-        }
+        keep_current(stop, &MICROPHONE_PACE, microphone, is_live, open);
     }
 
     /// Enumerates the devices once: every pass costs many Core Audio property reads while the user is already
@@ -583,6 +590,8 @@ fn open_microphone(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
 
     fn idle_stream() -> StreamThread {
@@ -665,25 +674,32 @@ mod tests {
         assert!(take_recording(&mut slot(), &second).is_some(), "a probe still switches its own recording");
     }
 
-    /// Loses the AirPods in the middle of a recording, on Bluetooth and with a frozen level, and opens `replacement`.
+    /// Loses the AirPods in the middle of a recording, on Bluetooth and with a frozen level, and opens `replacement`
+    /// after `failures` failed tries. The recording ends with the first look at it, or already while it opens.
     /// Returns the level, whether the tail would wait for Bluetooth, and the name in the notice.
-    fn lose_airpods(replacement: Option<&str>) -> (f32, bool, Option<String>) {
+    fn lose_airpods(replacement: &str, failures: u32, ends_while_opening: bool) -> (f32, bool, Option<String>) {
         const LOST: u32 = 0;
         const LIVE: u32 = 1;
         let capture = Capture::new(Default::default);
         capture.0.level.store(0.4f32.to_bits(), Ordering::Relaxed);
         let bluetooth = AtomicBool::new(true);
         let (stop, stopped) = mpsc::channel::<()>();
-        let stop = std::cell::RefCell::new(Some(stop));
+        let (stop, failed) = (RefCell::new(Some(stop)), Cell::new(0));
         let is_live = |microphone: &u32| {
             if *microphone == LIVE {
                 stop.take();
             }
             *microphone == LIVE
         };
-        let replace = || match replacement {
-            Some(name) => Ok((LIVE, name.to_string(), false)),
-            None => Err(RecorderError::NoInputDevice),
+        let replace = || {
+            if failed.get() < failures {
+                failed.set(failed.get() + 1);
+                return Err(RecorderError::NoInputDevice);
+            }
+            if ends_while_opening {
+                stop.take();
+            }
+            Ok((LIVE, replacement.to_string(), false))
         };
         capture.0.keep_recording("AirPods".into(), &bluetooth, &stopped, LOST, is_live, replace);
         let notice = capture.device_notice().map(|(name, _)| name);
@@ -693,13 +709,40 @@ mod tests {
     #[test]
     fn a_lost_microphone_is_replaced_and_the_new_one_is_named() {
         let built_in = "MacBook Pro Microphone";
-        assert_eq!(lose_airpods(Some(built_in)), (0.0, false, Some(built_in.to_string())));
-        assert_eq!(lose_airpods(Some("AirPods")), (0.0, false, None), "it only changed its sample rate");
+        assert_eq!(lose_airpods(built_in, 0, false), (0.0, false, Some(built_in.to_string())));
+        assert_eq!(lose_airpods("AirPods", 0, false), (0.0, false, None), "it only changed its sample rate");
+        assert_eq!(lose_airpods(built_in, 0, true), (0.0, false, None), "it opened after the recording had ended");
     }
 
     #[test]
-    fn a_recording_without_any_microphone_left_shows_no_level() {
-        assert_eq!(lose_airpods(None), (0.0, false, None));
+    fn a_microphone_that_comes_back_after_many_tries_is_recorded_again() {
+        assert_eq!(lose_airpods("AirPods", 6, false), (0.0, false, Some("AirPods".to_string())));
+    }
+
+    #[test]
+    fn ending_a_recording_while_no_microphone_opens_returns_the_words_so_far() {
+        let capture = Capture::new(Default::default);
+        let (tried, is_trying) = mpsc::channel();
+        let inner = capture.0.clone();
+        let keep = move |microphone, stop: &mpsc::Receiver<()>| {
+            let replace = || {
+                let _ = tried.send(());
+                Err(RecorderError::NoInputDevice)
+            };
+            inner.keep_recording("C922".into(), &AtomicBool::new(false), stop, microphone, |()| false, replace);
+        };
+        *capture.0.running.lock().expect("audio state lock") = Some(Running {
+            stream: StreamThread::open("test", OPEN_TIMEOUT, || Ok(()), keep).unwrap(),
+            samples: Arc::new(Mutex::new(vec![0.1; 4])),
+            recording: Arc::default(),
+            bluetooth: Arc::default(),
+            opened_on_bluetooth: false,
+        });
+        is_trying.recv().unwrap();
+        let asked = Instant::now();
+        assert_eq!(capture.stop().samples, [0.1; 4]);
+        assert!(asked.elapsed() < OPEN_TIMEOUT / 2, "it does not wait for a microphone");
+        assert_eq!(capture.device_notice(), None);
     }
 
     #[test]
