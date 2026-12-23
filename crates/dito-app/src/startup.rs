@@ -61,11 +61,7 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
         st.hotkeys.set_service(None);
     }
     retry_hotkeys_when_allowed(st.clone(), cx);
-    st.rt.spawn(crate::services::follow_local_models(
-        st.local.clone(),
-        st.cfg.subscribe(),
-        st.transcription.subscribe(),
-    ));
+    st.rt.spawn(crate::services::follow_local_models(st.local.clone(), st.cfg.subscribe()));
     crate::services::follow_chat_model(&st);
     follow_shortcuts(&st);
     open_tools_on_press(&st, cx);

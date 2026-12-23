@@ -2,14 +2,13 @@
 //! (`design:settings/local-models/chat-model`): always, or from opening the chat until a while after leaving it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use dito_core::chat::{self, Limits};
 use dito_core::config::{ChatLoading, Config, Source};
 use dito_core::provider::ThinkingCapabilities;
 
-use super::local_models::is_running;
 use crate::state::AppState;
 
 /// Coming back within this long keeps the model, so switching pages does not reload it.
@@ -23,22 +22,6 @@ pub struct ChatModelKeeper {
     notes: AtomicBool,
     /// Bumped by every open and leave, so a release timer older than the latest one does nothing.
     epoch: AtomicU64,
-    /// Replies in flight: a model is never released under one.
-    busy: Arc<AtomicUsize>,
-}
-
-/// Held while a reply runs.
-pub struct ReplyGuard(Arc<AtomicUsize>);
-
-impl Drop for ReplyGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-pub fn chat_reply_started(st: &AppState) -> ReplyGuard {
-    st.chat_model.busy.fetch_add(1, Ordering::SeqCst);
-    ReplyGuard(st.chat_model.busy.clone())
 }
 
 impl ChatModelKeeper {
@@ -55,7 +38,7 @@ pub fn chat_opened(st: &Arc<AppState>) {
 
 pub fn chat_left(st: &Arc<AppState>) {
     st.chat_model.open.store(false, Ordering::SeqCst);
-    maybe_release_later(st);
+    release_after(st, RELEASE_AFTER);
 }
 
 /// The notes panel starts writing notes: a model that loads only while it is needed loads now, and stays.
@@ -67,7 +50,7 @@ pub fn meeting_notes_started(st: &Arc<AppState>) {
 /// The notes stopped; the model is released a while later unless the chat has it.
 pub fn meeting_notes_stopped(st: &Arc<AppState>) {
     st.chat_model.notes.store(false, Ordering::SeqCst);
-    maybe_release_later(st);
+    release_after(st, RELEASE_AFTER);
 }
 
 fn in_use_again(st: &Arc<AppState>) {
@@ -77,23 +60,19 @@ fn in_use_again(st: &Arc<AppState>) {
     }
 }
 
-fn maybe_release_later(st: &Arc<AppState>) {
+/// Releases the on-demand model after `delay`, or once the reply in flight has ended, unless it is needed again first.
+fn release_after(st: &Arc<AppState>, delay: Duration) {
     let keeper = &st.chat_model;
     let epoch = keeper.epoch.fetch_add(1, Ordering::SeqCst) + 1;
     let st = st.clone();
     st.rt.clone().spawn(async move {
-        tokio::time::sleep(RELEASE_AFTER).await;
-        loop {
-            if st.chat_model.epoch.load(Ordering::SeqCst) != epoch || st.chat_model.in_use() {
+        tokio::time::sleep(delay).await;
+        while st.chat_model.epoch.load(Ordering::SeqCst) == epoch && !st.chat_model.in_use() {
+            let releasing = st.clone();
+            if tokio::task::spawn_blocking(move || release(&releasing)).await.unwrap_or(true) {
                 return;
             }
-            if !must_stay(&st) {
-                break;
-            }
             tokio::time::sleep(BUSY_RECHECK).await;
-        }
-        if let Some(id) = on_demand_model(&st.cfg.get()) {
-            release(&st, id);
         }
     });
 }
@@ -104,26 +83,17 @@ pub fn follow_chat_model(st: &Arc<AppState>) {
     let (st, mut cfg) = (st.clone(), st.cfg.subscribe());
     st.rt.clone().spawn(async move {
         loop {
-            let config = cfg.borrow_and_update().clone();
-            if let Some(id) = on_demand_model(&config) {
-                if st.chat_model.in_use() {
-                    warm(&st, id);
-                } else if must_stay(&st) {
-                    maybe_release_later(&st);
-                } else {
-                    release_unless_used(&st, &config, id.to_owned());
-                }
+            let on_demand = on_demand_model(&cfg.borrow_and_update());
+            match on_demand {
+                Some(id) if st.chat_model.in_use() => warm(&st, id),
+                Some(_) => release_after(&st, Duration::ZERO),
+                None => {}
             }
             if cfg.changed().await.is_err() {
                 break;
             }
         }
     });
-}
-
-/// A reply is being written, or a meeting runs, which may polish with this model since before the text model changed.
-fn must_stay(st: &AppState) -> bool {
-    st.chat_model.busy.load(Ordering::SeqCst) != 0 || is_running(&st.transcription.status())
 }
 
 fn on_demand_model(cfg: &Config) -> Option<String> {
@@ -135,19 +105,14 @@ fn warm(st: &Arc<AppState>, id: String) {
     st.rt.spawn(async move { local.warm(&id).await });
 }
 
-fn release(st: &Arc<AppState>, id: String) {
-    release_unless_used(st, &st.cfg.get(), id);
-}
-
-/// A model dictation also uses stays: only the chat's own model is released.
-fn release_unless_used(st: &Arc<AppState>, cfg: &Config, id: String) {
+/// `false` while the model is still in use. A model dictation also uses stays: only the chat's own model is released.
+fn release(st: &AppState) -> bool {
+    let cfg = st.cfg.get();
+    let Some(id) = on_demand_model(&cfg) else { return true };
     let used = cfg.local_models_in_use().contains(&id)
         || (cfg.text_model.source == Source::Local && cfg.text_model.local_model == id)
         || (cfg.asr.source == Source::Local && cfg.asr.local_model == id);
-    if !used {
-        let local = st.local.clone();
-        st.rt.spawn_blocking(move || local.unload(&id));
-    }
+    used || st.local.release(&id)
 }
 
 /// What the chat needs to know about the chat model in use.

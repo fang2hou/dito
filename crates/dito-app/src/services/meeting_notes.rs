@@ -8,7 +8,7 @@ use dito_core::factory::LocalBackend;
 use dito_core::health::EngineStatus;
 use dito_core::meeting_notes::{ModelFuture, NotesModel, NotesModelSource, Unavailable};
 
-use super::{chat_model_facts, chat_model_is_local, chat_reply_started};
+use super::{chat_model_facts, chat_model_is_local};
 use crate::state::AppState;
 
 struct ChatNotes {
@@ -29,8 +29,6 @@ impl NotesModelSource for ChatNotes {
         Box::pin(async {
             let engine = self.st.cfg.get().chat_engine().into_owned();
             let facts = chat_model_facts(&self.st);
-            // Held until the request ends, so the keeper never unloads the model under it.
-            let hold = chat_reply_started(&self.st);
             let model =
                 self.st.factory.text_model_for(&engine).await.map_err(|e| Unavailable::ModelFailed(e.to_string()))?;
             let max_tokens = match engine.source {
@@ -43,7 +41,6 @@ impl NotesModelSource for ChatNotes {
                 local: engine.source == Source::Local,
                 thinking_off: facts.thinking.is_some_and(|t| t.can_disable),
                 max_tokens,
-                hold: Some(Box::new(hold)),
             })
         })
     }

@@ -33,7 +33,6 @@ impl NotesModelSource for Cloud {
                 local: false,
                 thinking_off: false,
                 max_tokens: engine.active_text().and_then(|text| text.params.max_tokens),
-                hold: None,
             })
         })
     }
