@@ -125,6 +125,11 @@ impl GeneralPage {
     pub(in crate::settings) fn reset_motion(&mut self) {
         self.motion.reset();
     }
+
+    /// A capture swallows every key in every app, so it must not outlast the field that shows it.
+    pub(in crate::settings) fn end_capture(&self) {
+        self.st.hotkeys.cancel_capture();
+    }
 }
 
 impl Render for GeneralPage {

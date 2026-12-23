@@ -86,7 +86,7 @@ impl Onboarding {
             })
             .detach();
         }
-        Self::watch_capture(&st, cx);
+        Self::watch_capture(&st, window, cx);
         Self::watch_models(&st, cx);
         Self::watch_try_progress(&st, cx);
 
