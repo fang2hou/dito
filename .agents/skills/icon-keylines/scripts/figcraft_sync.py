@@ -32,6 +32,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "scripts"))
+
+from figcraft_nodes import flatten_nodes
+
 IDENTITY = [1, 0, 0, 1, 0, 0]
 MCP = Path.home() / ".local/bin/figcraft-live-mcp"
 TOL = 0.05
@@ -44,9 +48,7 @@ def die(msg: str, code: int = 2) -> None:
 
 def load(path: str) -> dict[int, dict]:
     try:
-        return {
-            int(k): v for k, v in json.loads(Path(path).read_text())["nodes"].items()
-        }
+        return flatten_nodes(json.loads(Path(path).read_text()))
     except (OSError, KeyError, ValueError) as exc:
         die(f"cannot read {path} as a figcraft-cli JSON export: {exc}")
 
