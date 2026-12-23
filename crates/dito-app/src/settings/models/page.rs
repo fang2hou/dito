@@ -423,6 +423,7 @@ impl ModelsPage {
 impl ModelsPage {
     pub(in crate::settings) fn reset_motion(&mut self, cx: &mut Context<Self>) {
         self.motion.reset();
+        self.compare.end();
         self.cloud_text.tiles.reset();
         self.editor.update(cx, |editor, _| editor.reset_motion());
     }
