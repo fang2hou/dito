@@ -1,0 +1,27 @@
+name: Dependency audit
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+
+jobs:
+  advisories:
+    name: Check the RustSec advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+      - name: Install Rust and cargo-deny (mise)
+        uses: jdx/mise-action@v5
+        with:
+          install_args: rust cargo-deny
+      - name: Audit Cargo.lock
+        run: mise run audit

@@ -42,7 +42,7 @@ auth=(--key "$key" --key-id "$key_id" --issuer "$issuer")
 
 # notarytool exits non-zero for a rejected submission too, so read the verdict from its JSON either way.
 result="$work/submit.json"
-xcrun notarytool submit "$dmg" "${auth[@]}" --wait --output-format json >"$result" || true
+xcrun notarytool submit "$dmg" "${auth[@]}" --wait --timeout 20m --output-format json >"$result" || true
 id=$(plutil -extract id raw -o - "$result" 2>/dev/null || true)
 status=$(plutil -extract status raw -o - "$result" 2>/dev/null || true)
 if [[ -z "$id" ]]; then

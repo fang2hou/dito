@@ -8,9 +8,23 @@ on:
       - "**"
       - "!docs/**"
       - "!bench/**"
-      - "!design/dito.figcraft"
+      - "!pages/**"
+      - "!assets/readme/**"
+      - "!.agents/**"
+      - "!.github/**"
+      - "!prek.toml"
+      - "!cog.toml"
+      - "!deny.toml"
+      - "!scripts/check*"
+      - "!scripts/*-test.sh"
+      - "!scripts/*.py"
+      - "!design/**"
       - "!**/*.md"
       - "crates/**"
+      - "design/asr-templates/**"
+      - "design/dmg-background.figcraft"
+      - "design/dmg-layout.dsstore"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       channel:
@@ -141,7 +155,7 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: Install the Rust toolchain (mise)
-        uses: jdx/mise-action@v5
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: rust
       - name: Set the workspace version to the release version
