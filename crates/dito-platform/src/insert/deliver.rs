@@ -5,7 +5,7 @@ use dito_core::controller::{Delivery, Sink};
 use dito_core::insert::{Flow, Next, Outcome, Step};
 use dito_core::trace_log;
 
-use super::focus::{FocusTarget, own_pid, wait_for_stable_focus};
+use super::focus::{FocusTarget, frontmost_foreign_pid, own_pid, wait_for_stable_focus};
 use super::keyboard::{Posted, post_type};
 use super::pasteboard::{PasteGuard, begin_paste, copy_to_clipboard};
 use super::verify::{ContentMark, verify};
@@ -93,6 +93,9 @@ fn elapsed_ms(since: Instant) -> u64 {
 struct Attempts<'a> {
     text: &'a str,
     target: &'a FocusTarget,
+    /// The app in front when the target was accepted. Reading the field before an attempt can take long enough for
+    /// the user to switch apps.
+    front: Option<i32>,
     guard: Option<PasteGuard>,
 }
 
@@ -104,14 +107,12 @@ impl Attempts<'_> {
             Step::Type => self.post_type(),
             Step::Paste => self.post_paste(),
         };
-        let result = match posted {
-            Posted::Nothing => Outcome::NotDispatched,
-            Posted::Partly => {
-                tracing::warn!("insert: {step:?} dispatch failed partway; not confirmed");
-                Outcome::NotConfirmed
-            }
-            Posted::All => verify(self.target, step, self.target.cursor, content.as_ref(), self.text),
-        };
+        if posted == Posted::Partly {
+            tracing::warn!("insert: {step:?} dispatch failed partway; not confirmed");
+        }
+        let result = posted
+            .outcome()
+            .unwrap_or_else(|| verify(self.target, step, self.target.cursor, content.as_ref(), self.text));
         trace_log!(?step, attempt_ms = elapsed_ms(started), outcome = ?result, "insert: attempt finished");
         result
     }
@@ -119,7 +120,7 @@ impl Attempts<'_> {
     fn post_type(&mut self) -> Posted {
         let units: Vec<u16> = self.text.encode_utf16().collect();
         let started = Instant::now();
-        let posted = post_type(&units);
+        let posted = post_type(&units, self.front);
         trace_log!(units = units.len(), dispatch_ms = elapsed_ms(started), ?posted, "insert: key events posted");
         if posted == Posted::Nothing {
             tracing::warn!("insert: could not post key events; nothing typed");
@@ -204,8 +205,8 @@ fn deliver_to(target: &FocusTarget, text: &str, method: InsertMethod) -> Deliver
 /// The delivery and the number of attempts it took. Only a failure before anything was dispatched leads to a second
 /// attempt; a dispatched insert that is not confirmed stays as it is in the field and the text goes to the clipboard.
 fn attempt_delivery(target: &FocusTarget, text: &str, method: InsertMethod) -> (Delivery, usize) {
+    let mut attempts = Attempts { text, target, front: frontmost_foreign_pid(), guard: None };
     let mut count = 0;
-    let mut attempts = Attempts { text, target, guard: None };
     let mut flow = Flow::new();
     let mut step = Flow::first(method);
     loop {
