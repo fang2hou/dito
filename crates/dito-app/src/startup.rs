@@ -84,14 +84,13 @@ const SHUT_DOWN_WAIT: Duration = Duration::from_secs(1);
 /// The dictation is waited for in the hook's body, because GPUI gives the returned futures only 200 ms. It runs every
 /// hook's body before any future, so the exit in the future cuts no other hook off.
 fn end_everything_on_quit(st: &AppState, cx: &mut App) {
-    let (rt, dictation, local, updater) = (st.rt.clone(), st.dictation.clone(), st.local.clone(), st.updater.clone());
+    let (rt, dictation, updater) = (st.rt.clone(), st.dictation.clone(), st.updater.clone());
     cx.on_app_quit(move |_| {
         updater.clear_busy_marker();
         let ended = rt.block_on(async { tokio::time::timeout(SHUT_DOWN_WAIT, dictation.shut_down()).await });
         if ended.is_err() {
             tracing::warn!("the dictation did not end in time for the quit");
         }
-        local.unload_all();
         async { dito_platform::system::exit_without_destructors() }
     })
     .detach();

@@ -7,8 +7,8 @@ use tracing::{Instrument, Span};
 
 use self::commands::{CommandRun, CommandState, Start};
 use super::command::Command;
-use super::env::{AppInfo, Delivery, Deps, MuteSession};
-use super::handle::{DictationHandle, Msg};
+use super::env::{AppInfo, Delivery, Deps};
+use super::handle::{DictationHandle, Msg, Mute, lift};
 use super::history::History;
 use super::hud::{ErrorAction, HudState, RunKind};
 use super::progress::{Models, ProcessingEstimate, StepTimes, TimingHistory};
@@ -18,7 +18,7 @@ use crate::config::{EngineLabels, MusicMuteMode, RecordMode};
 use crate::error::{ErrorKind, ProviderError};
 use crate::pipeline::{self, Output, PipelineError, PipelineJob, PipelinePhase};
 use crate::prompts::AppTarget;
-use crate::store::{HistoryKind, NewHistory, StepMillis, Store, WordbookEntry};
+use crate::store::{CommandOutcome, HistoryKind, NewHistory, StepMillis, Store, WordbookEntry};
 use crate::surrounding::Surrounding;
 use crate::trace::{self, RunId};
 use crate::trace_log;
@@ -90,8 +90,6 @@ enum State {
     Idle,
     Listening {
         meta: Meta,
-        /// Dropped when the microphone stops, which restores the audio.
-        mute: Option<Box<dyn MuteSession>>,
         /// Set when the command shortcut started this recording.
         command: Option<CommandRun>,
         /// When the shortcut that started this recording went down.
@@ -179,6 +177,8 @@ impl CursorContextRead {
 struct Actor {
     deps: Deps,
     history: History,
+    /// Lifted when the microphone stops, which restores the audio.
+    mute: Mute,
     hud: watch::Sender<HudState>,
     run_kind: watch::Sender<RunKind>,
     tx: mpsc::UnboundedSender<Msg>,
@@ -203,8 +203,10 @@ pub fn spawn(deps: Deps) -> DictationHandle {
     let (started_tx, started_rx) = watch::channel(None);
     let (processing_tx, processing_rx) = watch::channel(ProcessingEstimate::default());
     let (step_times_tx, step_times_rx) = watch::channel(StepTimes::default());
+    let mute = Mute::default();
     let mut actor = Actor {
         history: History::new(deps.store.clone(), deps.audio_dir.clone()),
+        mute: mute.clone(),
         deps,
         hud: hud_tx,
         run_kind: run_kind_tx,
@@ -230,7 +232,7 @@ pub fn spawn(deps: Deps) -> DictationHandle {
             actor.handle(m);
         }
     });
-    DictationHandle::new(tx, hud_rx, run_kind_rx, started_rx, processing_rx, step_times_rx)
+    DictationHandle::new(tx, hud_rx, run_kind_rx, started_rx, processing_rx, step_times_rx, mute)
 }
 
 /// Wordbook words are a hint only: without them the dictation still runs.
@@ -388,18 +390,24 @@ impl Actor {
         }
     }
 
-    /// Dito quits: a recording or a run in progress is kept in the history as cancelled.
+    /// Dito quits: a recording or a run in progress is kept in the history as cancelled. That includes a command whose
+    /// result is being typed, which the quit cuts off; a dictation's row was queued before its typing began.
     fn end_run(&mut self) {
         let span = self.span.clone();
         let _entered = span.enter();
-        match &self.state {
+        match &mut self.state {
             State::Listening { .. } => self.cancel_listening(),
             State::Processing { cancel, .. } => {
                 cancel.cancel();
                 self.done(Err(PipelineError::Cancelled));
             }
             State::Command(_) => self.close_command(),
-            State::Idle | State::Delivering { .. } | State::Showing { .. } => {}
+            State::Delivering { run, .. } => {
+                if let Some(run) = run.take() {
+                    self.finish_run(run, CommandOutcome::Cancelled, None);
+                }
+            }
+            State::Idle | State::Showing { .. } => {}
         }
     }
 
@@ -457,8 +465,9 @@ impl Actor {
         };
         let warm_up = self.warm_up_engines();
         let pre = matches!(start, Start::Dictation).then(|| self.pre_transcribe()).flatten();
-        let mute = (self.deps.config.get().general.music_mute == MusicMuteMode::Auto)
-            .then(|| self.deps.env.music_mute.mute_if_active());
+        if self.deps.config.get().general.music_mute == MusicMuteMode::Auto {
+            *self.mute.lock().expect("mute lock") = Some(self.deps.env.music_mute.mute_if_active());
+        }
         let app = self.deps.env.frontmost.frontmost();
         // The app's name is recorded with every entry; the history resolves the label against the current prompts
         // list at display time, so removing an app reads Other and adding it back restores its name.
@@ -472,7 +481,6 @@ impl Actor {
         let held_capsule = hold_capsule.then_some(mode);
         self.state = State::Listening {
             meta,
-            mute,
             command,
             pressed: started,
             held_capsule,
@@ -569,7 +577,7 @@ impl Actor {
     /// Ends the recording. A dictation's spans recognized so far come with it, without waiting for one in progress.
     /// `finishing`: the recording goes on to be processed, so the recorder may wait for its last audio.
     fn take_listening(&mut self, finishing: bool) -> Option<Recorded> {
-        let State::Listening { meta, mute, command, pre, cursor_context, warm_up, .. } =
+        let State::Listening { meta, command, pre, cursor_context, warm_up, .. } =
             std::mem::replace(&mut self.state, State::Idle)
         else {
             return None;
@@ -578,7 +586,7 @@ impl Actor {
         self.recording_started.send_replace(None);
         let recorder = &self.deps.env.recorder;
         let clip = Arc::new(if finishing { recorder.stop() } else { recorder.abort() });
-        drop(mute); // music returns only after the microphone has actually stopped
+        lift(&self.mute); // music returns only after the microphone has actually stopped
         trace_log!(
             duration_ms = clip.duration_ms(),
             rms = %format!("{:.4}", clip.rms()),

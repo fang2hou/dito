@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::command::Command;
-use super::env::{CapturedSelection, Delivery};
+use super::env::{CapturedSelection, Delivery, MuteSession};
 use super::hud::{HudState, ResultWrite, RunKind};
 use super::progress::{ProcessingEstimate, StepTimes};
 use crate::error::ProviderResult;
@@ -43,6 +43,14 @@ pub(super) enum StepResult {
     },
 }
 
+/// The mute of the recording in progress. The handle can lift it as well, because the actor may be waiting for a
+/// microphone when Dito quits.
+pub(super) type Mute = Arc<Mutex<Option<Box<dyn MuteSession>>>>;
+
+pub(super) fn lift(mute: &Mute) {
+    drop(mute.lock().expect("mute lock").take());
+}
+
 #[derive(Clone)]
 pub struct DictationHandle {
     pub(super) tx: mpsc::UnboundedSender<Msg>,
@@ -51,6 +59,7 @@ pub struct DictationHandle {
     recording_started: watch::Receiver<Option<Instant>>,
     processing: watch::Receiver<ProcessingEstimate>,
     step_times: watch::Receiver<StepTimes>,
+    mute: Mute,
 }
 
 impl DictationHandle {
@@ -61,17 +70,19 @@ impl DictationHandle {
         recording_started: watch::Receiver<Option<Instant>>,
         processing: watch::Receiver<ProcessingEstimate>,
         step_times: watch::Receiver<StepTimes>,
+        mute: Mute,
     ) -> Self {
-        Self { tx, hud, run_kind, recording_started, processing, step_times }
+        Self { tx, hud, run_kind, recording_started, processing, step_times, mute }
     }
 
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(Msg::Cmd(c));
     }
 
-    /// Ends the current run as a cancel does and takes no more commands. Returns once the sound is back and the
-    /// history is written. Text that is being typed is not waited for.
+    /// Ends the current run as a cancel does and takes no more commands. Returns once the history is written; text
+    /// that is being typed is not waited for. The sound is back at once, even while a microphone is still opening.
     pub async fn shut_down(&self) {
+        lift(&self.mute);
         let (done, ended) = oneshot::channel();
         let _ = self.tx.send(Msg::ShutDown(done));
         let _ = ended.await;
