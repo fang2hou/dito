@@ -117,30 +117,11 @@ impl ModelsPage {
             Ic::Check,
             cbk(cx, move |this: &mut Self, _, cx| {
                 cx.stop_propagation();
-                this.use_model(role, &id);
+                this.select_local_model(role, &id);
                 cx.notify();
             }),
         )
         .into_any_element()
-    }
-
-    /// A running previous model hands over to the new one (unload, then restart). A selection that cannot be saved
-    /// changes nothing.
-    pub(super) fn use_model(&mut self, role: Role, id: &str) {
-        let previous = role::engine(&self.st.cfg.get(), role).local_model.clone();
-        let hand_over = matches!(self.st.local.status(&previous), EngineStatus::Running | EngineStatus::Loading);
-        if !self.select_local_model(role, id) {
-            return;
-        }
-        if hand_over {
-            let local = self.st.local.clone();
-            let id = id.to_string();
-            self.st.rt.spawn(async move {
-                let retiring = local.clone();
-                let _ = tokio::task::spawn_blocking(move || retiring.unload(&previous)).await;
-                local.restart(&id).await;
-            });
-        }
     }
 
     fn more_control(&self, c: &Ctx, cx: &mut Context<Self>, tab: Tab, spec: &ModelSpec, selected: bool) -> AnyElement {

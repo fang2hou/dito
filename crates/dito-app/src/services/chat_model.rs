@@ -1,8 +1,8 @@
 //! Keeps a separate local chat model in memory only as long as its loading choice asks
 //! (`design:settings/local-models/chat-model`): always, or from opening the chat until a while after leaving it.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dito_core::chat::{self, Limits};
@@ -24,8 +24,6 @@ pub struct ChatModelKeeper {
     epoch: AtomicU64,
     /// Replies in flight: a model is never released under one.
     busy: Arc<AtomicUsize>,
-    /// The separate chat model last seen, so a replaced one can be released.
-    last: Mutex<Option<String>>,
 }
 
 /// Held while a reply runs.
@@ -99,19 +97,13 @@ fn maybe_release_later(st: &Arc<AppState>) {
     });
 }
 
-/// Follows every settings change: a replaced chat model is released, and one that now loads only on demand is
-/// released while the chat is closed or loaded while it is open. Keeping a model always loaded is
-/// `local_models_in_use`'s job.
+/// Follows every settings change: a chat model that now loads only on demand is released while the chat is closed or
+/// loaded while it is open. Keeping one always loaded and releasing a replaced one is `follow_local_models`' job.
 pub fn follow_chat_model(st: &Arc<AppState>) {
     let (st, mut cfg) = (st.clone(), st.cfg.subscribe());
     st.rt.clone().spawn(async move {
         loop {
             let config = cfg.borrow_and_update().clone();
-            let current = config.separate_chat_model().map(str::to_owned);
-            let previous = std::mem::replace(&mut *lock(&st.chat_model.last), current.clone());
-            if let Some(previous) = previous.filter(|p| current.as_ref() != Some(p)) {
-                release_unless_used(&st, &config, previous);
-            }
             if let Some(id) = on_demand_model(&config) {
                 if st.chat_model.in_use() {
                     warm(&st, id);
@@ -124,10 +116,6 @@ pub fn follow_chat_model(st: &Arc<AppState>) {
             }
         }
     });
-}
-
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn on_demand_model(cfg: &Config) -> Option<String> {

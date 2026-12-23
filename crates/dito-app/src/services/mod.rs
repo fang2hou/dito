@@ -7,6 +7,7 @@ mod connection;
 mod find_words;
 mod history;
 mod local_api;
+mod local_models;
 mod meeting_notes;
 mod own_window_sink;
 mod queries;
@@ -24,6 +25,7 @@ pub use connection::{test_asr_draft, test_connection, try_polish};
 pub use find_words::{WordSearchError, find_words};
 pub use history::{delete_history_entry, history_entry, polish_again, transcribe_again};
 pub use local_api::InstalledCatalog;
+pub use local_models::follow_local_models;
 pub use meeting_notes::notes_model_source;
 pub use own_window_sink::{OwnWindowInserts, own_window_sink, serve_own_window_inserts};
 pub use queries::{
