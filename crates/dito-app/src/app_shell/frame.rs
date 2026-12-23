@@ -31,7 +31,7 @@ pub(crate) fn frame<H: NavHost>(
         .flex()
         .bg(p.bg)
         .text_color(p.text)
-        .font_family(ui::cjk_family())
+        .font_family(ui::ui_fonts().primary)
         // Any click first drops keyboard focus; an input under the pointer then takes it back.
         .capture_any_mouse_down(|_, window, cx| window.blur(cx))
         .child(sidebar(host, c, cx, rail))

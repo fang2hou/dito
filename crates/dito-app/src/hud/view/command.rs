@@ -19,7 +19,7 @@ use crate::assets::Ic;
 use crate::hud::capsule::{self, WIDEN_S};
 use crate::hud::motion::Spring;
 use crate::hud::{px, tx};
-use crate::theme::{self, Palette, hex};
+use crate::theme::{Palette, hex};
 use crate::ui::{self, InputEvent, TextAreaStyle, TextareaState, hex_alpha, lerp, mix_rgb, text};
 
 use super::HudView;
@@ -368,10 +368,7 @@ impl HudView {
             return None;
         }
         // The editors read their colors from the shared theme, which a settings window sets from its own appearance.
-        theme::apply(p, cx);
-        let accent = ui::Theme::global_mut(cx);
-        accent.colors.caret = p.command_primary;
-        accent.colors.selection = hex_alpha(p.command_primary, 0.3);
+        ui::apply_theme(p, p.command_primary, cx);
         self.ensure_command_ui(window, cx);
         self.prepare_command_fields(window, cx);
         let regions = self.command.as_ref()?.regions.clone();

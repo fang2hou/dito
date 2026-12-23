@@ -227,7 +227,7 @@ impl Render for FailureView {
         let lang = system_language();
         ui::set_ui_language(lang);
         let p = theme::palette(self.appearance, cx);
-        theme::apply(&p, cx);
+        ui::apply_theme(&p, p.accent, cx);
         let motion = self.motion.handle();
         ui::render_with_scope(motion, || self.card(&p, lang, cx))
     }

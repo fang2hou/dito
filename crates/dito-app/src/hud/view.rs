@@ -390,7 +390,7 @@ impl HudView {
             .pr(px(WIN_PAD))
             .gap(px(layout::ZONE_GAP))
             .text_color(p.text)
-            .font_family(ui::cjk_family());
+            .font_family(ui::ui_fonts().primary);
         // The notice has no buttons, so its reason stays above the capsule (the reason spring only moves in an error).
         let reason = match self.state {
             HudState::NotRecognized => Some(lang.tr(Tr::HudNotRecognizedReason)),

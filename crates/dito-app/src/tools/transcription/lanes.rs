@@ -174,8 +174,13 @@ fn pulse(t: f32) -> f32 {
 }
 
 fn overflow(settled: &str, unsettled: &str, width: f32) -> bool {
-    let lines =
-        ui::text_lines(&format!("{settled}{unsettled}"), ui::cjk_family(), BODY_SIZE, FontWeight::NORMAL, width - 8.);
+    let lines = ui::text_lines(
+        &format!("{settled}{unsettled}"),
+        ui::ui_fonts().primary,
+        BODY_SIZE,
+        FontWeight::NORMAL,
+        width - 8.,
+    );
     lines > (VIEWPORT_H / BODY_LINE) as usize
 }
 
@@ -207,7 +212,7 @@ fn live_words(p: &Palette, settled: &str, unsettled: &str, width: f32, t: Option
     div()
         .w(px(width - 8.))
         .flex_none()
-        .font_family(ui::cjk_family())
+        .font_family(ui::ui_fonts().primary)
         .text_size(px(BODY_SIZE))
         .line_height(px(BODY_LINE))
         .text_color(p.text)

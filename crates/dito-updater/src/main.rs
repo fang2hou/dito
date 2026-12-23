@@ -2,63 +2,20 @@ mod runner;
 mod state;
 mod view;
 
-use std::borrow::Cow;
 use std::path::PathBuf;
 
 use dito_core::config::default_data_dir;
-use dito_core::i18n::{Lang, Tr};
+use dito_core::i18n::Tr;
 use dito_core::updater::UpdaterLaunchPayload;
-use gpui_kit::assets::Assets as KitAssets;
+use dito_ui::UiFonts;
 use gpui_kit::{
-    AppContext, AssetSource, Bounds, Entity, KeyBinding, Menu, MenuItem, QuitMode, Result, SharedString,
-    TitlebarOptions, WindowBounds, WindowOptions, actions, point, px, size,
+    AppContext, Bounds, Entity, KeyBinding, Menu, MenuItem, QuitMode, TitlebarOptions, WindowBounds, WindowOptions,
+    actions, point, px, size,
 };
 
 use crate::view::{UpdaterView, WINDOW_H, WINDOW_W};
 
 actions!(dito_updater, [Quit]);
-
-struct UpdaterAssets;
-
-impl AssetSource for UpdaterAssets {
-    fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == "icons/lucide/check.svg" {
-            return Ok(Some(Cow::Borrowed(include_bytes!("../../dito-app/assets/icons/lucide/check.svg"))));
-        }
-        KitAssets.load(path)
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut items = KitAssets.list(path)?;
-        if "icons/lucide/check.svg".starts_with(path) {
-            items.push(SharedString::new_static("icons/lucide/check.svg"));
-        }
-        Ok(items)
-    }
-}
-
-fn bundled_fonts() -> Vec<Cow<'static, [u8]>> {
-    vec![
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/Outfit-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/Outfit-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/Outfit-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/Outfit-Bold.ttf")),
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/MPLUS1p-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/MPLUS1p-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../../dito-app/assets/fonts/MPLUS1p-Bold.ttf")),
-    ]
-}
-
-fn set_ui_language(lang: Lang) {
-    let (cjk, primary) = match lang {
-        Lang::Zh => ("IBM Plex Sans SC", "IBM Plex Sans SC"),
-        Lang::ZhHant => ("PingFang TC", "PingFang TC"),
-        Lang::Ko => ("M PLUS 1p", "Apple SD Gothic Neo"),
-        Lang::Mn => ("M PLUS 1p", "Helvetica Neue"),
-        Lang::Ja | Lang::En | Lang::Fr => ("M PLUS 1p", "M PLUS 1p"),
-    };
-    dito_ui::set_ui_families(cjk, primary);
-}
 
 fn parse_payload_path(args: impl IntoIterator<Item = String>) -> Result<PathBuf, String> {
     let mut iter = args.into_iter();
@@ -143,7 +100,6 @@ fn main() {
 
     dito_core::i18n::set_system_language(dito_platform::system::system_language());
     let lang = payload.language.resolve();
-    set_ui_language(lang);
     dito_platform::system::configure_text_rendering();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -154,13 +110,17 @@ fn main() {
         .expect("tokio runtime");
     let handle = rt.handle().clone();
 
-    let app = gpui_kit::application().with_assets(UpdaterAssets).with_quit_mode(QuitMode::LastWindowClosed);
+    let app = gpui_kit::application().with_assets(dito_ui::Assets).with_quit_mode(QuitMode::LastWindowClosed);
     app.run(move |cx| {
-        gpui_kit::init(cx);
+        dito_ui::init(
+            cx,
+            dito_ui::Options {
+                fonts: UiFonts { cjk: lang.cjk_typeface(), primary: lang.primary_typeface(), ..UiFonts::default() },
+                font_files: dito_ui::mplus_1p(),
+                reduce_motion: dito_platform::system::reduce_motion,
+            },
+        );
         dito_platform::system::set_app_icon(include_bytes!("../../../assets/icon/DitoUpdater-1024.png"));
-        cx.text_system().add_fonts(bundled_fonts()).expect("updater fonts");
-        dito_ui::install_reduce_motion_source(dito_platform::system::reduce_motion);
-        dito_ui::init_text_system(cx);
 
         cx.set_menus(vec![Menu {
             name: "Dito".into(),

@@ -32,6 +32,7 @@ base64 = "0.22"
 libc = "0.2"
 tempfile = "3"
 gpui-kit = "0.10"
+rust-embed = "8"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

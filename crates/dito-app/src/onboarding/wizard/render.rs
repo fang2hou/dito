@@ -2,7 +2,6 @@ use dito_core::i18n::Tr;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use crate::theme;
 use crate::ui::{self, text};
 
 use super::super::{components, steps, transition};
@@ -21,7 +20,7 @@ impl Onboarding {
         // The welcome page, with or after the film, wears the film's dark look.
         let on_welcome = self.step == Step::Welcome && self.slide.is_none();
         let p = if on_welcome { self.welcome_ctx(&c, cx).p } else { c.p };
-        theme::apply(&p, cx);
+        ui::apply_theme(&p, p.accent, cx);
         ui::set_ui_language(c.lang);
         if self.step == Step::Try
             && self.focus_try
@@ -38,7 +37,7 @@ impl Onboarding {
             .overflow_hidden()
             .bg(p.bg)
             .text_color(p.text)
-            .font_family(crate::ui::cjk_family());
+            .font_family(crate::ui::ui_fonts().primary);
 
         // The film is the topmost layer; it is None once the film is over.
         let film = self.intro_layer(window, cx);

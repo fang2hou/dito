@@ -22,20 +22,48 @@ fn is_cyrillic(s: &str) -> bool {
     s.chars().any(|c| matches!(c, '\u{0400}'..='\u{052f}'))
 }
 
-const ALL_FAMILIES: [&str; 6] =
-    ["Outfit", "Helvetica Neue", "M PLUS 1p", "Apple SD Gothic Neo", "IBM Plex Sans SC", "PingFang TC"];
-static FAMILIES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new((2 << 3) | 2);
-
-pub fn set_ui_families(cjk: &'static str, primary: &'static str) {
-    FAMILIES.store((family_index(primary) << 3) | family_index(cjk), std::sync::atomic::Ordering::Relaxed);
+/// The typeface family of each script, for one UI language. The default needs no font file besides the kit's Outfit: the
+/// others ship with macOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UiFonts {
+    pub latin: &'static str,
+    pub cyrillic: &'static str,
+    pub hangul: &'static str,
+    /// Kana and Han characters, whose shapes depend on the UI language.
+    pub cjk: &'static str,
+    pub mono: &'static str,
+    /// For a window and its text fields, whose text can be in any script.
+    pub primary: &'static str,
 }
 
-fn family_index(family: &'static str) -> u8 {
-    ALL_FAMILIES.iter().position(|candidate| *candidate == family).expect("known UI font family") as u8
+impl UiFonts {
+    const SYSTEM: Self = Self {
+        latin: "Outfit",
+        cyrillic: "Helvetica Neue",
+        hangul: "Apple SD Gothic Neo",
+        cjk: "Hiragino Sans",
+        mono: "Menlo",
+        primary: "Hiragino Sans",
+    };
 }
 
-pub fn cjk_family() -> &'static str {
-    ALL_FAMILIES[(FAMILIES.load(std::sync::atomic::Ordering::Relaxed) >> 3) as usize]
+impl Default for UiFonts {
+    fn default() -> Self {
+        Self::SYSTEM
+    }
+}
+
+thread_local! {
+    static UI_FONTS: Cell<UiFonts> = const { Cell::new(UiFonts::SYSTEM) };
+}
+
+/// Call it when the UI language changes, before the window that follows it renders.
+pub fn set_ui_fonts(fonts: UiFonts) {
+    UI_FONTS.set(fonts);
+}
+
+pub fn ui_fonts() -> UiFonts {
+    UI_FONTS.get()
 }
 
 /// What a text's characters say about its typeface. Text that is drawn every frame keeps this instead of scanning
@@ -63,11 +91,12 @@ impl Script {
     }
 
     pub fn family(self) -> &'static str {
+        let fonts = ui_fonts();
         match self {
-            Self::Hangul => ALL_FAMILIES[3],
-            Self::Cjk => ALL_FAMILIES[(FAMILIES.load(std::sync::atomic::Ordering::Relaxed) & 0b111) as usize],
-            Self::Cyrillic => ALL_FAMILIES[1],
-            Self::Latin => ALL_FAMILIES[0],
+            Self::Hangul => fonts.hangul,
+            Self::Cjk => fonts.cjk,
+            Self::Cyrillic => fonts.cyrillic,
+            Self::Latin => fonts.latin,
         }
     }
 }
@@ -109,7 +138,7 @@ fn spend_measure_budget(s: &str) {
     });
 }
 
-pub fn init_text_system(cx: &App) {
+pub(super) fn init_text_system(cx: &App) {
     TEXT_SYSTEM.with(|t| *t.borrow_mut() = Some(WindowTextSystem::new(cx.text_system().clone())));
 }
 

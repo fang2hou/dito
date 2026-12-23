@@ -5,7 +5,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 WORK = os.environ.get("FILM_WORK", "film-work")   # captures live in $FILM_WORK/real/{hud,intro,tools}_<lang>
 REAL = f"{WORK}/real"
 OUT_DIR = os.environ.get("FILM_OUT", "film-out")   # voice.json, voice_words.json and the renders
-FONTS = os.environ.get("FILM_FONTS", "crates/dito-app/assets/fonts")
+FONTS = os.environ.get("FILM_FONTS", "crates/dito-ui/assets/fonts")
 DW, DH, FPS = 1040, 720, 60
 S = 2          # master pixels per design unit
 CAP = 2        # window captures: pixels per design unit

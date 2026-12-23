@@ -3,7 +3,7 @@
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::typography::family_for;
+use super::typography::{family_for, ui_fonts};
 use crate::Palette;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -38,7 +38,7 @@ pub fn method_label(p: &Palette, kind: MethodKind, label: impl Into<SharedString
         MethodKind::Post => (p.accent, p.on_primary),
         MethodKind::Neutral => (p.muted, p.card),
     };
-    let family = if kind == MethodKind::Neutral { family_for(&label) } else { "Menlo" };
+    let family = if kind == MethodKind::Neutral { family_for(&label) } else { ui_fonts().mono };
     let (height, pad) = size.dimensions();
     div().h(px(height)).px(px(pad)).flex().flex_none().items_center().justify_center().rounded_full().bg(bg).child(
         div()

@@ -480,7 +480,7 @@ fn paragraph_text(s: impl Into<SharedString>, color: Hsla) -> Div {
         .pl(px(EDITOR_PAD_X))
         .pr(px(EDITOR_PAD_X + EDITOR_WRAP_MARGIN))
         .py(px(EDITOR_PAD_Y))
-        .font_family(ui::cjk_family())
+        .font_family(ui::ui_fonts().primary)
         .text_size(px(BODY_SIZE))
         .font_weight(FontWeight::NORMAL)
         .line_height(px(BODY_LINE))

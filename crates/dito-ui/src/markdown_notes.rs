@@ -9,7 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd, TextMergeStream};
 
-use crate::{Palette, Script, selectable_runs};
+use crate::{Palette, Script, selectable_runs, ui_fonts};
 
 const BODY_SIZE: f32 = 12.5;
 const BODY_LINE: f32 = 19.;
@@ -19,7 +19,6 @@ const BULLET: f32 = 5.;
 const BULLET_GAP: f32 = 10.;
 const ORDINAL_W: f32 = 18.;
 const ORDINAL_GAP: f32 = 6.;
-const CODE_FONT: &str = "Menlo";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NoteStyle {
@@ -451,7 +450,7 @@ fn inline(
         let start = text.len();
         text.push_str(&span.text);
         let script = Script::of(&span.text);
-        let mut face = font(if span.style.code { CODE_FONT } else { script.family() });
+        let mut face = font(if span.style.code { ui_fonts().mono } else { script.family() });
         face.weight = if span.style.bold { FontWeight::BOLD } else { weight };
         if span.style.italic && !span.style.code && has_italic(script) {
             face.style = FontStyle::Italic;

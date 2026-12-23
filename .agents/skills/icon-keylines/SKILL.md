@@ -7,7 +7,7 @@ description: Size and center Dito's 24 pt outline icons with one shared rule (ke
 
 One rule sizes every icon, so new and edited icons reach the same optical size without hand tuning. The rule and its numbers are in `design/README.md` under "Keylines"; these scripts apply it. Run them, do not read them into context.
 
-Prerequisites: `uv` (each script declares its dependencies inline), `figcraft-cli`, and for live steps a FigCraft window started with `figcraft-live` `ensure` (see that skill). Paths below assume `S=.agents/skills/icon-keylines/scripts` and `I=crates/dito-app/assets/icons/lucide`.
+Prerequisites: `uv` (each script declares its dependencies inline), `figcraft-cli`, and for live steps a FigCraft window started with `figcraft-live` `ensure` (see that skill). Paths below assume `S=.agents/skills/icon-keylines/scripts` and `I=crates/dito-ui/assets/icons/lucide`.
 
 Out of scope: native app artwork, `icons/illustrations`, `icons/hud/auto.svg`.
 
@@ -60,7 +60,7 @@ The design leads, so the FigCraft masters change before any SVG does.
    uv run --script $S/figcraft_sync.py apply /tmp/master.json --project "$PWD"
    ```
 
-   The batch builds a clipping 24 pt component with no fill, one vector per shape, a 2 pt round stroke bound to the shared stroke variable and scale constraints, the same as the existing masters. Add the `Ic` mapping in `crates/dito-app/src/assets.rs`, save the design, and run `mise run check:design`, which rejects a master with an ink side above 20 pt or a center more than 1 pt off the canvas.
+   The batch builds a clipping 24 pt component with no fill, one vector per shape, a 2 pt round stroke bound to the shared stroke variable and scale constraints, the same as the existing masters. Add the `Ic` mapping in `crates/dito-ui/src/icons.rs`, save the design, and run `mise run check:design`, which rejects a master with an ink side above 20 pt or a center more than 1 pt off the canvas.
 
 ## Gotchas
 

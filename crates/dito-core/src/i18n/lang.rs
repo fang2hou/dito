@@ -60,6 +60,24 @@ impl Lang {
         }
     }
 
+    /// The typeface of kana and Han characters in this UI language.
+    pub fn cjk_typeface(self) -> &'static str {
+        match self {
+            Self::Zh => "IBM Plex Sans SC",
+            Self::ZhHant => "PingFang TC",
+            Self::Ja | Self::En | Self::Ko | Self::Mn | Self::Fr => "M PLUS 1p",
+        }
+    }
+
+    /// The typeface of a window whose text can be in any script.
+    pub fn primary_typeface(self) -> &'static str {
+        match self {
+            Self::Ko => "Apple SD Gothic Neo",
+            Self::Mn => "Helvetica Neue",
+            Self::Ja | Self::En | Self::Zh | Self::ZhHant | Self::Fr => self.cjk_typeface(),
+        }
+    }
+
     /// Maps any UI locale onto one of [`Self::PROMPT_LANGUAGES`] (`ZhHant` -> `Zh`, `Ja` -> `Ja`, others -> `En`).
     pub fn prompt_language(self) -> Self {
         match self {

@@ -1,11 +1,12 @@
-//! Embedded fonts and icons, with gpui-kit's bundle as fallback.
+//! The app's own pictures and glyphs, with the UI kit's icons as fallback.
 
 use std::borrow::Cow;
 
-use gpui_kit::assets::Assets as KitAssets;
 use gpui_kit::{AssetSource, Result, SharedString};
 use rust_embed::RustEmbed;
 use tray_icon::Icon;
+
+use crate::ui::Assets as KitAssets;
 
 #[derive(RustEmbed)]
 #[folder = "assets"]
@@ -27,13 +28,6 @@ impl AssetSource for AppAssets {
         out.extend(KitAssets.list(path)?);
         Ok(out)
     }
-}
-
-pub fn fonts() -> Vec<Cow<'static, [u8]>> {
-    Embedded::iter()
-        .filter(|p| p.starts_with("fonts/") && (p.ends_with(".ttf") || p.ends_with(".otf")))
-        .filter_map(|p| Embedded::get(&p).map(|f| f.data))
-        .collect()
 }
 
 pub use crate::ui::Ic;
