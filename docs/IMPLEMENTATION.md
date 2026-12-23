@@ -153,7 +153,7 @@ Things that look removable or simplifiable but exist for a reason. Product-level
 - Bedrock polishing is covered only by the mock server, not by a real account.
 - The warm-up of the cloud engines while a recording runs is verified only against the mock server on loopback: what a real provider answers to `HEAD /`, and how long it keeps the connection open afterwards, is not measured. A recording longer than the provider keeps an idle connection gains nothing, and Bedrock's answer to the unsigned `HEAD /` is not measured either.
 - A cloud request that reuses a pooled connection fails with a network error when the server or the network drops that connection in the same moment, and Retry then succeeds on a new one. Dictations in quick succession always reused connections; with the warm-up the first dictation after a pause does too.
-- GitHub Actions runs the text checks on pull requests into `main` and pushes to `main`, and the fast tests and CI clippy set when their inputs changed. It does not build the default-feature local runtimes; full runtime and release checks remain local.
+- GitHub Actions runs the fast tests, CI clippy set and text checks on pull requests into `main` and pushes to `main`. It does not build the default-feature local runtimes; full runtime and release checks remain local.
 - The display language defaults to the system language; the design calls for Japanese by default.
 
 ## Validation
