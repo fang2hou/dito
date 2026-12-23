@@ -6,19 +6,29 @@ use std::sync::Arc;
 use dito_core::config::{Config, Source};
 use dito_core::factory::LocalBackend;
 use dito_core::health::EngineStatus;
+use dito_core::transcription::{SessionState, TranscriptionStatus};
 use dito_local::LocalEngines;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 
 /// Follows every settings change: unloads the models that nothing selects any more, then loads the ones that are new.
-/// A model the user stopped by hand stays stopped: only newly selected ones start.
-pub async fn follow_local_models(local: Arc<LocalEngines>, mut cfg: watch::Receiver<Arc<Config>>) {
-    let (mut selected, mut started) = (BTreeSet::new(), BTreeSet::new());
+/// A model the user stopped by hand stays stopped: only newly selected ones start. A meeting keeps the engines it
+/// started with, so nothing is unloaded before it ends.
+pub async fn follow_local_models(
+    local: Arc<LocalEngines>,
+    mut cfg: watch::Receiver<Arc<Config>>,
+    mut meeting: watch::Receiver<TranscriptionStatus>,
+) {
+    let (mut held, mut started) = (BTreeSet::new(), BTreeSet::new());
     let mut loads: HashMap<String, AbortHandle> = HashMap::new();
     loop {
         let config = cfg.borrow_and_update().clone();
-        let retired = std::mem::replace(&mut selected, selected_models(&config));
-        for id in retired.difference(&selected) {
+        let selected = selected_models(&config);
+        let in_meeting = is_running(&meeting.borrow());
+        let retired = if in_meeting { BTreeSet::new() } else { &held - &selected };
+        held.extend(selected);
+        for id in &retired {
+            held.remove(id);
             // A load that still waits for another one has nothing to unload and would start later. One that runs is left
             // to `unload`: aborted, it would let the next load start beside it.
             if let Some(load) = loads.remove(id).filter(|_| local.status(id) == EngineStatus::Stopped) {
@@ -37,10 +47,16 @@ pub async fn follow_local_models(local: Arc<LocalEngines>, mut cfg: watch::Recei
             }
         }
         started = wanted;
-        if cfg.changed().await.is_err() {
-            break;
+        tokio::select! {
+            changed = cfg.changed() => if changed.is_err() { break },
+            _ = meeting.wait_for(|status| !is_running(status)), if in_meeting => {}
         }
     }
+}
+
+/// From the start of a meeting until its last words are recognized and polished.
+pub(super) fn is_running(meeting: &TranscriptionStatus) -> bool {
+    meeting.state != SessionState::Idle
 }
 
 /// Every local model the settings select, also one that loads only when it is needed.
@@ -116,6 +132,7 @@ mod tests {
         loads: Arc<Loads>,
         local: Arc<LocalEngines>,
         cfg: Arc<ConfigStore>,
+        meeting: watch::Sender<TranscriptionStatus>,
         _dir: tempfile::TempDir,
     }
 
@@ -148,8 +165,9 @@ mod tests {
             models.refresh();
             let loads = Arc::new(Loads::default());
             let local = LocalEngines::new(models, loads.clone());
-            tokio::spawn(follow_local_models(local.clone(), cfg.subscribe()));
-            Self { loads, local, cfg, _dir: dir }
+            let meeting = watch::Sender::default();
+            tokio::spawn(follow_local_models(local.clone(), cfg.subscribe(), meeting.subscribe()));
+            Self { loads, local, cfg, meeting, _dir: dir }
         }
 
         async fn until(&self, id: &str, status: EngineStatus) {
@@ -204,6 +222,29 @@ mod tests {
         r.cfg.update(|c| c.chat.same_as_text = true).unwrap();
         r.until("text-a", EngineStatus::Stopped).await;
         assert_eq!(r.loads_of("text-a"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_meeting_keeps_its_models_until_it_ends() {
+        let r = Rig::new();
+        r.both_running().await;
+        r.meeting.send_modify(|status| status.state = SessionState::Starting);
+        r.cfg
+            .update(|c| {
+                c.asr.source = Source::Provider;
+                c.text_model.local_model = "text-b".into();
+            })
+            .unwrap();
+        r.until("text-b", EngineStatus::Running).await;
+        r.meeting.send_modify(|status| status.state = SessionState::Finishing { id: 1 });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        r.both_running().await;
+        assert_eq!((r.loads_of("speech-a"), r.loads_of("text-a")), (1, 1), "neither was stopped and loaded again");
+
+        r.meeting.send_modify(|status| status.state = SessionState::Idle);
+        r.until("speech-a", EngineStatus::Stopped).await;
+        r.until("text-a", EngineStatus::Stopped).await;
+        assert_eq!(r.local.status("text-b"), EngineStatus::Running);
     }
 
     #[tokio::test]

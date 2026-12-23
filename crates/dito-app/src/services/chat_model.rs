@@ -9,6 +9,7 @@ use dito_core::chat::{self, Limits};
 use dito_core::config::{ChatLoading, Config, Source};
 use dito_core::provider::ThinkingCapabilities;
 
+use super::local_models::is_running;
 use crate::state::AppState;
 
 /// Coming back within this long keeps the model, so switching pages does not reload it.
@@ -86,7 +87,7 @@ fn maybe_release_later(st: &Arc<AppState>) {
             if st.chat_model.epoch.load(Ordering::SeqCst) != epoch || st.chat_model.in_use() {
                 return;
             }
-            if st.chat_model.busy.load(Ordering::SeqCst) == 0 {
+            if !must_stay(&st) {
                 break;
             }
             tokio::time::sleep(BUSY_RECHECK).await;
@@ -107,7 +108,9 @@ pub fn follow_chat_model(st: &Arc<AppState>) {
             if let Some(id) = on_demand_model(&config) {
                 if st.chat_model.in_use() {
                     warm(&st, id);
-                } else if st.chat_model.busy.load(Ordering::SeqCst) == 0 {
+                } else if must_stay(&st) {
+                    maybe_release_later(&st);
+                } else {
                     release_unless_used(&st, &config, id.to_owned());
                 }
             }
@@ -116,6 +119,11 @@ pub fn follow_chat_model(st: &Arc<AppState>) {
             }
         }
     });
+}
+
+/// A reply is being written, or a meeting runs, which may polish with this model since before the text model changed.
+fn must_stay(st: &AppState) -> bool {
+    st.chat_model.busy.load(Ordering::SeqCst) != 0 || is_running(&st.transcription.status())
 }
 
 fn on_demand_model(cfg: &Config) -> Option<String> {
