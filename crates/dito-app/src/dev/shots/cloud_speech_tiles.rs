@@ -327,7 +327,7 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     rig.replace(|config| config["connection"]["model"] = "fun-edited".into());
     settle(rig.cx).await;
     assert_eq!(model_of(&config_of(rig.st, "funasr")), "fun-edited", "an edit saves by itself");
-    assert_eq!(rig.st.secrets.get(&asr_account("funasr")).as_deref(), Some("fun-key"));
+    assert_eq!(rig.st.secrets.get(&asr_account("funasr")).unwrap().as_deref(), Some("fun-key"));
     rig.click(tile(1, 0.));
     rig.wait(200).await;
     rig.replace(|config| config["connection"]["model"] = "qwen-edited".into());
@@ -384,7 +384,7 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     assert_eq!(ids(rig.st), ["openrouter", "funasr", "qwen_asr"]);
     assert_eq!(saved(rig.st).1, before, "dragging does not select");
     assert_eq!(rig.draft("funasr").key, "fun-key");
-    assert_eq!(rig.st.secrets.get(&asr_account("funasr")).as_deref(), Some("fun-key"));
+    assert_eq!(rig.st.secrets.get(&asr_account("funasr")).unwrap().as_deref(), Some("fun-key"));
     assert!(matches!(rig.draft("qwen_asr").test, TestState::Ok(_)), "the result moved with its tile");
     assert_eq!(rig.form().shown, "funasr");
     rig.click(tile(1, 0.));
@@ -444,11 +444,11 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     assert_eq!(model_of(&config_of(rig.st, &added)), "", "the new configuration has no model yet");
     rig.command(EditorCommand::TypeKey("mine-key".into()));
     settle(rig.cx).await;
-    assert_eq!(rig.st.secrets.get(&asr_account(&added)), None, "an invalid JSON waits for its model");
+    assert_eq!(rig.st.secrets.get(&asr_account(&added)).unwrap(), None, "an invalid JSON waits for its model");
     rig.replace(|config| config["connection"]["model"] = "mine-model".into());
     settle(rig.cx).await;
-    assert_eq!(rig.st.secrets.get(&asr_account(&added)).as_deref(), Some("mine-key"));
-    assert_eq!(rig.st.secrets.get(&asr_account("funasr")).as_deref(), Some("fun-key"));
+    assert_eq!(rig.st.secrets.get(&asr_account(&added)).unwrap().as_deref(), Some("mine-key"));
+    assert_eq!(rig.st.secrets.get(&asr_account("funasr")).unwrap().as_deref(), Some("fun-key"));
 
     rig.replace(|config| config["connection"]["model"] = "typed-just-now".into());
     rig.click(plus());
@@ -459,8 +459,8 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     assert_ne!(copy, added);
     assert_eq!(model_of(&config_of(rig.st, &copy)), "typed-just-now", "the copy starts from the draft");
     assert_eq!(model_of(&config_of(rig.st, &added)), "typed-just-now", "and the draft was saved too");
-    assert_eq!(rig.st.secrets.get(&asr_account(&copy)), None, "the copy has no key");
-    assert_eq!(rig.st.secrets.get(&asr_account(&added)).as_deref(), Some("mine-key"));
+    assert_eq!(rig.st.secrets.get(&asr_account(&copy)).unwrap(), None, "the copy has no key");
+    assert_eq!(rig.st.secrets.get(&asr_account(&added)).unwrap().as_deref(), Some("mine-key"));
     rig.assert_added(&copy);
     assert!(copy.starts_with(added.split('-').next().unwrap()), "a copy starts from the template of its source");
     assert_eq!(ids(rig.st).len(), 7);
@@ -479,7 +479,7 @@ async fn behavior(rig: &mut Rig<'_>, server: &str) {
     assert_eq!(after.len(), rows.len() - 1);
     assert!(after.iter().all(|(id, ..)| *id != added), "the configuration is gone");
     assert_eq!(selected, rows[at + 1].0, "the tile that followed took over");
-    assert_eq!(rig.st.secrets.get(&asr_account(&added)), None, "its key went with it");
+    assert_eq!(rig.st.secrets.get(&asr_account(&added)).unwrap(), None, "its key went with it");
     assert!(rig.drafts().iter().all(|draft| draft.id != added), "and so did its draft");
     let form = rig.form();
     assert_eq!(form.shown, selected);

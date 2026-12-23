@@ -3,6 +3,7 @@ use dito_core::secrets::{Role, asr_account};
 use gpui_kit::*;
 
 use crate::services;
+use crate::settings::saved_key;
 use crate::ui::TestState;
 
 use super::Onboarding;
@@ -63,16 +64,52 @@ impl Onboarding {
     }
 
     fn show_cloud_asr(
-        &self,
+        &mut self,
         configuration: Option<&CloudAsrConfiguration>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let (base_url, model) = connection_fields(configuration);
-        let key = configuration.and_then(|c| self.st.secrets.get(&c.account())).unwrap_or_default();
         self.endpoint.update(cx, |s, cx| s.set_value(base_url, window, cx));
         self.deployment.update(cx, |s, cx| s.set_value(model, window, cx));
-        self.key.update(cx, |s, cx| s.set_value(key, window, cx));
+        self.key.update(cx, |s, cx| s.set_value("", window, cx));
+        self.look_up_key(configuration, window, cx);
+    }
+
+    /// Only whether a key is stored: the field shows the [mask](saved_key::MASK) over it. The Keychain can block, so
+    /// the lookup runs on the runtime.
+    pub(super) fn look_up_key(
+        &mut self,
+        configuration: Option<&CloudAsrConfiguration>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.shown_key.clear();
+        let ticket = self.key_lookups.begin();
+        let Some(account) = configuration.map(CloudAsrConfiguration::account) else { return };
+        let (rt, secrets) = (self.st.rt.clone(), self.st.secrets.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let key = rt.spawn_blocking(move || saved_key::shown(&*secrets, &account)).await.unwrap_or_default();
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.key_lookups.is_current(ticket) {
+                    this.shown_key = key.clone();
+                    this.key.update(cx, |s, cx| s.set_value(key, window, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A key typed over the mask replaces the stored one, and supersedes a lookup still on its way.
+    pub(super) fn key_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.key_lookups.bump();
+        let value = self.key.read(cx).value().to_string();
+        let typed = saved_key::typed(&value);
+        if typed != value {
+            self.key.update(cx, |s, cx| s.set_value(typed.into_owned(), window, cx));
+        }
+        self.invalidate_test();
+        cx.notify();
     }
 
     pub(in crate::onboarding) fn open_connection_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -95,7 +132,7 @@ impl Onboarding {
     }
 
     /// Nothing is written, key included, when the configuration no longer exists: another one must not take the edits.
-    pub(in crate::onboarding) fn apply_cloud_asr(&self, cx: &App) {
+    pub(in crate::onboarding) fn apply_cloud_asr(&mut self, cx: &App) {
         let (id, base, model) = (
             self.cloud_asr_id.clone(),
             self.endpoint.read(cx).value().to_string(),
@@ -110,7 +147,9 @@ impl Onboarding {
             return;
         }
         let key = self.key.read(cx).value().to_string();
-        services::store_secret(&self.st, &asr_account(&id), &key);
+        if key != self.shown_key && services::try_store_secret(&self.st, &asr_account(&id), &key).is_ok() {
+            self.shown_key = key;
+        }
     }
 
     pub(in crate::onboarding) fn run_test(&mut self, cx: &mut Context<Self>) {

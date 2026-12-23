@@ -258,7 +258,7 @@ async fn every_configuration_authenticates_with_the_key_under_its_own_account() 
     let configurations = cfg.text_model.text_configurations_mut(cfg.general.lang());
     let copy = configurations.duplicate(&original, "Copy").unwrap();
     secrets.set(&text_account(&original), "key-of-the-original").unwrap();
-    assert_eq!(secrets.get(&text_account(&copy)), None, "a copy starts without a key");
+    assert_eq!(secrets.get(&text_account(&copy)).unwrap(), None, "a copy starts without a key");
     secrets.set(&text_account(&copy), "key-of-the-copy").unwrap();
     let request = TextRequest { system: "s", examples: &[], text: "ok" };
 

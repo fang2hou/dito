@@ -211,23 +211,23 @@ mod tests {
                 configuration.id
             );
         }
-        assert_eq!(secrets.get("asr.funasr").as_deref(), Some("typed key"));
-        assert_eq!(secrets.get("asr.qwen_asr").as_deref(), Some("other key"));
+        assert_eq!(secrets.get("asr.funasr").unwrap().as_deref(), Some("typed key"));
+        assert_eq!(secrets.get("asr.qwen_asr").unwrap().as_deref(), Some("other key"));
 
         // An emptied key leaves the Keychain; an unchanged key is not written at all.
         let emptied = KeyChange { typed: "", saved: "typed key" };
         assert!(save_draft(&cfg, &secrets, "funasr", draft.clone(), &emptied).unwrap());
-        assert_eq!(secrets.get("asr.funasr"), None);
+        assert_eq!(secrets.get("asr.funasr").unwrap(), None);
         secrets.set("asr.funasr", "kept").unwrap();
         let unchanged = KeyChange { typed: "same", saved: "same" };
         assert!(save_draft(&cfg, &secrets, "funasr", draft.clone(), &unchanged).unwrap());
-        assert_eq!(secrets.get("asr.funasr").as_deref(), Some("kept"));
+        assert_eq!(secrets.get("asr.funasr").unwrap().as_deref(), Some("kept"));
         let masked = KeyChange { typed: MASK, saved: MASK };
         assert!(save_draft(&cfg, &secrets, "funasr", draft.clone(), &masked).unwrap());
-        assert_eq!(secrets.get("asr.funasr").as_deref(), Some("kept"), "a key shown masked is never written");
+        assert_eq!(secrets.get("asr.funasr").unwrap().as_deref(), Some("kept"), "a key shown masked is never written");
         let replaced = KeyChange { typed: "replaced", saved: MASK };
         assert!(save_draft(&cfg, &secrets, "funasr", draft, &replaced).unwrap());
-        assert_eq!(secrets.get("asr.funasr").as_deref(), Some("replaced"));
+        assert_eq!(secrets.get("asr.funasr").unwrap().as_deref(), Some("replaced"));
     }
 
     #[test]
@@ -236,11 +236,11 @@ mod tests {
         let secrets = MemorySecrets::default();
         secrets.set("asr.funasr", "key").unwrap();
         assert!(remove(&cfg, &secrets, "funasr").unwrap());
-        assert_eq!(secrets.get("asr.funasr"), None);
+        assert_eq!(secrets.get("asr.funasr").unwrap(), None);
 
         let late = KeyChange { typed: "typed just before the delete", saved: "key" };
         assert!(!save_draft(&cfg, &secrets, "funasr", json!({"version": 1}), &late).unwrap());
-        assert_eq!(secrets.get("asr.funasr"), None, "the key of a deleted configuration is not written back");
+        assert_eq!(secrets.get("asr.funasr").unwrap(), None, "the key of a deleted configuration is not written back");
         assert!(!ids(&cfg).contains(&"funasr".to_owned()));
         assert_eq!(cfg.get().asr.cloud_asr.as_ref().unwrap().selected, "qwen_asr", "the neighbour took over");
         assert!(!remove(&cfg, &secrets, "funasr").unwrap(), "an id nobody has is not a removal");
@@ -277,8 +277,12 @@ mod tests {
         assert_eq!(config_of(&cfg, "openrouter"), before_openrouter);
 
         assert_eq!(secrets.gets(), 0, "a failed config save never reads the Keychain");
-        assert_eq!(secrets.get("asr.qwen_asr").as_deref(), Some("old"), "the original secret was never touched");
-        assert_eq!(secrets.get("asr.openrouter"), None, "a key that did not exist before was never written");
+        assert_eq!(
+            secrets.get("asr.qwen_asr").unwrap().as_deref(),
+            Some("old"),
+            "the original secret was never touched"
+        );
+        assert_eq!(secrets.get("asr.openrouter").unwrap(), None, "a key that did not exist before was never written");
     }
 
     #[test]
@@ -290,9 +294,9 @@ mod tests {
             gets: AtomicUsize,
         }
         impl SecretStore for LockedSecrets {
-            fn get(&self, _: &str) -> Option<String> {
+            fn get(&self, _: &str) -> std::result::Result<Option<String>, dito_core::secrets::SecretError> {
                 self.gets.fetch_add(1, Ordering::SeqCst);
-                None
+                Ok(None)
             }
             fn has(&self, _: &str) -> bool {
                 true

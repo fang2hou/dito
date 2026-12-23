@@ -3,6 +3,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dito_core::config::CloudAsrConfiguration;
+use dito_core::error::ProviderError;
+use dito_core::provider::TestOutcome;
 use gpui_kit::base::input::{Diagnostic, DiagnosticSeverity, Position};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -404,8 +406,11 @@ impl AsrEditor {
         let st = self.st.clone();
         let (rt, secrets, account) = (st.rt.clone(), st.secrets.clone(), dito_core::secrets::asr_account(&id));
         cx.spawn(async move |this, cx| {
-            let key = rt.spawn_blocking(move || saved_key::resolve(&*secrets, &account, key)).await.unwrap_or_default();
-            let outcome = crate::services::test_asr_draft(st, config, key, language).await;
+            let key = rt.spawn_blocking(move || saved_key::resolve(&*secrets, &account, key)).await;
+            let outcome = match key.unwrap_or_else(|_| Ok(String::new())).map_err(ProviderError::from) {
+                Ok(key) => crate::services::test_asr_draft(st, config, key, language).await,
+                Err(error) => TestOutcome::Failed { kind: error.kind, message: error.message },
+            };
             let _ = this.update(cx, |this, cx| {
                 let same_language = this.st.cfg.get().general.preferred_language == language;
                 if let Some(draft) = this.drafts.get_mut(&id)

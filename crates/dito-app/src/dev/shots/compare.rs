@@ -61,7 +61,8 @@ pub async fn compare_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
         let accounts: Vec<String> =
             st.cfg.get().asr.cloud_asr.iter().flat_map(|list| &list.items).map(|c| c.account()).collect();
         for (index, account) in accounts.iter().enumerate() {
-            services::store_secret(st, account, if index + 1 < accounts.len() { "mock-key" } else { "" });
+            let key = if index + 1 < accounts.len() { "mock-key" } else { "" };
+            services::try_store_secret(st, account, key).expect("isolated mock credentials");
         }
         let first =
             st.models.catalog().iter().find(|spec| spec.kind == dito_local::ModelKind::Asr).map(|s| s.id.clone());

@@ -40,6 +40,10 @@ pub struct Onboarding {
     pub(super) endpoint: Entity<InputState>,
     pub(super) deployment: Entity<InputState>,
     pub(super) key: Entity<InputState>,
+    /// What the key field held when it was last filled or stored. The key is written only when the field differs, so a
+    /// lookup that failed or is still running never costs the stored key.
+    shown_key: String,
+    key_lookups: ui::Requests,
     pub(super) test: TestState,
     /// Generation of the connection-test request whose result may still land.
     pub(super) reqs: ui::Requests,
@@ -77,7 +81,13 @@ impl Onboarding {
         let focus = try_input.read(cx).focus_handle(cx).clone();
         cx.on_focus_in(&focus, window, |_, _, cx| cx.notify()).detach();
         cx.on_focus_out(&focus, window, |_, _, _, cx| cx.notify()).detach();
-        for input in [&endpoint, &deployment, &key] {
+        cx.subscribe_in(&key, window, |this: &mut Self, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::Change) {
+                this.key_edited(window, cx);
+            }
+        })
+        .detach();
+        for input in [&endpoint, &deployment] {
             cx.subscribe_in(input, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
                 if matches!(ev, InputEvent::Change) {
                     this.invalidate_test();
@@ -90,14 +100,17 @@ impl Onboarding {
         Self::watch_models(&st, cx);
         Self::watch_try_progress(&st, cx);
 
-        Self {
+        let starting = starting_cloud_asr(&configurations);
+        let mut this = Self {
             mode: cfg.general.record_mode,
             local: cfg.asr.source == Source::Local,
-            cloud_asr_id: starting_cloud_asr(&configurations).map(|c| c.id.clone()).unwrap_or_default(),
+            cloud_asr_id: starting.map(|c| c.id.clone()).unwrap_or_default(),
             editor: None,
             endpoint,
             deployment,
             key,
+            shown_key: String::new(),
+            key_lookups: ui::Requests::default(),
             test: TestState::Idle,
             reqs: ui::Requests::default(),
             perms: PERMS.map(permissions::status),
@@ -116,7 +129,9 @@ impl Onboarding {
             intro_played: false,
             st,
             step: Step::Welcome,
-        }
+        };
+        this.look_up_key(starting, window, cx);
+        this
     }
 
     fn connection_inputs(
@@ -135,13 +150,11 @@ impl Onboarding {
             ui::notify_on_focus(&state, window, cx);
             state
         };
-        let starting = starting_cloud_asr(configurations);
-        let (base_url, model) = connection_fields(starting);
-        let key = starting.and_then(|c| st.secrets.get(&c.account())).unwrap_or_default();
+        let (base_url, model) = connection_fields(starting_cloud_asr(configurations));
         [
             input("https://…", &base_url, false),
             input(lang.tr(Tr::ModelsModelPlaceholder), &model, false),
-            input("••••••••", &key, true),
+            input("••••••••", "", true),
         ]
     }
 
