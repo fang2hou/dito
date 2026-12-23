@@ -223,8 +223,7 @@ impl UpdaterView {
                             cx.quit();
                             return false;
                         }
-                        let recording =
-                            is_main_app_busy(&view.payload.busy_file, view.payload.main_pid, BUSY_STALE_AFTER);
+                        let recording = is_main_app_busy(&view.payload.busy_file, BUSY_STALE_AFTER);
                         view.state = UpdaterState::Ready { staged_app, recording };
                         view.start_busy_poll(cx);
                         cx.notify();
@@ -291,11 +290,10 @@ impl UpdaterView {
 
     fn start_busy_poll(&mut self, cx: &mut Context<Self>) {
         let busy_file = self.payload.busy_file.clone();
-        let main_pid = self.payload.main_pid;
         self._busy_poll = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(BUSY_POLL_INTERVAL).await;
-                let busy = is_main_app_busy(&busy_file, main_pid, BUSY_STALE_AFTER);
+                let busy = is_main_app_busy(&busy_file, BUSY_STALE_AFTER);
                 let keep = this.update(cx, |view, cx| match &mut view.state {
                     UpdaterState::Ready { recording, .. } => {
                         if *recording != busy {
@@ -322,7 +320,7 @@ impl UpdaterView {
             return;
         }
         // Re-check immediately before entering the installing state.
-        if is_main_app_busy(&self.payload.busy_file, self.payload.main_pid, BUSY_STALE_AFTER) {
+        if is_main_app_busy(&self.payload.busy_file, BUSY_STALE_AFTER) {
             self.state = UpdaterState::Ready { staged_app, recording: true };
             self.start_busy_poll(cx);
             cx.notify();

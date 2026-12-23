@@ -1,5 +1,5 @@
 //! Whether Dito is recording or transcribing, shared with the updater helper through a small file so the helper never
-//! asks Dito to quit mid-dictation. The pid ties the file to one run: a file left by an earlier run reads as absent.
+//! asks Dito to quit mid-dictation. The pid ties the file to one run: a file left by an earlier run counts for nothing.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,10 +37,8 @@ pub fn clear_busy_state(path: &Path) {
     let _ = std::fs::remove_file(path);
 }
 
-pub fn read_busy_state(path: &Path, expected_pid: u32) -> Option<BusyState> {
-    let bytes = std::fs::read(path).ok()?;
-    let state: BusyState = serde_json::from_slice(&bytes).ok()?;
-    (state.pid == expected_pid).then_some(state)
+pub fn read_busy_state(path: &Path) -> Option<BusyState> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
 /// Checks whether a process with `pid` still exists using `kill(pid, 0)`.
@@ -57,30 +55,17 @@ pub fn is_pid_alive(pid: u32) -> bool {
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
-/// True only when the busy file belongs to `expected_pid`, reports `recording`, was updated within `max_age`, and the
-/// process is still alive.
-pub fn is_main_app_busy(path: &Path, expected_pid: u32, max_age: Duration) -> bool {
-    is_busy_at(path, expected_pid, max_age, now_unix_ms(), is_pid_alive)
+/// True only when the busy file reports `recording`, was updated within `max_age`, and the Dito that wrote it is still
+/// alive.
+pub fn is_main_app_busy(path: &Path, max_age: Duration) -> bool {
+    is_busy_at(path, max_age, now_unix_ms(), is_pid_alive)
 }
 
-fn is_busy_at(
-    path: &Path,
-    expected_pid: u32,
-    max_age: Duration,
-    now_ms: u64,
-    pid_alive: impl FnOnce(u32) -> bool,
-) -> bool {
-    let Some(state) = read_busy_state(path, expected_pid) else {
-        return false;
-    };
-    if !state.recording {
-        return false;
-    }
+fn is_busy_at(path: &Path, max_age: Duration, now_ms: u64, pid_alive: impl FnOnce(u32) -> bool) -> bool {
     let max_age_ms = u64::try_from(max_age.as_millis()).unwrap_or(u64::MAX);
-    if now_ms.saturating_sub(state.updated_at_ms) > max_age_ms {
-        return false;
-    }
-    pid_alive(expected_pid)
+    read_busy_state(path).is_some_and(|state| {
+        state.recording && now_ms.saturating_sub(state.updated_at_ms) <= max_age_ms && pid_alive(state.pid)
+    })
 }
 
 #[cfg(test)]
@@ -88,19 +73,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_state_is_read_back_only_for_the_same_run() {
+    fn the_state_is_read_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = busy_path(dir.path());
-        assert_eq!(read_busy_state(&path, 7), None);
+        assert_eq!(read_busy_state(&path), None);
         write_busy_state(&path, 7, true).unwrap();
-        let state = read_busy_state(&path, 7).unwrap();
-        assert!(state.recording && state.updated_at_ms > 0);
-        assert_eq!(read_busy_state(&path, 8), None, "another run's file is stale");
+        let state = read_busy_state(&path).unwrap();
+        assert!(state.pid == 7 && state.recording && state.updated_at_ms > 0);
         write_busy_state(&path, 7, false).unwrap();
-        assert!(!read_busy_state(&path, 7).unwrap().recording);
+        assert!(!read_busy_state(&path).unwrap().recording);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         std::fs::write(&path, b"{").unwrap();
-        assert_eq!(read_busy_state(&path, 7), None);
+        assert_eq!(read_busy_state(&path), None);
     }
 
     #[test]
@@ -109,20 +93,20 @@ mod tests {
         let path = busy_path(dir.path());
         let pid = std::process::id();
         write_busy_state(&path, pid, true).unwrap();
-        let written = read_busy_state(&path, pid).unwrap();
+        let written = read_busy_state(&path).unwrap();
 
-        assert!(is_main_app_busy(&path, pid, BUSY_STALE_AFTER));
-        assert!(is_busy_at(&path, pid, Duration::from_secs(60), written.updated_at_ms + 30_000, |_| true));
+        assert!(is_main_app_busy(&path, BUSY_STALE_AFTER));
+        assert!(is_busy_at(&path, Duration::from_secs(60), written.updated_at_ms + 30_000, |_| true));
         assert!(
-            !is_busy_at(&path, pid, Duration::from_secs(60), written.updated_at_ms + 60_001, |_| true),
+            !is_busy_at(&path, Duration::from_secs(60), written.updated_at_ms + 60_001, |_| true),
             "expired marker releases the guard"
         );
         assert!(
-            !is_busy_at(&path, pid, Duration::from_secs(60), written.updated_at_ms + 1_000, |_| false),
+            !is_busy_at(&path, Duration::from_secs(60), written.updated_at_ms + 1_000, |_| false),
             "dead process releases the guard"
         );
         clear_busy_state(&path);
-        assert!(!is_main_app_busy(&path, pid, BUSY_STALE_AFTER));
+        assert!(!is_main_app_busy(&path, BUSY_STALE_AFTER));
         assert!(!is_pid_alive(0));
     }
 }
