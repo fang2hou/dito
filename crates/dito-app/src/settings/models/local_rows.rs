@@ -168,7 +168,10 @@ impl ModelsPage {
                 &c.t(action.label),
                 action.kind,
                 action.icon,
-                cbk(cx, move |this: &mut Self, _, _| run(&this.st.models, &model)),
+                cbk(cx, move |this: &mut Self, _, _| {
+                    let (models, model) = (this.st.models.clone(), model.clone());
+                    this.st.rt.spawn_blocking(move || run(&models, &model));
+                }),
             ))
         });
         RowParts { body, ctl }

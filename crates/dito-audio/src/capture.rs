@@ -1,16 +1,16 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, Sample, SampleFormat};
+use cpal::Device;
+use cpal::traits::{DeviceTrait, HostTrait};
 use dito_core::audio::{AudioClip, SAMPLE_RATE};
 use dito_core::controller::{Recorder, RecorderError, SampleTap};
 
 use crate::resample::Resampler;
+use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, hold, open_stream};
 use crate::transport;
 
 /// Hard cap so a forgotten recording cannot eat memory (10 minutes).
@@ -45,6 +45,10 @@ pub struct InputDevice {
 
 pub type AutoOverrides = BTreeMap<String, bool>;
 
+/// Gives the configured input device (empty for automatic) and the automatic picking overrides. It is read at every
+/// open, so a saved choice takes effect from the next one.
+pub(crate) type Microphone = Box<dyn Fn() -> (String, AutoOverrides) + Send + Sync>;
+
 impl InputDevice {
     pub fn auto(&self, overrides: &AutoOverrides) -> bool {
         overrides.get(&self.name).copied().unwrap_or(self.auto_default)
@@ -74,16 +78,6 @@ pub fn list_input_devices() -> Vec<InputDevice> {
 fn is_builtin_name(name: &str) -> bool {
     let n = name.to_lowercase();
     ["macbook", "imac", "built-in", "builtin", "built in", "内蔵", "内置"].iter().any(|k| n.contains(k))
-}
-
-pub(crate) fn device_error(error: impl std::fmt::Display) -> RecorderError {
-    RecorderError::Device(error.to_string())
-}
-
-fn find_device(name: &str) -> Result<Device, RecorderError> {
-    let host = cpal::default_host();
-    let mut it = host.input_devices().map_err(device_error)?;
-    it.find(|d| device_name(d).as_deref() == Some(name)).ok_or(RecorderError::NoInputDevice)
 }
 
 fn default_input_name() -> Option<String> {
@@ -137,14 +131,11 @@ pub(crate) fn resolve_input(configured: &str, overrides: &AutoOverrides) -> Resu
     resolve_among(connected_inputs(), configured, default_input_name().as_deref(), overrides).map(|(device, _)| device)
 }
 
-fn pick_switch(current: f32, probes: &[(String, f32)]) -> Option<&str> {
+fn pick_switch<D>(current: f32, probes: &[(D, f32)]) -> Option<&D> {
     let audible = |l: f32| l > SILENCE_FLOOR;
     let best = probes.iter().filter(|(_, l)| audible(*l)).max_by(|a, b| a.1.total_cmp(&b.1))?;
-    if !audible(current) {
-        // The current device hears nothing; any audible device is an upgrade.
-        return Some(best.0.as_str());
-    }
-    (best.1 > current * SWITCH_THRESHOLD).then_some(best.0.as_str())
+    // A current device that hears nothing yields to any audible one.
+    (!audible(current) || best.1 > current * SWITCH_THRESHOLD).then_some(&best.0)
 }
 
 /// One recording, shared with the probes it launched: they close with it and never act on a later recording.
@@ -171,137 +162,58 @@ impl Recording {
     }
 }
 
-fn probe_one(name: String, window: Duration, recording: &Recording) -> (String, f32) {
+/// The peak level `device` hears within `window`, or less when the recording ends first.
+fn probe_one(device: &Device, window: Duration, recording: &Recording) -> f32 {
     if recording.is_over() {
-        return (name, 0.0);
+        return 0.0;
     }
     let peak = Arc::new(Mutex::new(0f32));
-    let p2 = peak.clone();
-    let build = || -> Result<cpal::Stream, RecorderError> {
-        let device = find_device(&name)?;
-        let stream = open_mono_stream(&device, move |mono| {
-            if mono.is_empty() {
-                return;
-            }
-            let rms = (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt();
-            let mut p = p2.lock().expect("audio state lock");
-            if rms > *p {
-                *p = rms;
-            }
-        })?;
-        stream.play().map_err(device_error)?;
-        Ok(stream)
+    let heard = peak.clone();
+    let on_mono = move |mono: &[f32]| {
+        let mut peak = heard.lock().expect("audio state lock");
+        *peak = peak.max(rms(mono));
     };
-    if let Ok(stream) = build() {
+    let stream = device
+        .default_input_config()
+        .map_err(device_error)
+        .and_then(|config| open_stream(device, config, on_mono, Ended::default()));
+    if let Ok(stream) = stream {
         recording.ended_within(window);
         drop(stream);
     }
-    (name, *peak.lock().expect("audio state lock"))
+    *peak.lock().expect("audio state lock")
 }
 
+/// What every device allowed for automatic picking hears, except `skip`.
 fn probe_levels(
     skip: &str,
     window: Duration,
     overrides: &AutoOverrides,
     recording: &Arc<Recording>,
-) -> Vec<(String, f32)> {
-    let names: Vec<String> =
-        list_input_devices().into_iter().filter(|d| d.auto(overrides) && d.name != skip).map(|d| d.name).collect();
-    let handles: Vec<JoinHandle<_>> = names
+) -> Vec<((Device, String), f32)> {
+    let handles: Vec<JoinHandle<_>> = connected_inputs()
         .into_iter()
-        .map(|n| {
+        .filter(|(device, name)| name != skip && input_device(device, name).auto(overrides))
+        .map(|(device, name)| {
             let recording = recording.clone();
             std::thread::Builder::new()
                 .name("dito-probe".into())
-                .spawn(move || probe_one(n, window, &recording))
+                .spawn(move || {
+                    let level = probe_one(&device, window, &recording);
+                    ((device, name), level)
+                })
                 .expect("spawn probe thread")
         })
         .collect();
     handles.into_iter().filter_map(|h| h.join().ok()).collect()
 }
 
-/// The returned stream is not started.
-fn open_mono_stream<F>(device: &Device, on_mono: F) -> Result<cpal::Stream, RecorderError>
-where
-    F: FnMut(&[f32]) + Send + 'static,
-{
-    let config = device.default_input_config().map_err(device_error)?;
-    open_mono_stream_with(device, config, on_mono)
-}
-
-/// An input stream in `config`. For an output device, Core Audio records what it plays through a process tap. Stream
-/// errors are only logged; [`open_mono_stream_reporting`] also hands them over.
-pub(crate) fn open_mono_stream_with<F>(
-    device: &Device,
-    config: cpal::SupportedStreamConfig,
-    on_mono: F,
-) -> Result<cpal::Stream, RecorderError>
-where
-    F: FnMut(&[f32]) + Send + 'static,
-{
-    open_mono_stream_reporting(device, config, on_mono, |_| {})
-}
-
-pub(crate) fn open_mono_stream_reporting<F, E>(
-    device: &Device,
-    config: cpal::SupportedStreamConfig,
-    on_mono: F,
-    on_error: E,
-) -> Result<cpal::Stream, RecorderError>
-where
-    F: FnMut(&[f32]) + Send + 'static,
-    E: FnMut(cpal::Error) + Send + 'static,
-{
-    match config.sample_format() {
-        SampleFormat::F32 => build_stream::<f32, F, E>(device, config, on_mono, on_error),
-        SampleFormat::I16 => build_stream::<i16, F, E>(device, config, on_mono, on_error),
-        SampleFormat::I32 => build_stream::<i32, F, E>(device, config, on_mono, on_error),
-        other => Err(RecorderError::UnsupportedSampleFormat(other.to_string())),
-    }
-}
-
-/// Whether the error ended the stream: Core Audio pauses it when its device goes away or changes, while an overload
-/// only drops a buffer.
-pub(crate) fn ends_stream(error: &cpal::Error) -> bool {
-    matches!(
-        error.kind(),
-        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::DeviceChanged | cpal::ErrorKind::StreamInvalidated
-    )
-}
-
-fn build_stream<T, F, E>(
-    device: &Device,
-    config: cpal::SupportedStreamConfig,
-    mut on_mono: F,
-    mut on_error: E,
-) -> Result<cpal::Stream, RecorderError>
-where
-    T: cpal::SizedSample + 'static,
-    f32: cpal::FromSample<T>,
-    F: FnMut(&[f32]) + Send + 'static,
-    E: FnMut(cpal::Error) + Send + 'static,
-{
-    let channels = config.channels() as usize;
-    let mut mono = Vec::new();
-    device
-        .build_input_stream(
-            config.into(),
-            move |data: &[T], _: &_| {
-                downmix_into(data, channels, &mut mono);
-                on_mono(&mono);
-            },
-            move |e: cpal::Error| {
-                tracing::warn!("audio stream error: {e}");
-                on_error(e);
-            },
-            None,
-        )
-        .map_err(device_error)
+fn rms(mono: &[f32]) -> f32 {
+    if mono.is_empty() { 0.0 } else { (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt() }
 }
 
 struct Running {
-    stop: mpsc::Sender<()>,
-    thread: JoinHandle<()>,
+    stream: StreamThread,
     samples: Arc<Mutex<Vec<f32>>>,
     recording: Arc<Recording>,
     /// The stream runs on a Bluetooth device.
@@ -367,9 +279,7 @@ fn take_recording(running: &mut Option<Running>, recording: &Arc<Recording>) -> 
 }
 
 struct Inner {
-    /// Empty means automatic.
-    device: Mutex<String>,
-    auto_overrides: Mutex<AutoOverrides>,
+    microphone: Microphone,
     running: Mutex<Option<Running>>,
     level: Arc<AtomicU32>,
     sticky: Mutex<Option<String>>,
@@ -386,44 +296,29 @@ impl Inner {
         }
     }
 
-    /// `selector` names a connected device; `device` is that device when the caller already holds it, otherwise it is
-    /// looked up by name on the stream thread. Blocks until the stream is live.
+    /// Blocks until the stream is live.
     fn spawn_stream(
         &self,
-        selector: &str,
-        device: Option<Device>,
+        device: &Device,
         samples: Arc<Mutex<Vec<f32>>>,
         recording: Arc<Recording>,
-    ) -> Result<(Running, String), RecorderError> {
+    ) -> Result<Running, RecorderError> {
         self.level.store(0, Ordering::Relaxed);
-        let (stop_tx, stop_rx) = mpsc::channel();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (s2, l2) = (samples.clone(), self.level.clone());
-        let sel = selector.to_string();
-        let thread = std::thread::Builder::new()
-            .name("dito-audio".into())
-            .spawn(move || stream_thread(sel, device, s2, l2, ready_tx, stop_rx))?;
-        match ready_rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Ok((name, bluetooth))) => Ok((
-                Running { stop: stop_tx, thread, samples, recording, bluetooth, opened_on_bluetooth: bluetooth },
-                name,
-            )),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(e)
-            }
-            Err(_) => Err(RecorderError::OpenTimeout),
-        }
+        let bluetooth = transport::is_bluetooth(device.id().ok().and_then(|id| transport::transport_of(id.id())));
+        let (device, buffer, level) = (device.clone(), samples.clone(), self.level.clone());
+        let open = move || open_microphone(&device, buffer, level);
+        let stream = StreamThread::open("dito-audio", OPEN_TIMEOUT, open, hold)?;
+        Ok(Running { stream, samples, recording, bluetooth, opened_on_bluetooth: bluetooth })
     }
 
-    /// Returns the effective device and its recording only when automatic picking should run for it.
-    fn begin(&self) -> Result<Option<(String, Arc<Recording>)>, RecorderError> {
+    /// Returns the opened device and its recording only when automatic picking should run for it.
+    fn begin(&self) -> Result<Option<(Device, String, Arc<Recording>)>, RecorderError> {
         let mut running = self.running.lock().expect("audio state lock");
         if running.is_some() {
             return Ok(None);
         }
         *self.salvage.lock().expect("audio state lock") = None;
-        let configured = self.device.lock().expect("audio state lock").clone();
+        let (configured, overrides) = (self.microphone)();
         let auto = configured.trim().is_empty();
         // The only enumeration of this start: every pass costs many Core Audio property reads while the shortcut
         // waits for the stream.
@@ -437,72 +332,62 @@ impl Inner {
                     .filter(|(_, name)| name == n)
                     .map(|(device, name)| input_device(device, name))
                     .collect();
-                let overrides = self.auto_overrides.lock().expect("audio state lock");
                 if !sticky_still_allowed(n, &named, &overrides) {
                     *s = None;
                 }
             }
-            s.clone()
+            s.clone().filter(|_| auto)
         };
         let default_name = default_input_name();
-        let (device, selector) = match sticky.clone().filter(|_| auto) {
-            Some(s) => (take_named(inputs, &s), s),
-            None => {
-                let overrides = self.auto_overrides.lock().expect("audio state lock").clone();
-                let (device, name) = resolve_among(inputs, &configured, default_name.as_deref(), &overrides)?;
-                (Some(device), name)
-            }
+        let (device, name) = match sticky.clone() {
+            Some(name) => (take_named(inputs, &name).ok_or(RecorderError::NoInputDevice)?, name),
+            None => resolve_among(inputs, &configured, default_name.as_deref(), &overrides)?,
         };
-        let samples = Arc::new(Mutex::new(Vec::new()));
         let recording = Arc::new(Recording::default());
-        let (r, effective) = self.spawn_stream(&selector, device, samples, recording.clone())?;
-        if effective != configured {
-            self.set_notice_if_notable(&effective, default_name.as_deref());
+        *running = Some(self.spawn_stream(&device, Arc::default(), recording.clone())?);
+        if name != configured {
+            self.set_notice_if_notable(&name, default_name.as_deref());
         }
-        *running = Some(r);
-        Ok((auto && sticky.is_none()).then_some((effective, recording)))
+        Ok((auto && sticky.is_none()).then_some((device, name, recording)))
     }
 
-    fn auto_probe(self: &Arc<Self>, current: String, recording: Arc<Recording>) {
-        let level = self.level.clone();
+    fn auto_probe(&self, current: Device, current_name: String, recording: Arc<Recording>) {
         let probes = {
-            let current = current.clone();
-            let overrides = self.auto_overrides.lock().expect("audio state lock").clone();
-            let recording = recording.clone();
-            std::thread::spawn(move || probe_levels(&current, PROBE_WINDOW, &overrides, &recording))
+            let (_, overrides) = (self.microphone)();
+            let (skip, recording) = (current_name.clone(), recording.clone());
+            std::thread::spawn(move || probe_levels(&skip, PROBE_WINDOW, &overrides, &recording))
         };
         let deadline = Instant::now() + PROBE_WINDOW;
         let mut current_peak = 0f32;
         while Instant::now() < deadline {
-            current_peak = current_peak.max(f32::from_bits(level.load(Ordering::Relaxed)));
+            current_peak = current_peak.max(f32::from_bits(self.level.load(Ordering::Relaxed)));
             if recording.ended_within(Duration::from_millis(40)) {
                 return;
             }
         }
         let probes = probes.join().unwrap_or_default();
-        tracing::debug!("auto mic: current peak {current_peak:.4}, probes {probes:?}");
-        let Some(winner) = pick_switch(current_peak, &probes) else { return };
+        let levels: Vec<(&str, f32)> = probes.iter().map(|((_, name), level)| (name.as_str(), *level)).collect();
+        tracing::debug!("auto mic: current peak {current_peak:.4}, probes {levels:?}");
+        let Some((winner, name)) = pick_switch(current_peak, &probes) else { return };
 
         let mut running = self.running.lock().expect("audio state lock");
         // Strict switch: stop the old stream, then start the winner appending into the same
         // buffer, so the two sources never interleave.
         let Some(old) = take_recording(&mut running, &recording) else { return };
-        tracing::info!("auto mic: switching from {current} to {winner}");
-        let recorded = old.samples.clone();
-        let opened_on_bluetooth = old.opened_on_bluetooth;
-        let _ = old.stop.send(());
-        let _ = old.thread.join();
-        match self.spawn_stream(winner, None, old.samples, recording.clone()) {
-            Ok((r, effective)) => {
-                tracing::info!("auto mic: live on {effective}");
-                *self.sticky.lock().expect("audio state lock") = Some(effective.clone());
-                self.set_notice_if_notable(&effective, default_input_name().as_deref());
+        tracing::info!("auto mic: switching from {current_name} to {name}");
+        let Running { stream, samples, opened_on_bluetooth, .. } = old;
+        stream.close();
+        match self.spawn_stream(winner, samples.clone(), recording.clone()) {
+            Ok(r) => {
+                tracing::info!("auto mic: live on {name}");
+                *self.sticky.lock().expect("audio state lock") = Some(name.clone());
+                self.set_notice_if_notable(name, default_input_name().as_deref());
                 *running = Some(Running { opened_on_bluetooth, ..r });
             }
-            Err(_) => match self.spawn_stream(&current, None, recorded.clone(), recording) {
+            Err(_) => match self.spawn_stream(&current, samples.clone(), recording) {
                 // The winner refused to open; fall back to re-opening the current device.
-                Ok((r, _)) => *running = Some(Running { opened_on_bluetooth, ..r }),
-                Err(_) => *self.salvage.lock().expect("audio state lock") = Some(recorded),
+                Ok(r) => *running = Some(Running { opened_on_bluetooth, ..r }),
+                Err(_) => *self.salvage.lock().expect("audio state lock") = Some(samples),
             },
         }
     }
@@ -518,8 +403,7 @@ impl Inner {
                     let waited = drain_tail(&r.samples, tail, BLUETOOTH_TAIL_TIMEOUT);
                     tracing::debug!(waited_ms = waited.as_millis() as u64, "bluetooth tail drained");
                 }
-                let _ = r.stop.send(());
-                let _ = r.thread.join();
+                r.stream.close();
                 (r.samples, r.opened_on_bluetooth)
             }
             None => match self.salvage.lock().expect("audio state lock").take() {
@@ -536,33 +420,18 @@ impl Inner {
 /// The cpal stream lives on its own thread (streams are not `Send`).
 pub struct Capture(Arc<Inner>);
 
-impl Default for Capture {
-    fn default() -> Self {
-        Self::new("")
-    }
-}
-
 impl Capture {
-    /// `device` is a device name; empty selects the system default.
-    pub fn new(device: &str) -> Self {
+    /// `microphone` gives the configured input device (empty for automatic) and the automatic picking overrides; it
+    /// is read at the start of every recording.
+    pub fn new(microphone: impl Fn() -> (String, AutoOverrides) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
-            device: Mutex::new(device.to_string()),
-            auto_overrides: Mutex::new(AutoOverrides::new()),
+            microphone: Box::new(microphone),
             running: Mutex::new(None),
             level: Arc::new(AtomicU32::new(0)),
             sticky: Mutex::new(None),
             salvage: Mutex::new(None),
             notice: Mutex::new(None),
         }))
-    }
-
-    pub fn set_device(&self, device: &str) {
-        *self.0.device.lock().expect("audio state lock") = device.to_string();
-    }
-
-    /// Takes effect from the next recording.
-    pub fn set_auto_overrides(&self, overrides: &AutoOverrides) {
-        *self.0.auto_overrides.lock().expect("audio state lock") = overrides.clone();
     }
 
     pub fn device_notice(&self) -> Option<(String, Instant)> {
@@ -572,11 +441,11 @@ impl Capture {
 
 impl Recorder for Capture {
     fn start(&self) -> Result<(), RecorderError> {
-        if let Some((effective, recording)) = self.0.begin()? {
+        if let Some((device, name, recording)) = self.0.begin()? {
             let inner = self.0.clone();
             std::thread::Builder::new()
                 .name("dito-auto-probe".into())
-                .spawn(move || inner.auto_probe(effective, recording))?;
+                .spawn(move || inner.auto_probe(device, name, recording))?;
         }
         Ok(())
     }
@@ -600,74 +469,37 @@ impl Recorder for Capture {
     }
 }
 
-fn downmix_into<T: Sample>(data: &[T], channels: usize, mono: &mut Vec<f32>)
-where
-    f32: cpal::FromSample<T>,
-{
-    mono.clear();
-    for frame in data.chunks(channels) {
-        let sum: f32 = frame.iter().map(|s| s.to_sample::<f32>()).sum();
-        mono.push(sum / frame.len() as f32);
-    }
-}
-
-fn stream_thread(
-    device_name: String,
-    device: Option<Device>,
+/// Appends what `device` hears to `samples` and keeps `level` up to date.
+fn open_microphone(
+    device: &Device,
     samples: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
-    ready: mpsc::Sender<Result<(String, bool), RecorderError>>,
-    stop: mpsc::Receiver<()>,
-) {
-    let build = || -> Result<(cpal::Stream, String, bool), RecorderError> {
-        let device = match device {
-            Some(device) => device,
-            None => find_device(&device_name)?,
-        };
-        let bluetooth = transport::is_bluetooth(device.id().ok().and_then(|id| transport::transport_of(id.id())));
-        let config = device.default_input_config().map_err(device_error)?;
-        let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
-        let mut out = Vec::new();
-        let handle = move |mono: &[f32]| {
-            out.clear();
-            resampler.push(mono, &mut out);
-            let rms = if mono.is_empty() {
-                0.0
-            } else {
-                (mono.iter().map(|s| s * s).sum::<f32>() / mono.len() as f32).sqrt()
-            };
-            let prev = f32::from_bits(level.load(Ordering::Relaxed));
-            // Fast attack, slow release reads well as a waveform height.
-            let next = if rms > prev { rms } else { prev * 0.85 + rms * 0.15 };
-            level.store(next.to_bits(), Ordering::Relaxed);
-            let mut s = samples.lock().expect("audio state lock");
-            if s.len() < MAX_SAMPLES {
-                s.extend_from_slice(&out);
-            }
-        };
-        let stream = open_mono_stream_with(&device, config, handle)?;
-        stream.play().map_err(device_error)?;
-        Ok((stream, device_name.clone(), bluetooth))
+) -> Result<cpal::Stream, RecorderError> {
+    let config = device.default_input_config().map_err(device_error)?;
+    let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
+    let mut out = Vec::new();
+    let on_mono = move |mono: &[f32]| {
+        out.clear();
+        resampler.push(mono, &mut out);
+        let rms = rms(mono);
+        let prev = f32::from_bits(level.load(Ordering::Relaxed));
+        // Fast attack, slow release reads well as a waveform height.
+        let next = if rms > prev { rms } else { prev * 0.85 + rms * 0.15 };
+        level.store(next.to_bits(), Ordering::Relaxed);
+        let mut s = samples.lock().expect("audio state lock");
+        if s.len() < MAX_SAMPLES {
+            s.extend_from_slice(&out);
+        }
     };
-
-    match build() {
-        Ok((stream, name, bluetooth)) => {
-            let _ = ready.send(Ok((name, bluetooth)));
-            let _ = stop.recv();
-            drop(stream);
-        }
-        Err(e) => {
-            let _ = ready.send(Err(e));
-        }
-    }
+    open_stream(device, config, on_mono, Ended::default())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn probe(name: &str, level: f32) -> (String, f32) {
-        (name.to_string(), level)
+    fn idle_stream() -> StreamThread {
+        StreamThread::open("test", OPEN_TIMEOUT, || Ok(()), hold).unwrap()
     }
 
     fn device(name: &str, auto_default: bool) -> InputDevice {
@@ -699,39 +531,38 @@ mod tests {
 
     #[test]
     fn a_clearly_louder_device_takes_over() {
-        let probes = [probe("C922", 0.3), probe("MacBook Pro Microphone", 0.02)];
-        assert_eq!(pick_switch(0.05, &probes), Some("C922"));
+        let probes = [("C922", 0.3), ("MacBook Pro Microphone", 0.02)];
+        assert_eq!(pick_switch(0.05, &probes), Some(&"C922"));
     }
 
     #[test]
     fn a_merely_louder_device_does_not() {
-        let probes = [probe("C922", 0.12)];
+        let probes = [("C922", 0.12)];
         assert_eq!(pick_switch(0.05, &probes), None, "0.12 < 3×0.05");
     }
 
     #[test]
     fn a_silent_current_yields_to_any_audible_device() {
-        let probes = [probe("C922", 0.01)];
-        assert_eq!(pick_switch(0.0, &probes), Some("C922"));
+        let probes = [("C922", 0.01)];
+        assert_eq!(pick_switch(0.0, &probes), Some(&"C922"));
     }
 
     #[test]
     fn all_silent_stays_put() {
-        let probes = [probe("C922", 0.001)];
+        let probes = [("C922", 0.001)];
         assert_eq!(pick_switch(0.0, &probes), None);
     }
 
     #[test]
     fn a_probe_of_an_ended_recording_leaves_the_next_one_alone() {
         let stream_of = |recording: &Arc<Recording>| Running {
-            stop: mpsc::channel().0,
-            thread: std::thread::spawn(|| {}),
+            stream: idle_stream(),
             samples: Arc::default(),
             recording: recording.clone(),
             bluetooth: false,
             opened_on_bluetooth: false,
         };
-        let capture = Capture::new("");
+        let capture = Capture::new(Default::default);
         let slot = || capture.0.running.lock().expect("audio state lock");
         let first = Arc::new(Recording::default());
         *slot() = Some(stream_of(&first));
@@ -749,12 +580,11 @@ mod tests {
 
     #[test]
     fn the_tap_reads_the_running_recording_and_nothing_once_it_stops() {
-        let capture = Capture::new("");
+        let capture = Capture::new(Default::default);
         assert!(capture.tap().is_none(), "nothing is recording");
         let samples = Arc::new(Mutex::new(vec![0.1; 4]));
         *capture.0.running.lock().expect("audio state lock") = Some(Running {
-            stop: mpsc::channel().0,
-            thread: std::thread::spawn(|| {}),
+            stream: idle_stream(),
             samples: samples.clone(),
             recording: Arc::default(),
             bluetooth: false,
@@ -771,12 +601,11 @@ mod tests {
 
     #[test]
     fn offsets_the_tap_read_on_a_bluetooth_recording_map_onto_its_trimmed_clip() {
-        let capture = Capture::new("");
+        let capture = Capture::new(Default::default);
         let live: Vec<f32> = [vec![0.0; 8_000], (1..=16_000).map(|i| i as f32 / 16_000.0).collect()].concat();
         let samples = Arc::new(Mutex::new(live.clone()));
         *capture.0.running.lock().expect("audio state lock") = Some(Running {
-            stop: mpsc::channel().0,
-            thread: std::thread::spawn(|| {}),
+            stream: idle_stream(),
             samples,
             recording: Arc::default(),
             bluetooth: false,
