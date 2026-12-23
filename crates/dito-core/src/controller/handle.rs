@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use super::command::Command;
 use super::env::{CapturedSelection, Delivery};
@@ -22,6 +22,8 @@ pub(super) enum Msg {
     /// The wait of a recording whose capsule is held back is over.
     RevealCapsule(u64),
     Step(u64, StepResult),
+    /// Dito quits; answered once nothing of the current run is left to do.
+    ShutDown(oneshot::Sender<()>),
 }
 
 /// What one asynchronous step of a command run produced.
@@ -65,6 +67,14 @@ impl DictationHandle {
 
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(Msg::Cmd(c));
+    }
+
+    /// Ends the current run as a cancel does and takes no more commands. Returns once the sound is back and the
+    /// history is written. Text that is being typed is not waited for.
+    pub async fn shut_down(&self) {
+        let (done, ended) = oneshot::channel();
+        let _ = self.tx.send(Msg::ShutDown(done));
+        let _ = ended.await;
     }
 
     pub fn hud(&self) -> watch::Receiver<HudState> {

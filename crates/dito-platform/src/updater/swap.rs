@@ -127,8 +127,8 @@ pub fn live_pids_besides(running_pids: &[u32], exited_main_pid: u32, is_alive: i
     running_pids.iter().copied().filter(|&pid| pid != exited_main_pid && is_alive(pid)).collect()
 }
 
-/// Asks the app to quit as if the user chose Quit, so it can finish a recording and save. Returns whether the
-/// request was delivered; it is never a forced kill.
+/// Asks the app to quit as if the user chose Quit, so it restores the sound and keeps a dictation in progress in the
+/// history. Returns whether the request was delivered; it is never a forced kill.
 pub fn request_app_quit(pid: u32) -> bool {
     let Ok(pid) = i32::try_from(pid) else { return false };
     crate::with_autorelease_pool(|| {

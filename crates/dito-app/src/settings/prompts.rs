@@ -96,6 +96,12 @@ impl PromptsPage {
             })
             .detach();
         }
+        cx.on_app_quit(|this, cx| {
+            this.close_group(Editor::Common, cx);
+            this.close_group(Editor::Application, cx);
+            async {}
+        })
+        .detach();
         cx.subscribe_in(&try_in, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.preview_revision += 1;

@@ -1191,6 +1191,41 @@ async fn auto_mode_restores_music_when_listening_is_cancelled() {
 }
 
 #[tokio::test]
+async fn quitting_while_listening_restores_music_and_keeps_the_recording() {
+    let r = rig(
+        MockTranscriber::new("x"),
+        MockTextModel::default(),
+        RigOptions { music_mute: MusicMuteMode::Auto, ..Default::default() },
+    );
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.shut_down().await;
+    assert_eq!(r.mute.log(), ["mute", "unmute"], "the process ends next, so nothing else would unmute");
+    let rows = r.store.list_history(&HistoryFilter::default()).unwrap();
+    assert_eq!(rows.len(), 1, "the row is written before the shutdown returns");
+    assert_eq!(rows[0].kind, HistoryKind::Cancelled);
+    assert!(std::path::Path::new(rows[0].audio_path.as_ref().unwrap()).exists());
+
+    r.h.send(Command::KeyDown);
+    settle().await;
+    assert_eq!(r.recordings.load(Ordering::SeqCst), 1, "a press during the quit starts nothing");
+}
+
+#[tokio::test]
+async fn quitting_while_processing_keeps_the_recording_as_cancelled() {
+    let asr = MockTranscriber::new("x").with_delay(Duration::from_secs(30));
+    let r = rig(asr, MockTextModel::default(), RigOptions::default());
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Transcribing).await;
+    r.h.shut_down().await;
+    let rows = r.store.list_history(&HistoryFilter::default()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, HistoryKind::Cancelled);
+    assert_eq!(rows[0].engines, default_labels());
+}
+
+#[tokio::test]
 async fn off_mode_never_mutes() {
     let r = simple_rig("x");
     r.h.send(Command::KeyDown);

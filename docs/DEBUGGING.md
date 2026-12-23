@@ -66,7 +66,7 @@ Full texts appear only in this log, and only at debug level. Keys and audio are 
 | No permission prompt, or Accessibility never answers | Running the bare binary, or the signing identity changed | Engineering Traps, signing, in [IMPLEMENTATION.md](IMPLEMENTATION.md); `mise run certs` |
 | Permissions reset after a rebuild | The build was signed with a different identity | `mise run release:install` signs with `dito-dev` |
 | A permission is on in System Settings but the app reports it missing | The grant is bound to another `dito-dev` certificate with the same name and a different SHA-1 fingerprint | The pre-launch check in the [dev-signing skill](../.agents/skills/dev-signing/SKILL.md) |
-| Crash on quit with a local model loaded | `LocalEngines::unload_all()` was skipped | `dito-local`, llama.cpp Metal backend |
+| Crash on quit with a local model loaded | The process ended through `exit` instead of the quit hook's `_exit` | `startup.rs`, llama.cpp Metal backend |
 | The ocean starts late or looks still when the HUD opens | The first frames came late (`waited`, `longest_gap`), or the microphone delivered its first buffer late (`first_level`), so the start motion ran longer before the real level took over (`calibrated`) | `RUST_LOG=dito::hud=debug` prints one `hud opening` line a second after each HUD opens (none for a shorter recording); `START_MOTION` in `hud/waveform.rs` |
 | HUD animation stutters while unfocused | macOS throttles a background app; `NapGuard` or the HUD's own timer was removed | `hud/`, `NapGuard` |
 | Cancel leaves the CPU busy | A local runtime loop ignores its `stop` flag | `dito-runtimes` loops, `spawn_blocking` |

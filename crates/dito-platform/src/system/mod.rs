@@ -29,6 +29,6 @@ pub use locale::system_language;
 pub use login_item::{launch_at_login_enabled, migrate_legacy_launch_agent, set_launch_at_login};
 pub use nap_guard::NapGuard;
 pub use player::Player;
-pub use process::spawn_and_reap;
+pub use process::{exit_without_destructors, spawn_and_reap};
 pub use sysinfo::{local_utc_offset_secs, physical_memory_bytes};
 pub use typography::configure_text_rendering;

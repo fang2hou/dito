@@ -1,6 +1,13 @@
 use std::io;
 use std::process::{Child, Command};
 
+/// Ends Dito at once without running C++ destructors: ggml's Metal backend asserts in one of them while any model is
+/// resident, and a model that is still loading or answering cannot be unloaded first.
+pub fn exit_without_destructors() -> ! {
+    // SAFETY: `_exit` takes no pointers and does not return.
+    unsafe { libc::_exit(0) }
+}
+
 /// Starts `command` without waiting for it; the error is the start's.
 pub fn spawn_and_reap(command: &mut Command) -> io::Result<()> {
     reap(command.spawn()?);

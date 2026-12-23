@@ -221,6 +221,12 @@ pub fn spawn(deps: Deps) -> DictationHandle {
     };
     tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
+            if let Msg::ShutDown(done) = m {
+                actor.end_run();
+                actor.history.written().await;
+                let _ = done.send(());
+                break;
+            }
             actor.handle(m);
         }
     });
@@ -379,6 +385,21 @@ impl Actor {
             // A cancel cannot stop the insertion, but it withdraws a press made during it.
             (State::Delivering { .. }, Command::Cancel | Command::ChordAbort) => self.hold_pending_press(false),
             _ => {}
+        }
+    }
+
+    /// Dito quits: a recording or a run in progress is kept in the history as cancelled.
+    fn end_run(&mut self) {
+        let span = self.span.clone();
+        let _entered = span.enter();
+        match &self.state {
+            State::Listening { .. } => self.cancel_listening(),
+            State::Processing { cancel, .. } => {
+                cancel.cancel();
+                self.done(Err(PipelineError::Cancelled));
+            }
+            State::Command(_) => self.close_command(),
+            State::Idle | State::Delivering { .. } | State::Showing { .. } => {}
         }
     }
 
