@@ -13,6 +13,7 @@ use serde_json::{Number, Value, json};
 use crate::qwen_text::{ThinkFilter, strip_think};
 use crate::worker::{Runtime, Worker, block_on, cancelled, client, ensure_success};
 
+const LOG: &str = "prism-llama.log";
 const RUNTIME: Runtime = Runtime {
     label: "Prism",
     lock_file: ".prism-runtime.lock",
@@ -39,7 +40,7 @@ impl Chat {
         let model = super::model_file(dir, model)?;
         let binary = RUNTIME.install(dir, archive, stop)?;
         cancelled(stop)?;
-        let worker = Worker::spawn(&binary, &dir.join("prism-llama.log"), |port, token| {
+        let worker = Worker::spawn(&binary, &dir.join(LOG), |port, token| {
             let port = port.to_string();
             [
                 "-m",
@@ -71,7 +72,7 @@ impl Chat {
             .collect()
         })?;
         let engine = Self { worker };
-        engine.worker.wait_ready("Prism", "prism-llama.log", "/health", stop, |_| true)?;
+        engine.worker.wait_ready("Prism", LOG, "/health", stop, |_| true)?;
         cancelled(stop)?;
         Ok(engine)
     }
@@ -398,6 +399,11 @@ impl LlmRuntime for Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_the_model_covers_everything_the_worker_leaves() {
+        crate::worker::assert_leftovers_known(&RUNTIME, LOG, dito_local::Runtime::PrismLlama);
+    }
 
     #[test]
     fn thinking_kwargs_disable_by_default_and_prevent_double_xhigh_prompt() {

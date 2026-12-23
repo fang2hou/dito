@@ -314,6 +314,26 @@ async fn runtime_release_is_observable_as_stopping_without_holding_the_status_lo
 }
 
 #[tokio::test]
+async fn deleting_a_running_model_unloads_it_before_its_files_go_and_a_new_download_is_loaded_afresh() {
+    let (engine, _dir, entered, release) = controlled_engine(true);
+    engine.warm("asr").await;
+    let file = engine.manager().model_dir("asr").join("f");
+    let deleting = engine.clone();
+    let task = tokio::task::spawn_blocking(move || deleting.delete("asr"));
+    entered.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert!(file.exists(), "the runtime is still going away");
+    release.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(!file.exists());
+    assert_eq!(engine.status("asr"), EngineStatus::NotInstalled);
+
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"abc").unwrap();
+    engine.manager().refresh();
+    assert_eq!(engine.status("asr"), EngineStatus::Stopped, "the old copy does not run on");
+}
+
+#[tokio::test]
 async fn stopping_during_load_does_not_publish_the_finished_runtime() {
     let (engine, _dir, entered, release) = controlled_engine(false);
     let loading = engine.clone();

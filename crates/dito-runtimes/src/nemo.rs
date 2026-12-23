@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::worker::{Runtime, Worker, block_on, cancelled, client};
 
+const LOG: &str = "nemo-speech.log";
 const RUNTIME: Runtime = Runtime {
     label: "NeMo",
     lock_file: ".nemo-runtime.lock",
@@ -35,7 +36,7 @@ impl Speech {
         let encoder = super::model_file(dir, encoder)?;
         let binary = RUNTIME.install(dir, archive, stop)?;
         cancelled(stop)?;
-        let worker = Worker::spawn(&binary, &dir.join("nemo-speech.log"), |port, token| {
+        let worker = Worker::spawn(&binary, &dir.join(LOG), |port, token| {
             let port = port.to_string();
             [
                 "serve",
@@ -75,7 +76,7 @@ impl Speech {
             .collect()
         })?;
         let engine = Self { worker };
-        engine.worker.wait_ready("NeMo", "nemo-speech.log", "/v1/models", stop, |body| {
+        engine.worker.wait_ready("NeMo", LOG, "/v1/models", stop, |body| {
             body.and_then(|body| body["data"].as_array())
                 .is_some_and(|models| models.iter().any(|model| model["id"] == "salm"))
         })?;
@@ -146,5 +147,15 @@ impl AsrRuntime for Speech {
                 .ok_or_else(|| RuntimeError::engine("NeMo returned no transcript"))?;
             Ok(AsrOutput { text: output.trim().to_owned(), language: language.map(str::to_owned) })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_the_model_covers_everything_the_worker_leaves() {
+        crate::worker::assert_leftovers_known(&RUNTIME, LOG, dito_local::Runtime::NemoSpeech);
     }
 }

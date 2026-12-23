@@ -20,6 +20,7 @@ use dito_core::trace_log;
 use crate::catalog::{ModelKind, Sampling};
 use crate::intent;
 use crate::manager::ModelManager;
+use crate::manager_error::ManagerError;
 use crate::process::{cpu_time, footprint_bytes};
 use crate::runtime::{AsrRuntime, LlmRuntime, RuntimeLoader};
 use crate::runtime_error::RuntimeError;
@@ -197,6 +198,12 @@ impl LocalEngines {
                 _ => {}
             }
         }
+    }
+
+    /// Unloads the model, then deletes its files. Blocking: a worker can take seconds to end.
+    pub fn delete(&self, id: &str) -> Result<(), ManagerError> {
+        self.unload(id);
+        self.manager.delete(id)
     }
 
     pub async fn restart(&self, id: &str) -> EngineStatus {

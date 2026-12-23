@@ -233,6 +233,18 @@ pub enum Runtime {
     PrismLlama,
 }
 
+impl Runtime {
+    /// What a worker leaves in the model's folder besides the downloads, by how the names start: its unpacked archive
+    /// in any version, the lock of the unpacking, and its log.
+    pub fn leftovers(self) -> &'static [&'static str] {
+        match self {
+            Self::NemoSpeech => &[".nemo-runtime", "nemo-speech.log"],
+            Self::PrismLlama => &[".prism-runtime", ".prism-llama", "prism-llama.log"],
+            Self::SherpaOnnx | Self::LlamaCpp | Self::TranscribeCpp => &[],
+        }
+    }
+}
+
 impl ModelSpec {
     pub fn total_size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
