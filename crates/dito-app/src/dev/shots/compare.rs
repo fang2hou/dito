@@ -139,5 +139,12 @@ pub async fn compare_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     step(cx, "compare-finish", "");
     page_shot(cx, dir, "compare-real-ranking.png").await;
     step(cx, "compare-close", "");
+
+    step(cx, "compare-open", "");
+    step(cx, "compare-begin", "");
+    step(cx, "compare-record", "");
+    assert_eq!(stage(cx), "recording");
+    cx.update(|cx| settings::open(st.clone(), Page::History, cx));
+    wait_for(cx, "closed", Duration::from_secs(5)).await;
     services::save_config(st, |c| *c = (*original).clone());
 }

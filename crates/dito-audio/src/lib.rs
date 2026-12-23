@@ -3,6 +3,7 @@
 mod capture;
 mod live;
 mod resample;
+mod stream;
 mod transport;
 
 pub use capture::{AutoOverrides, Capture, InputDevice, list_input_devices};
