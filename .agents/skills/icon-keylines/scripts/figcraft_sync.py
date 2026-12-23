@@ -30,6 +30,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 SCRIPTS = Path(__file__).resolve().parents[4] / "scripts"
@@ -395,8 +396,12 @@ def save(design: Path, project: str | None) -> None:
 
 def cmd_sync(a: argparse.Namespace) -> None:
     """masters, instances and repair as one run. Without --apply it only counts the commands."""
-    design, tmp = Path(a.design).resolve(), Path(a.workdir).resolve()
-    tmp.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="icon-keylines-") as tmp:
+        sync_in(Path(tmp).resolve(), a)
+
+
+def sync_in(tmp: Path, a: argparse.Namespace) -> None:
+    design = Path(a.design).resolve()
     before, after = tmp / "before.json", tmp / "after.json"
     candidate = tmp / "candidate.figcraft"
     convert(design, before)
@@ -598,11 +603,6 @@ def main() -> None:
     )
     sy.add_argument("--prefix", default="lucide/")
     sy.add_argument("--skip", default="")
-    sy.add_argument(
-        "--workdir",
-        default="/tmp/icon-keylines",
-        help="where batches and exports are written [/tmp/icon-keylines]",
-    )
     sy.add_argument("--chunk", type=int, default=600)
     sy.add_argument("--project", default=None)
     sy.set_defaults(fn=cmd_sync)

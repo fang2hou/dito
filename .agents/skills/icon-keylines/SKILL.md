@@ -30,7 +30,7 @@ The design leads, so the FigCraft masters change before any SVG does.
    uv run --script $S/figcraft_sync.py sync design/dito.figcraft /tmp/plan.json --apply --project "$PWD"
    ```
 
-   `--apply` scales the masters, resets every instance to follow them and repairs what the reset disturbs (instance sizes, scaled HUD shadows and edge strokes, bindings, rectangle corners, drifted instances). It works on a candidate file in `--workdir`, runs the design check on it, and saves over the design only when the check passes. A master with no SVG (for example `lucide/circle`) is not in the plan; add its `s`, `tx`, `ty` to the plan JSON first.
+   `--apply` scales the masters, resets every instance to follow them and repairs what the reset disturbs (instance sizes, scaled HUD shadows and edge strokes, bindings, rectangle corners, drifted instances). It works on a candidate file in a temporary folder of its own, runs the design check on it, and saves over the design only when the check passes. A master with no SVG (for example `lucide/circle`) is not in the plan; add its `s`, `tx`, `ty` to the plan JSON first.
 
    It stops without changing the design file when a plan entry has no master, when the design is not the active FigCraft tab or has unsaved changes, and when the result fails the check. After a failed run the tab holds the edited icons: close the `candidate.figcraft` tab, or run `file.revert` if the tab still holds the design, open the design again with `ensure`, fix the plan and rerun. An icon the check rejects, such as `download` when its residual shift would pass the 1 pt limit, comes out of the plan, for the design and for step 3.
 
