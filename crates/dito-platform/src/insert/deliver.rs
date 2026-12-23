@@ -93,8 +93,8 @@ fn elapsed_ms(since: Instant) -> u64 {
 struct Attempts<'a> {
     text: &'a str,
     target: &'a FocusTarget,
-    /// The app in front when the target was accepted. Reading the field before an attempt can take long enough for
-    /// the user to switch apps.
+    /// The app in front before the target was looked for. Finding the focused field and reading it can take long enough
+    /// for the user to switch apps, which would pair the old field with the new front app.
     front: Option<i32>,
     guard: Option<PasteGuard>,
 }
@@ -170,12 +170,14 @@ impl Attempts<'_> {
 }
 
 fn deliver_text(text: &str, method: InsertMethod) -> Delivery {
+    let front = frontmost_foreign_pid();
     let Some(target) = timed_target() else { return terminal_clipboard(text) };
-    deliver_to(&target, text, method)
+    deliver_to(&target, front, text, method)
 }
 
 /// Types or pastes over text that is still selected in the app `pid`; the focused field of any other app gets nothing.
 pub(super) fn deliver_over_selection(pid: i32, text: &str, method: InsertMethod) -> Delivery {
+    let front = frontmost_foreign_pid();
     let Some(target) = timed_target() else { return terminal_clipboard(text) };
     if target.pid != pid {
         tracing::warn!(
@@ -184,12 +186,12 @@ pub(super) fn deliver_over_selection(pid: i32, text: &str, method: InsertMethod)
         );
         return terminal_clipboard(text);
     }
-    deliver_to(&target, text, method)
+    deliver_to(&target, front, text, method)
 }
 
-fn deliver_to(target: &FocusTarget, text: &str, method: InsertMethod) -> Delivery {
+fn deliver_to(target: &FocusTarget, front: Option<i32>, text: &str, method: InsertMethod) -> Delivery {
     let started = Instant::now();
-    let (delivery, attempts) = attempt_delivery(target, text, method);
+    let (delivery, attempts) = attempt_delivery(target, front, text, method);
     trace_log!(
         ?method,
         chars = text.chars().count(),
@@ -204,8 +206,8 @@ fn deliver_to(target: &FocusTarget, text: &str, method: InsertMethod) -> Deliver
 
 /// The delivery and the number of attempts it took. Only a failure before anything was dispatched leads to a second
 /// attempt; a dispatched insert that is not confirmed stays as it is in the field and the text goes to the clipboard.
-fn attempt_delivery(target: &FocusTarget, text: &str, method: InsertMethod) -> (Delivery, usize) {
-    let mut attempts = Attempts { text, target, front: frontmost_foreign_pid(), guard: None };
+fn attempt_delivery(target: &FocusTarget, front: Option<i32>, text: &str, method: InsertMethod) -> (Delivery, usize) {
+    let mut attempts = Attempts { text, target, front, guard: None };
     let mut count = 0;
     let mut flow = Flow::new();
     let mut step = Flow::first(method);

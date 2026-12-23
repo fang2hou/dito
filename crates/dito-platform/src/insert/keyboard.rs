@@ -52,7 +52,7 @@ impl Posted {
     }
 }
 
-/// `front` is the app that was in front when the target was accepted; the keys go to whichever app is in front when
+/// `front` is the app that was in front before the target was looked for; the keys go to whichever app is in front when
 /// they are posted. It is compared with the front app and not with the target, whose app is not in front when it is a
 /// panel such as Spotlight.
 pub(super) fn post_type(units: &[u16], front: Option<i32>) -> Posted {
