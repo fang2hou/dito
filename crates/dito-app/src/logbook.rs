@@ -190,7 +190,20 @@ pub fn install() -> Result<()> {
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stdout))
         .with(Capture(book))
         .try_init()?;
+    log_panics();
     Ok(())
+}
+
+/// A bundled app shows nobody its stderr, so the log also says that a thread panicked. The message stays out of it,
+/// because it can quote what the user said (ADR-0008).
+fn log_panics() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_owned();
+        let location = panic.location().map(ToString::to_string);
+        tracing::error!(thread, location, "a thread panicked");
+        print(panic);
+    }));
 }
 
 struct Capture(Arc<LogBook>);
@@ -297,6 +310,17 @@ mod tests {
         );
         assert!(lines[2].contains("WARN ") && lines[2].contains("careful"), "{lines:?}");
         assert!(lines[3].contains("WARN "), "{lines:?}");
+    }
+
+    #[test]
+    fn a_panic_is_logged_with_its_place_and_without_its_message() {
+        log_panics();
+        let lines = recorded(&LogBook::with_capacity(3), || {
+            let _ = std::panic::catch_unwind(|| panic!("the words of the user"));
+        });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("ERROR") && lines[0].contains("logbook.rs:"), "{lines:?}");
+        assert!(!lines[0].contains("the words"), "{lines:?}");
     }
 
     #[test]
