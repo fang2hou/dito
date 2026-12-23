@@ -27,4 +27,4 @@ pub use types::{
     AvailableRelease, DownloadProgress, MANIFEST_SCHEMA, ManifestAsset, ManifestChannels, ManifestRelease,
     ReleaseManifest, UpdateCheckOutcome, UpdateError, UpdaterLaunchPayload,
 };
-pub use version::{current_version, parse_release_tag, select_latest_update};
+pub use version::{current_version, is_release_image_name, parse_release_tag, select_latest_update};

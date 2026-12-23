@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Appearance, DisplayLanguage, UpdateChannel};
+use crate::download::DownloadError;
 
 /// The only manifest schema this build reads; a later one is a breaking change and fails the check.
 pub const MANIFEST_SCHEMA: u32 = 1;
@@ -118,6 +119,17 @@ pub enum UpdateError {
 impl From<std::io::Error> for UpdateError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error.to_string())
+    }
+}
+
+impl From<DownloadError> for UpdateError {
+    fn from(error: DownloadError) -> Self {
+        match error {
+            DownloadError::Cancelled => Self::Cancelled,
+            DownloadError::Network(detail) => Self::Network(detail),
+            DownloadError::TooLarge(_) => Self::Network(error.to_string()),
+            DownloadError::Io(detail) => Self::Io(detail),
+        }
     }
 }
 

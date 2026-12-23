@@ -4,8 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use futures_util::StreamExt;
-use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH, USER_AGENT};
+use reqwest::header::{ACCEPT, ETAG, IF_NONE_MATCH};
 use semver::Version;
 use tokio_util::sync::CancellationToken;
 
@@ -13,6 +12,7 @@ use super::cache::{self, UpdateCache};
 use super::types::{AvailableRelease, MANIFEST_SCHEMA, ReleaseManifest, UpdateCheckOutcome, UpdateError};
 use super::version::{is_sha256_hex, select_latest_update};
 use crate::config::UpdateChannel;
+use crate::download::{self, read_capped};
 
 pub const DEFAULT_UPDATE_FEED_URL: &str = "https://fang2hou.github.io/dito/releases/v1.json";
 pub const UPDATE_FEED_URL_ENV: &str = "DITO_UPDATE_FEED_URL";
@@ -89,11 +89,7 @@ pub fn redirect_policy() -> reqwest::redirect::Policy {
 }
 
 pub fn updater_http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder().redirect(redirect_policy()).build()
-}
-
-pub fn user_agent() -> String {
-    format!("Dito/{}", env!("CARGO_PKG_VERSION"))
+    download::client_builder().redirect(redirect_policy()).build()
 }
 
 pub async fn check_for_update(
@@ -124,8 +120,7 @@ pub async fn fetch_manifest(
         return Err(UpdateError::Network(format!("refused feed URL {feed_url}")));
     }
     let cached = cache::load(cache_path).filter(|cached| cached.feed_url == feed_url);
-    let mut request =
-        client.get(feed_url).timeout(FETCH_TIMEOUT).header(USER_AGENT, user_agent()).header(ACCEPT, "application/json");
+    let mut request = client.get(feed_url).timeout(FETCH_TIMEOUT).header(ACCEPT, "application/json");
     if let Some(etag) = cached.as_ref().and_then(|cached| cached.etag.as_deref()) {
         request = request.header(IF_NONE_MATCH, etag);
     }
@@ -177,8 +172,7 @@ pub async fn resolve_sha256(
     if !is_allowed_url(url) {
         return Err(UpdateError::VerificationFailed(format!("refused checksum URL {url}")));
     }
-    let request = client.get(url).timeout(FETCH_TIMEOUT).header(USER_AGENT, user_agent());
-    let response = send(request, cancel).await?;
+    let response = send(client.get(url).timeout(FETCH_TIMEOUT), cancel).await?;
     check_status(&response)?;
     let body = read_capped(response, MAX_CHECKSUMS_BYTES, cancel).await?;
     let text = String::from_utf8_lossy(&body);
@@ -202,11 +196,7 @@ pub(crate) async fn send(
     request: reqwest::RequestBuilder,
     cancel: &CancellationToken,
 ) -> Result<reqwest::Response, UpdateError> {
-    let response = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(UpdateError::Cancelled),
-        r = request.send() => r.map_err(|e| UpdateError::Network(e.to_string()))?,
-    };
+    let response = download::send(request, cancel).await?;
     if !is_allowed_url(response.url().as_str()) {
         return Err(UpdateError::Network(format!("refused redirect URL {}", response.url())));
     }
@@ -224,33 +214,6 @@ pub(crate) fn check_status(response: &reqwest::Response) -> Result<(), UpdateErr
         return Err(UpdateError::RateLimited);
     }
     Err(UpdateError::Network(format!("HTTP {}", status.as_u16())))
-}
-
-async fn read_capped(
-    response: reqwest::Response,
-    cap: usize,
-    cancel: &CancellationToken,
-) -> Result<Vec<u8>, UpdateError> {
-    let too_large = || UpdateError::Network(format!("response larger than {cap} bytes"));
-    if response.content_length().is_some_and(|len| len > cap as u64) {
-        return Err(too_large());
-    }
-    let mut stream = response.bytes_stream();
-    let mut bytes = Vec::new();
-    loop {
-        let next = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(UpdateError::Cancelled),
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = next else { break };
-        let chunk = chunk.map_err(|e| UpdateError::Network(e.to_string()))?;
-        if bytes.len().saturating_add(chunk.len()) > cap {
-            return Err(too_large());
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
 }
 
 #[cfg(test)]

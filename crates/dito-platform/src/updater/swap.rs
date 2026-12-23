@@ -14,6 +14,7 @@ use dito_core::i18n::Lang;
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
 use objc2_foundation::NSString;
 
+use super::cleanup::remove_entries;
 use super::preflight::bundle_identifier_at;
 use super::staging::ditto;
 
@@ -294,32 +295,15 @@ pub fn helper_language_args(lang: Lang) -> [OsString; 2] {
 /// and every other copy belongs to a helper that will fail to lock and quit. Best effort: it visits every copy and
 /// returns the first error.
 pub fn remove_helper_copies(work_dir: &Path, own_exe: &Path) -> io::Result<()> {
-    let entries = match std::fs::read_dir(work_dir) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    let own_exe = std::fs::canonicalize(own_exe)?;
-    let mut first_error = None;
-    for entry in entries {
-        let result = entry.and_then(|entry| {
-            let path = entry.path();
-            if !entry.file_name().to_string_lossy().starts_with(HELPER_COPY_PREFIX) || !entry.file_type()?.is_dir() {
-                return Ok(());
-            }
-            if std::fs::canonicalize(&path).is_ok_and(|copy| own_exe.starts_with(copy)) {
-                return Ok(());
-            }
-            std::fs::remove_dir_all(path)
-        });
-        match result {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                first_error.get_or_insert(error);
-            }
-            _ => {}
-        }
+    if !work_dir.exists() {
+        return Ok(());
     }
-    first_error.map_or(Ok(()), Err)
+    let own_exe = std::fs::canonicalize(own_exe)?;
+    remove_entries(work_dir, |name, is_dir| {
+        is_dir
+            && name.starts_with(HELPER_COPY_PREFIX)
+            && !std::fs::canonicalize(work_dir.join(name)).is_ok_and(|copy| own_exe.starts_with(copy))
+    })
 }
 
 /// Bundled, the helper is an app whose executable runs directly (not through LaunchServices), which keeps its pid,

@@ -2,12 +2,15 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::Router;
+use axum::body::{Body, Bytes};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use futures_util::{StreamExt, stream};
 use semver::Version;
 use sha2::{Digest, Sha256};
 use tokio::net::TcpListener;
@@ -42,6 +45,7 @@ impl Fixture {
         let app = Router::new()
             .route("/releases/v1.json", get(manifest))
             .route("/Dito-v9.0.0-macos-arm64.dmg", get(disk_image))
+            .route("/silent.dmg", get(silent_disk_image))
             .route("/SHA256SUMS.txt", get(checksums))
             .route("/redirect-ok", get(redirect_ok))
             .route("/redirect-disallowed", get(redirect_disallowed))
@@ -143,6 +147,12 @@ async fn disk_image(State(feed): State<Arc<Feed>>, headers: HeaderMap) -> Respon
         Some(start) => (StatusCode::PARTIAL_CONTENT, feed.dmg[start..].to_vec()).into_response(),
         None => feed.dmg.clone().into_response(),
     }
+}
+
+/// Sends the first 100,000 bytes, then keeps the connection open and sends nothing.
+async fn silent_disk_image(State(feed): State<Arc<Feed>>) -> Body {
+    let start = Bytes::copy_from_slice(&feed.dmg[..100_000]);
+    Body::from_stream(stream::iter([Ok::<_, std::io::Error>(start)]).chain(stream::pending()))
 }
 
 async fn checksums(State(feed): State<Arc<Feed>>) -> String {
@@ -310,6 +320,31 @@ async fn a_download_resumes_and_installs_only_after_its_checksum_matches() {
 
     download_verified(&f.client, &request, &dest, &CancellationToken::new(), &mut |_| {}).await.unwrap();
     assert_eq!(f.feed.ranges.lock().unwrap().len(), 1, "a verified file is not fetched again");
+}
+
+/// The clock is paused once the bytes are on disk, so the read timeout passes at once.
+#[tokio::test]
+async fn a_download_that_goes_silent_fails_and_keeps_its_partial_file() {
+    let f = Fixture::start().await;
+    let url = format!("{}/silent.dmg", f.url);
+    let dest = f.dir.path().join("Dito.dmg");
+    let part = part_path(&dest);
+    let sha = f.dmg_sha256();
+    let request = DownloadRequest { url: &url, sha256: &sha, size: Some(f.feed.dmg.len() as u64) };
+    let cancel = CancellationToken::new();
+    let mut ignore = |_| {};
+    let download = download_verified(&f.client, &request, &dest, &cancel, &mut ignore);
+    let silence = async {
+        while std::fs::metadata(&part).map_or(0, |m| m.len()) < 100_000 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::pause();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(300), async { tokio::join!(download, silence) })
+        .await
+        .expect("the download ends by itself");
+    assert!(matches!(result, Err(UpdateError::Network(_))), "{result:?}");
+    assert_eq!(std::fs::metadata(&part).unwrap().len(), 100_000);
 }
 
 #[tokio::test]

@@ -54,6 +54,13 @@ fn is_installable(release: &ManifestRelease) -> bool {
     asset.name.ends_with(ASSET_SUFFIX) && is_allowed_url(&asset.url) && checksum
 }
 
+/// Whether `name` is what the Release workflow calls a disk image, `Dito-v<version>-macos-arm64.dmg`.
+pub fn is_release_image_name(name: &str) -> bool {
+    name.strip_prefix("Dito-v")
+        .and_then(|rest| rest.strip_suffix(ASSET_SUFFIX))
+        .is_some_and(|version| Version::parse(version).is_ok())
+}
+
 fn available(version: Version, channel: UpdateChannel, release: &ManifestRelease) -> AvailableRelease {
     AvailableRelease {
         version: version.to_string(),

@@ -97,6 +97,13 @@ fn main() {
         }
         Err(error) => tracing::warn!("could not locate the running updater, keeping earlier copies: {error}"),
     }
+    if let Err(error) = dito_platform::updater::remove_update_leftovers(
+        &runner::dmg_path_in(&work_dir, &payload.release),
+        &runner::staging_dir_in(&work_dir),
+        &payload.target_app,
+    ) {
+        tracing::warn!("could not remove what earlier updates left: {error}");
+    }
 
     dito_core::i18n::set_system_language(dito_platform::system::system_language());
     let lang = payload.language.resolve();

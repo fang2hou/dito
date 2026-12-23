@@ -102,7 +102,7 @@ impl Runtime {
         let label = self.label;
         let archive = super::model_file(dir, archive)?;
         let digest =
-            block_on(async { dito_local::download::sha256_file(&archive).await.map_err(RuntimeError::engine) })?;
+            block_on(async { dito_core::download::sha256_file(&archive).await.map_err(RuntimeError::engine) })?;
         if digest != self.sha256 {
             return Err(RuntimeError::engine(format!("{label} runtime archive checksum mismatch")));
         }
