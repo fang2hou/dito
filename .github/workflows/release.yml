@@ -8,9 +8,23 @@ on:
       - "**"
       - "!docs/**"
       - "!bench/**"
-      - "!design/dito.figcraft"
+      - "!pages/**"
+      - "!assets/readme/**"
+      - "!.agents/**"
+      - "!.github/**"
+      - "!prek.toml"
+      - "!cog.toml"
+      - "!deny.toml"
+      - "!scripts/check*"
+      - "!scripts/*-test.sh"
+      - "!scripts/*.py"
+      - "!design/**"
       - "!**/*.md"
       - "crates/**"
+      - "design/asr-templates/**"
+      - "design/dmg-background.figcraft"
+      - "design/dmg-layout.dsstore"
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       channel:
@@ -104,7 +118,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build, sign and notarize the DMG
+    name: Build and sign the DMG
     needs: plan
     if: needs.plan.outputs.skip != 'true'
     runs-on: xcode-27
@@ -115,7 +129,6 @@ jobs:
           {
             echo "KEYCHAIN=$RUNNER_TEMP/dito-signing.keychain-db"
             echo "CERT_P12=$RUNNER_TEMP/dito-signing.p12"
-            echo "APPLE_NOTARY_KEY_PATH=$RUNNER_TEMP/dito-notary.p8"
           } >> "$GITHUB_ENV"
       - name: Check the signing and notarization secrets
         env:
@@ -141,7 +154,7 @@ jobs:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
       - name: Install the Rust toolchain (mise)
-        uses: jdx/mise-action@v5
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: rust
       - name: Set the workspace version to the release version
@@ -201,10 +214,6 @@ jobs:
             exit 1
           fi
           echo "CODESIGN_IDENTITY=${matches%% *}" >> "$GITHUB_ENV"
-      - name: Write the notary API key
-        env:
-          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
-        run: (umask 077 && printf '%s' "$APPLE_NOTARY_KEY_BASE64" | base64 --decode > "$APPLE_NOTARY_KEY_PATH")
       - name: Build the hardened-runtime app and the signed DMG
         env:
           DITO_HARDENED_RUNTIME: "1"
@@ -264,38 +273,62 @@ jobs:
           path: target/icon-preview
           if-no-files-found: warn
           retention-days: 7
-      - name: Notarize, staple and assess the DMG
-        env:
-          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
-          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-        run: scripts/notarize.sh "$DMG"
-      - name: Write the checksum file
-        run: |
-          cd "$(dirname "$DMG")"
-          shasum -a 256 "$(basename "$DMG")" > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-      - name: Upload the DMG as a workflow artifact
+      - name: Upload the signed DMG for the notarize job
         uses: actions/upload-artifact@v7
         with:
-          name: dito-dmg
-          path: |
-            ${{ env.DMG }}
-            target/dist/SHA256SUMS.txt
+          name: dito-dmg-signed
+          path: ${{ env.DMG }}
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
-      - name: Remove the temporary keychain and keys
+      - name: Remove the temporary keychain and certificate
         if: always()
         run: |
           [[ -n "${KEYCHAIN:-}" ]] || exit 0
           if [[ -f "$KEYCHAIN" ]]; then
             security delete-keychain "$KEYCHAIN" || true
           fi
-          rm -f "$KEYCHAIN" "$CERT_P12" "$APPLE_NOTARY_KEY_PATH"
+          rm -f "$KEYCHAIN" "$CERT_P12"
+
+  notarize:
+    name: Notarize the DMG
+    needs: [plan, build]
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Check out the release commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - name: Download the signed DMG
+        uses: actions/download-artifact@v8
+        with:
+          name: dito-dmg-signed
+          path: dist
+      - name: Notarize, staple and assess the DMG
+        env:
+          APPLE_NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+        run: scripts/notarize.sh dist/*.dmg
+      - name: Write the checksum file
+        run: |
+          cd dist
+          shasum -a 256 -- *.dmg > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Upload the DMG as a workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: dito-dmg
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   publish:
     name: Tag and publish the release
-    needs: [plan, build]
+    needs: [plan, notarize]
     if: needs.plan.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30

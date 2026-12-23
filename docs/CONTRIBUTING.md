@@ -28,9 +28,11 @@ Releases come from `main` in three channels. Nothing is committed to bump a vers
 
 | Channel | Tag | Made by | Published |
 | --- | --- | --- | --- |
-| Alpha | `v<core>-alpha.<N>` | every push to `main`, except one that changes only `docs/`, `bench/`, `design/dito.figcraft` or Markdown outside `crates/` | at once, as a prerelease |
+| Alpha | `v<core>-alpha.<N>` | every push to `main` that can change the shipped app (see below) | at once, as a prerelease |
 | Beta | `v<core>-beta.<k>` | Run workflow with channel `beta` | at once, as a prerelease |
 | Stable | `v<core>` | Run workflow with channel `stable` | as a draft the owner reviews and publishes |
+
+The `paths` list in `.github/workflows/release.yml` names what publishes no Alpha: `docs/`, `bench/`, `pages/`, `assets/readme/`, `.agents/`, the check scripts, the other workflows, Markdown outside `crates/`, and `design/` except the three inputs of the build (`design/asr-templates/`, `design/dmg-background.figcraft` and `design/dmg-layout.dsstore`). Everything else publishes one, so a new build input needs no entry unless it sits in an excluded folder.
 
 The version rules (`scripts/release-version.sh`, tested by `mise run test:release`):
 
@@ -44,7 +46,7 @@ Every Release run, Alpha, Beta, Stable, hand-pushed tag or dry run, waits in one
 
 - An Alpha run builds the tip of `main` when it starts, not the commit that queued it. When several pushes queue up, the first run to start builds the newest commit and the others find its Alpha tag and stop.
 - Just before creating the tag, the publish job checks it again against freshly fetched tags. When a tag pushed by hand in the meantime makes it invalid (for example an Alpha that is now older than a newly opened beta cycle), the run fails before creating anything; the next push to `main` makes a new Alpha.
-- Publishing creates the tag at the built commit, creates a draft release, uploads the DMG and `SHA256SUMS.txt`, and checks their names, sizes and SHA-256 digests. Alpha and Beta are then published as prereleases; Stable stays a draft for the owner to review and publish. If any of these steps fails or the run is cancelled, the job deletes the draft and the tag it created. A failed or cancelled build leaves nothing behind.
+- Publishing creates the tag at the built commit, creates a draft release, uploads the DMG and `SHA256SUMS.txt`, and checks their names, sizes and SHA-256 digests. Alpha and Beta are then published as prereleases; Stable stays a draft for the owner to review and publish. If any of these steps fails or the run is cancelled, the job deletes the draft and the tag it created. A failed or cancelled build leaves nothing behind. Notarization is a separate job on the uploaded, signed DMG: when it fails, re-run the failed jobs instead of building again.
 - The Pages refresh is a separate job after publishing, so it can be re-run alone. A Stable draft skips it, since drafts are not in the manifest; publishing the draft refreshes Pages through the Release manifest refresh workflow.
 
 Raise the `Cargo.toml` version in a normal pull request only to start a new major or minor line for Alphas; Beta and Stable can also take a `core` input. Alphas keep moving ahead of an open beta cycle, because their core follows the highest Beta or Stable core. A Beta or Stable tag `v*.*.*` pushed by hand is checked with the same ordering rules, built and published for its channel; Alpha tags pushed by hand are refused, since Alphas come only from the workflow. GitHub runs the workflow file of the tagged commit, so a hand-pushed tag works only on a commit that already contains this workflow. Running the workflow with the channel `dry-run` builds the DMG as a 7-day workflow artifact without a tag or a release (see [IMPLEMENTATION.md](IMPLEMENTATION.md) for the secrets and the jobs). The app's `Info.plist` carries only the numeric core (`1.0.0`), since macOS accepts nothing else there; the tag, release title and DMG name keep the full version. A release build's signature differs from your own `dito-dev` builds, so macOS asks for Microphone and Accessibility again when you switch between them.
@@ -60,7 +62,7 @@ Every deploy of GitHub Pages regenerates the release manifest `https://fang2hou.
 
 ## Checks
 
-Checks run on your machine at commit time through [prek](https://prek.j178.dev) (`prek.toml`). GitHub Actions independently runs the fast tests, CI clippy set and text checks on every pull request into `main` and every push to `main`. Install the hooks once per clone with `mise run hooks:install`.
+Checks run on your machine at commit time through [prek](https://prek.j178.dev) (`prek.toml`). GitHub Actions independently runs the text checks on every pull request into `main` and every push to `main`, and the fast tests and CI clippy set when their inputs changed; otherwise the Rust checks job is skipped, which counts as passed. Install the hooks once per clone with `mise run hooks:install`.
 
 | Hook | Runs when | Command |
 | --- | --- | --- |
@@ -81,10 +83,11 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | Pull request rules | every pull request, including title edits | Conventional Commit title, branch flow |
-| Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks, fast Rust tests, CI clippy |
+| Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks; fast Rust tests and CI clippy when the inputs of the Rust hooks changed |
+| Dependency audit | every Monday, or a dispatch | `mise run audit`: RustSec advisories for `Cargo.lock` |
 | Pages | pushes to `main` touching `pages/**` or `scripts/release-manifest.sh`, or a dispatch (manual, from Release or from Release manifest refresh) | publishes `pages/` (including `models/v1.json`) and a freshly generated `releases/v1.json` to GitHub Pages |
 | Release manifest refresh | a release published, edited or deleted | dispatches Pages on `main` |
-| Release | pushes to `main` (Alpha), manual dispatch with channel `beta`, `stable` or `dry-run`, and Beta or Stable tags `v*.*.*` pushed by hand; all runs wait in one queue | plans the tag, builds a signed, notarized and stapled DMG, then tags the commit, uploads and verifies a draft release, publishes it for Alpha and Beta (Stable stays a draft) and refreshes Pages in its own job; a dry run keeps a 7-day workflow artifact only |
+| Release | pushes to `main` (Alpha), manual dispatch with channel `beta`, `stable` or `dry-run`, and Beta or Stable tags `v*.*.*` pushed by hand; all runs wait in one queue | plans the tag, builds and signs the DMG, notarizes and staples it in a job of its own, then tags the commit, uploads and verifies a draft release, publishes it for Alpha and Beta (Stable stays a draft) and refreshes Pages in its own job; a dry run keeps a 7-day workflow artifact only |
 
 ## Pull Request Descriptions
 
