@@ -4,6 +4,7 @@ use core_graphics::event::{CGEvent, CGEventFlags, CGEventTapLocation, EventField
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use dito_core::insert::{TYPE_CHUNK_GAP_MS, TYPE_CHUNK_UNITS, Utf16Chunks};
 
+use super::focus::frontmost_foreign_pid;
 use crate::hotkey::SYNTHETIC_EVENT_MARK;
 
 const KEYCODE_C: u16 = 8;
@@ -28,8 +29,8 @@ fn post_key(keycode: u16, down: bool, flags: Option<CGEventFlags>, text: Option<
     true
 }
 
-/// How much of an insert reached the event stream. `Partly` means some events went out before one could not be
-/// built: the target may hold any prefix of the text.
+/// How much of an insert reached the event stream. `Partly` means some events went out before one could not be built
+/// or another app came to the front: the target may hold any prefix of the text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Posted {
     Nothing,
@@ -37,9 +38,16 @@ pub(super) enum Posted {
     All,
 }
 
-/// Stops at the first event that cannot be built; whether the posted events land is verified separately.
+/// Stops at the first event that cannot be built, and as soon as another app comes to the front, since the keys go to
+/// whichever app that is; whether the posted events land is verified separately. The front app is compared with itself
+/// and not with the target, whose app is not in front when it is a panel such as Spotlight.
 pub(super) fn post_type(units: &[u16]) -> Posted {
+    let front = frontmost_foreign_pid();
     for (index, chunk) in Utf16Chunks::new(units, TYPE_CHUNK_UNITS).enumerate() {
+        if index > 0 && frontmost_foreign_pid() != front {
+            tracing::warn!("insert: another app came to the front; typing stopped after {index} chunks");
+            return Posted::Partly;
+        }
         if !post_key(0, true, None, Some(chunk)) {
             return if index == 0 { Posted::Nothing } else { Posted::Partly };
         }
