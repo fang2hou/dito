@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use dito_core::download::{DownloadError, read_capped, send};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -19,14 +19,10 @@ const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ManifestError {
-    #[error("cancelled")]
-    Cancelled,
+    #[error(transparent)]
+    Download(#[from] DownloadError),
     #[error("HTTP {0}")]
     Http(u16),
-    #[error("network: {0}")]
-    Network(String),
-    #[error("manifest exceeds {MAX_MANIFEST_BYTES} bytes")]
-    TooLarge,
     #[error("invalid JSON: {0}")]
     Json(String),
     #[error("unsupported manifest version {0}")]
@@ -139,35 +135,12 @@ impl Manifest {
 }
 
 pub async fn fetch(client: &reqwest::Client, url: &str, cancel: &CancellationToken) -> Result<Manifest, ManifestError> {
-    let request = client.get(url).timeout(FETCH_TIMEOUT);
-    let response = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(ManifestError::Cancelled),
-        r = request.send() => r.map_err(|e| ManifestError::Network(e.to_string()))?,
-    };
+    let response = send(client.get(url).timeout(FETCH_TIMEOUT), cancel).await?;
     let status = response.status().as_u16();
     if status != 200 {
         return Err(ManifestError::Http(status));
     }
-    if response.content_length().is_some_and(|len| len > MAX_MANIFEST_BYTES as u64) {
-        return Err(ManifestError::TooLarge);
-    }
-    let mut stream = response.bytes_stream();
-    let mut bytes = Vec::new();
-    loop {
-        let next = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(ManifestError::Cancelled),
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = next else { break };
-        let chunk = chunk.map_err(|e| ManifestError::Network(e.to_string()))?;
-        if bytes.len().saturating_add(chunk.len()) > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::TooLarge);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Manifest::parse(&bytes)
+    Manifest::parse(&read_capped(response, MAX_MANIFEST_BYTES, cancel).await?)
 }
 
 #[cfg(test)]

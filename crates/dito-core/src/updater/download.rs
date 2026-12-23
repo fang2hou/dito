@@ -2,19 +2,13 @@
 //! file at `dest` is always a verified image.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
-use reqwest::header::{RANGE, USER_AGENT};
-use sha2::{Digest, Sha256};
-use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
-use super::client::{check_status, is_allowed_url, send, user_agent};
+use super::client::{check_status, is_allowed_url, send};
 use super::types::{DownloadProgress, UpdateError};
 use super::version::is_sha256_hex;
-
-const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+use crate::download::{self, Progress, sha256_matches};
 
 pub struct DownloadRequest<'a> {
     pub url: &'a str,
@@ -59,7 +53,7 @@ pub async fn download_verified_with_phase(
     }
     if tokio::fs::try_exists(dest).await? {
         on_verifying();
-        if hash_matches(dest, request.sha256, cancel).await? {
+        if sha256_matches(dest, request.sha256, cancel).await? {
             return Ok(());
         }
         tokio::fs::remove_file(dest).await?;
@@ -78,7 +72,7 @@ pub async fn download_verified_with_phase(
         transfer(client, request, expected_size, &part, have, cancel, on_progress).await?;
     }
     on_verifying();
-    if !hash_matches(&part, request.sha256, cancel).await? {
+    if !sha256_matches(&part, request.sha256, cancel).await? {
         let _ = tokio::fs::remove_file(&part).await;
         let _ = tokio::fs::remove_file(dest).await;
         return Err(UpdateError::VerificationFailed("SHA-256 mismatch".into()));
@@ -96,83 +90,18 @@ async fn transfer(
     cancel: &CancellationToken,
     on_progress: &mut (dyn FnMut(DownloadProgress) + Send),
 ) -> Result<(), UpdateError> {
-    let mut builder = client.get(request.url).header(USER_AGENT, user_agent());
-    if have > 0 {
-        builder = builder.header(RANGE, format!("bytes={have}-"));
-    }
-    let response = send(builder, cancel).await?;
+    let response = send(download::request_from(client, request.url, have), cancel).await?;
     // The part already holds the whole file: verification decides whether it is the right one.
     if have > 0 && response.status().as_u16() == 416 {
         return Ok(());
     }
     check_status(&response)?;
-    // A server that ignores the range answers 200 with the whole file: start over.
-    let (mut file, start) = if have > 0 && response.status().as_u16() == 206 {
-        (tokio::fs::OpenOptions::new().append(true).open(part).await?, have)
-    } else {
-        (tokio::fs::File::create(part).await?, 0)
+    let mut report = |progress: Progress| {
+        on_progress(DownloadProgress {
+            done: progress.done,
+            total: expected_size.or(progress.total).unwrap_or(0),
+            bytes_per_sec: progress.bytes_per_sec as u64,
+        });
     };
-    let total = expected_size.or_else(|| response.content_length().map(|len| len + start)).unwrap_or(0);
-    let mut stream = response.bytes_stream();
-    let started = Instant::now();
-    let mut last_report = started;
-    let mut done = start;
-    loop {
-        let next = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                file.flush().await?;
-                return Err(UpdateError::Cancelled);
-            }
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = next else { break };
-        let chunk = match chunk {
-            Ok(chunk) => chunk,
-            Err(e) => {
-                file.flush().await?;
-                return Err(UpdateError::Network(e.to_string()));
-            }
-        };
-        file.write_all(&chunk).await?;
-        done += chunk.len() as u64;
-        if last_report.elapsed() >= PROGRESS_INTERVAL {
-            last_report = Instant::now();
-            on_progress(progress(done, start, total, started));
-        }
-    }
-    file.flush().await?;
-    on_progress(progress(done, start, total, started));
-    Ok(())
-}
-
-fn progress(done: u64, start: u64, total: u64, started: Instant) -> DownloadProgress {
-    let secs = started.elapsed().as_secs_f64().max(0.001);
-    DownloadProgress { done, total, bytes_per_sec: ((done - start) as f64 / secs) as u64 }
-}
-
-async fn hash_matches(path: &Path, want: &str, cancel: &CancellationToken) -> Result<bool, UpdateError> {
-    let path = path.to_owned();
-    let hashing = tokio::task::spawn_blocking(move || sha256_file(&path));
-    let actual = tokio::select! {
-        biased;
-        _ = cancel.cancelled() => return Err(UpdateError::Cancelled),
-        result = hashing => result.map_err(|e| UpdateError::Io(e.to_string()))??,
-    };
-    Ok(actual.eq_ignore_ascii_case(want))
-}
-
-fn sha256_file(path: &Path) -> std::io::Result<String> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(download::transfer(response, part, have, cancel, &mut report).await?)
 }

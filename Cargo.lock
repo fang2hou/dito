@@ -2352,7 +2352,6 @@ dependencies = [
  "dito-core",
  "dito-local",
  "dito-testkit",
- "futures-util",
  "hex",
  "libc",
  "reqwest",

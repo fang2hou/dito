@@ -20,9 +20,6 @@ serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 reqwest.workspace = true
-futures-util.workspace = true
-sha2.workspace = true
-hex.workspace = true
 async-trait.workspace = true
 tracing.workspace = true
 libc.workspace = true
@@ -31,4 +28,6 @@ libc.workspace = true
 dito-core = { path = "../dito-core", features = ["test-support"] }
 dito-local = { path = ".", features = ["test-support"] }
 dito-testkit = { path = "../dito-testkit" }
+hex.workspace = true
+sha2.workspace = true
 tempfile.workspace = true

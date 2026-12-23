@@ -6,6 +6,9 @@
 use std::time::Duration;
 
 use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
+
+use crate::download::{self, DownloadError};
 
 const AVATAR_HOST: &str = "avatars.githubusercontent.com";
 const AVATAR_TIMEOUT: Duration = Duration::from_secs(15);
@@ -108,22 +111,16 @@ pub enum AvatarError {
     #[error("avatar URL is not on {AVATAR_HOST}")]
     Disallowed,
     #[error("avatar request failed: {0}")]
-    Http(#[from] reqwest::Error),
+    Download(#[from] DownloadError),
     #[error("avatar request answered {0}")]
     Status(reqwest::StatusCode),
-    #[error("avatar is larger than {AVATAR_MAX_BYTES} bytes")]
-    TooLarge,
     #[error("avatar is not a PNG, JPEG, GIF or WebP image")]
     UnknownFormat,
 }
 
 /// No redirects: the avatar host answers directly, and a redirect could lead off it.
 pub fn avatar_http_client() -> Result<reqwest::Client, reqwest::Error> {
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(AVATAR_TIMEOUT)
-        .user_agent(crate::updater::client::user_agent())
-        .build()
+    download::client_builder().redirect(reqwest::redirect::Policy::none()).timeout(AVATAR_TIMEOUT).build()
 }
 
 /// Sends nothing but the GET of the avatar itself: no cookies, tokens or user data.
@@ -131,20 +128,12 @@ pub async fn fetch_avatar(client: &reqwest::Client, url: &str) -> Result<(Avatar
     if !is_allowed_avatar_url(url) {
         return Err(AvatarError::Disallowed);
     }
-    let mut response = client.get(url).send().await?;
+    let cancel = CancellationToken::new();
+    let response = download::send(client.get(url), &cancel).await?;
     if !response.status().is_success() {
         return Err(AvatarError::Status(response.status()));
     }
-    if response.content_length().is_some_and(|len| len > AVATAR_MAX_BYTES as u64) {
-        return Err(AvatarError::TooLarge);
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if bytes.len() + chunk.len() > AVATAR_MAX_BYTES {
-            return Err(AvatarError::TooLarge);
-        }
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = download::read_capped(response, AVATAR_MAX_BYTES, &cancel).await?;
     let format = AvatarFormat::sniff(&bytes).ok_or(AvatarError::UnknownFormat)?;
     Ok((format, bytes))
 }

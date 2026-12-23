@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dito_core::config::{ConfigStore, HfEndpoint, default_data_dir};
+use dito_core::download::{DownloadError, client_builder};
 use dito_core::trace_log;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -254,12 +255,7 @@ impl ModelManager {
         manifest_url: Option<String>,
         hf_origin: String,
     ) -> Self {
-        let client = reqwest::Client::builder()
-            .user_agent("dito/0.1")
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .read_timeout(std::time::Duration::from_secs(30))
-            .build()
-            .expect("reqwest client");
+        let client = client_builder().build().expect("reqwest client");
         let (tx, _) = watch::channel(Arc::new(BTreeMap::new()));
         let m = Self {
             inner: Arc::new(Inner {
@@ -558,7 +554,7 @@ impl ModelManager {
                 *cache = Some((Instant::now(), manifest.clone()));
                 Ok(Some(manifest))
             }
-            Err(ManifestError::Cancelled) => Err(DlError::Cancelled),
+            Err(ManifestError::Download(DownloadError::Cancelled)) => Err(DlError::Cancelled),
             Err(error) => {
                 tracing::warn!("could not refresh model download URLs from {url}: {error}");
                 trace_log!(url, %error, "model URL manifest unavailable, using bundled URLs");

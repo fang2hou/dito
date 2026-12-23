@@ -7,6 +7,7 @@ pub mod command;
 pub mod config;
 pub mod contributors;
 pub mod controller;
+pub mod download;
 pub mod error;
 pub mod factory;
 pub mod health;
