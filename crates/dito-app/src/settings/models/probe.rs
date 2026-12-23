@@ -114,7 +114,7 @@ impl ModelsPage {
             }
             "use-model" => {
                 if let Tab::Role(role) = self.tab {
-                    self.use_model(role, arg);
+                    self.select_local_model(role, arg);
                 }
             }
             "vad" => self.show_vad(cx),

@@ -1,9 +1,6 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dito_core::factory::LocalBackend;
-use dito_core::health::EngineStatus;
 use dito_core::i18n::{Lang, Tr};
 use dito_platform::hotkey::dictation_shortcut;
 use dito_platform::{HotkeyService, Permission, Status, permissions};
@@ -64,7 +61,7 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
         st.hotkeys.set_service(None);
     }
     retry_hotkeys_when_allowed(st.clone(), cx);
-    autostart_local_models(&st);
+    st.rt.spawn(crate::services::follow_local_models(st.local.clone(), st.cfg.subscribe()));
     crate::services::follow_chat_model(&st);
     follow_shortcuts(&st);
     open_tools_on_press(&st, cx);
@@ -249,27 +246,6 @@ fn open_tools_on_press(st: &Arc<AppState>, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// A model the user stopped by hand stays stopped: only newly selected ones start.
-fn autostart_local_models(st: &Arc<AppState>) {
-    let (local, mut cfg) = (st.local.clone(), st.cfg.subscribe());
-    st.rt.spawn(async move {
-        let mut started = BTreeSet::new();
-        loop {
-            let wanted = cfg.borrow_and_update().local_models_in_use();
-            for id in wanted.difference(&started) {
-                if local.status(id) == EngineStatus::Stopped {
-                    let (local, id) = (local.clone(), id.clone());
-                    tokio::spawn(async move { local.warm(&id).await });
-                }
-            }
-            started = wanted;
-            if cfg.changed().await.is_err() {
-                break;
-            }
-        }
-    });
 }
 
 /// The event tap cannot be created until the user grants permission in System Settings, while the app runs. Nothing

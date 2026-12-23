@@ -97,7 +97,6 @@ impl Generation {
         };
         let (stop_wait, done_slot) = (stop.clone(), done.clone());
         st.rt.spawn(async move {
-            let _busy = crate::services::chat_reply_started(&task.st);
             let finished = task.run(&stop_wait).await;
             let stored = task.st.store.finish_chat_message(
                 message_id,
