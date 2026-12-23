@@ -1,7 +1,6 @@
 //! One Core Audio stream: opening it, and the thread it lives on.
 
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, StreamTrait};
@@ -9,6 +8,17 @@ use cpal::{Device, Sample, SampleFormat};
 use dito_core::controller::RecorderError;
 
 pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How [`keep_current`] looks after a stream.
+pub(crate) struct Pace {
+    /// Between two looks at a running stream.
+    pub(crate) check: Duration,
+    /// Between two tries to open another one: a Bluetooth device is not ready the moment it becomes the default, and a
+    /// lost one may still be listed for a moment.
+    pub(crate) retry: Duration,
+    /// Failed tries in a row before it gives up; `None` goes on until it is stopped.
+    pub(crate) tries: Option<u32>,
+}
 
 /// Why Core Audio stopped a stream, set from its error callback.
 pub(crate) type Ended = Arc<Mutex<Option<String>>>;
@@ -21,7 +31,8 @@ pub(crate) fn device_error(error: impl std::fmt::Display) -> RecorderError {
 /// waiting for it: Core Audio may keep it opening a stream for a long time.
 pub(crate) struct StreamThread {
     stop: mpsc::Sender<()>,
-    thread: JoinHandle<()>,
+    /// Disconnects once the stream is closed.
+    closed: mpsc::Receiver<()>,
 }
 
 impl StreamThread {
@@ -35,27 +46,60 @@ impl StreamThread {
     ) -> Result<Self, RecorderError> {
         let (stop, stopped) = mpsc::channel();
         let (ready, is_ready) = mpsc::channel();
-        let thread = std::thread::Builder::new().name(name.into()).spawn(move || match open() {
-            Ok(stream) => {
-                let _ = ready.send(Ok(()));
-                keep(stream, &stopped);
+        let (closing, closed) = mpsc::channel();
+        std::thread::Builder::new().name(name.into()).spawn(move || {
+            let _closing = closing;
+            match open() {
+                Ok(stream) => {
+                    let _ = ready.send(Ok(()));
+                    keep(stream, &stopped);
+                }
+                Err(error) => drop(ready.send(Err(error))),
             }
-            Err(error) => drop(ready.send(Err(error))),
         })?;
         is_ready.recv_timeout(timeout).unwrap_or(Err(RecorderError::OpenTimeout))?;
-        Ok(Self { stop, thread })
+        Ok(Self { stop, closed })
     }
 
-    /// Returns once the stream is closed.
+    /// Returns once the stream is closed, or after [`OPEN_TIMEOUT`] when the thread is stuck opening another one.
     pub(crate) fn close(self) {
         drop(self.stop);
-        let _ = self.thread.join();
+        let _ = self.closed.recv_timeout(OPEN_TIMEOUT);
     }
 }
 
 /// Holds a stream until `stop` disconnects.
 pub(crate) fn hold<S>(_stream: S, stop: &mpsc::Receiver<()>) {
     let _ = stop.recv();
+}
+
+/// Opens `stream` again whenever it is no longer current, until `stop` closes. Returns why it gave up, if it did.
+pub(crate) fn keep_current<S>(
+    stop: &mpsc::Receiver<()>,
+    pace: &Pace,
+    stream: S,
+    is_current: impl Fn(&S) -> bool,
+    mut open: impl FnMut() -> Result<S, RecorderError>,
+) -> Option<RecorderError> {
+    let (mut stream, mut failures) = (Some(stream), 0);
+    while let Err(mpsc::RecvTimeoutError::Timeout) =
+        stop.recv_timeout(if stream.is_some() { pace.check } else { pace.retry })
+    {
+        if stream.as_ref().is_some_and(&is_current) {
+            continue;
+        }
+        drop(stream.take());
+        match open() {
+            Ok(opened) => (stream, failures) = (Some(opened), 0),
+            Err(error) => {
+                failures += 1;
+                if Some(failures) == pace.tries {
+                    return Some(error);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Starts an input stream in `config` that hands over mono samples. For an output device, Core Audio records what it
@@ -130,7 +174,44 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+
+    /// Runs `keep_current` over numbered streams, from 0. `current` says which are still current, `opens` answers each
+    /// open in turn, and the stop comes with the first look at a current stream, so opening after that one fails.
+    fn keep(tries: Option<u32>, current: impl Fn(&u32) -> bool, opens: Vec<Option<u32>>) -> Option<String> {
+        const EVERY: Duration = Duration::from_millis(1);
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (stop, opens) = (RefCell::new(Some(stop)), RefCell::new(opens.into_iter()));
+        let is_current = |stream: &u32| {
+            let current = current(stream);
+            if current {
+                stop.take();
+            }
+            current
+        };
+        let open = || {
+            let next = opens.borrow_mut().next().expect("no further open is expected");
+            next.ok_or(RecorderError::NoInputDevice)
+        };
+        let lost = keep_current(&stopped, &Pace { check: EVERY, retry: EVERY, tries }, 0, is_current, open);
+        assert_eq!(opens.borrow().len(), 0, "an expected open did not happen");
+        lost.map(|error| error.to_string())
+    }
+
+    #[test]
+    fn only_a_stream_that_is_no_longer_current_is_opened_again() {
+        assert_eq!(keep(Some(5), |_| true, vec![]), None);
+        assert_eq!(keep(Some(5), |stream| *stream == 3, vec![Some(1), Some(2), Some(3)]), None);
+    }
+
+    #[test]
+    fn a_device_that_takes_a_moment_is_waited_for_and_one_that_never_opens_is_lost() {
+        let second_try = vec![None, None, None, None, Some(1), None, None, None, None, Some(2)];
+        assert_eq!(keep(Some(5), |stream| *stream == 2, second_try), None);
+        assert_eq!(keep(Some(5), |_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
+    }
 
     /// Its drop says that the stream was closed.
     struct Stream(mpsc::Sender<()>);

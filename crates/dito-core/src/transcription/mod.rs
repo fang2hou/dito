@@ -5,6 +5,7 @@
 
 mod context;
 mod energy_vad;
+mod engines;
 mod live;
 mod paragraphs;
 mod prompt;

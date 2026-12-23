@@ -17,19 +17,23 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
+use super::engines::CurrentEngines;
 use super::live::{Hearing, LiveText};
 use super::paragraphs::{self, Paragraph, Paragrapher};
-use super::prompt::{CONTEXT_PARAGRAPHS, ContextParagraph, build_prompt, worth_polishing};
+use super::prompt::{CONTEXT_PARAGRAPHS, ContextParagraph, build_prompt, repeats_context_tag, worth_polishing};
 use super::recognizer::{Job, Recognized, Recognizer, Utterance};
 use super::source::{SourceEvent, detect};
 use super::wordbook::SessionWordbook;
 use super::{AudioSource, LiveAudio, LiveInput, Sources, Speaker, VoiceDetectors};
 use crate::config::ConfigStore;
+use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
 use crate::i18n::{Lang, Tr};
+use crate::pipeline::{ResolvedModel, polish_prompt};
 use crate::prompts::fence;
 use crate::provider::{TextModel, TextRequest};
 use crate::store::Store;
+use crate::surrounding::Surrounding;
 
 const IDLE_TICK: Duration = Duration::from_millis(250);
 
@@ -237,7 +241,7 @@ fn set_paused(status: &Status, paused: &AtomicBool, pause: bool) {
 
 const NO_SOURCES: Sources = Sources { system: false, microphone: false };
 
-/// What reconciling the open streams with the wanted sources needs from the session.
+/// What opening the streams, and reconciling the open ones with the wanted sources, needs from the session.
 struct Streams<'a> {
     deps: &'a TranscriptionDeps,
     session_start: Instant,
@@ -253,7 +257,7 @@ impl Streams<'_> {
     /// source that was lost or would not open is turned off while another stream records. With nothing left open,
     /// the session pauses, keeps `wanted` as the toggles show it, and holds those sources back until the resume
     /// instead of retrying them on every tick. Returns the open sources.
-    fn reconcile(
+    async fn reconcile(
         &self,
         open: &mut Vec<(AudioSource, Box<dyn LiveInput>)>,
         wanted: &mut Sources,
@@ -288,7 +292,7 @@ impl Streams<'_> {
                 continue;
             }
             let generation = generations.next(source);
-            match open_source(self.deps, source, speaker, self.session_start, heard, generation, self.paused) {
+            match self.open_source(source, speaker, heard, generation).await {
                 Ok((input, tap)) => {
                     open.push((source, input));
                     taps.push(tap);
@@ -319,6 +323,48 @@ impl Streams<'_> {
             _ => false,
         });
         open_sources(open)
+    }
+
+    /// Opens one source's stream and starts the thread that cuts it into utterances. Creating the detector and opening
+    /// the stream can take seconds, so both run off the async threads.
+    async fn open_source(
+        &self,
+        source: AudioSource,
+        speaker: Speaker,
+        heard: &mpsc::UnboundedSender<SourceEvent>,
+        generation: u64,
+    ) -> Result<(Box<dyn LiveInput>, Source), String> {
+        let (audio, detectors) = (self.deps.audio.clone(), self.deps.detectors.clone());
+        let (gate, tx) = (self.paused.clone(), heard.clone());
+        let (session_start, lang) = (self.session_start, self.lang);
+        let open = move || {
+            let detector = detectors.create()?;
+            // Stamped on the audio thread: the detector thread may fall behind, and its clock would then see gaps
+            // that are only a backlog.
+            let (chunk_tx, chunk_rx) = std_mpsc::channel::<(Instant, Vec<f32>)>();
+            let on_chunk = Box::new(move |chunk: &[f32]| {
+                // A paused session hears nothing: the frame is dropped before it reaches the detector.
+                if gate.load(Ordering::Relaxed) {
+                    return;
+                }
+                let _ = chunk_tx.send((Instant::now(), chunk.to_vec()));
+            });
+            let input = audio.open(source, on_chunk).map_err(|e| {
+                tracing::warn!("transcription: the {source:?} stream could not be opened: {e}");
+                match source {
+                    AudioSource::Microphone => lang.tr(Tr::TranscriptionAudioOpenFailed).to_owned(),
+                    AudioSource::System => e.to_string(),
+                }
+            })?;
+            let speaking = Arc::new(AtomicBool::new(false));
+            let flag = speaking.clone();
+            let thread = std::thread::Builder::new()
+                .name("dito-transcription-vad".into())
+                .spawn(move || detect(detector, chunk_rx, speaker, session_start, generation << 32, &flag, &tx))
+                .map_err(|e| e.to_string())?;
+            Ok((input, Source { speaker, speaking, thread }))
+        };
+        tokio::task::spawn_blocking(open).await.map_err(|e| e.to_string())?
     }
 }
 
@@ -391,43 +437,6 @@ fn on(sources: Sources, source: AudioSource) -> bool {
     }
 }
 
-/// Opens one source's stream and starts the thread that cuts it into utterances.
-fn open_source(
-    deps: &TranscriptionDeps,
-    source: AudioSource,
-    speaker: Speaker,
-    session_start: Instant,
-    heard: &mpsc::UnboundedSender<SourceEvent>,
-    generation: u64,
-    paused: &Arc<AtomicBool>,
-) -> Result<(Box<dyn LiveInput>, Source), String> {
-    let detector = deps.detectors.create()?;
-    // Stamped on the audio thread: the detector thread may fall behind, and its clock would then see gaps
-    // that are only a backlog.
-    let (chunk_tx, chunk_rx) = std_mpsc::channel::<(Instant, Vec<f32>)>();
-    let gate = paused.clone();
-    let input = deps
-        .audio
-        .open(
-            source,
-            Box::new(move |chunk| {
-                // A paused session hears nothing: the frame is dropped before it reaches the detector.
-                if gate.load(Ordering::Relaxed) {
-                    return;
-                }
-                let _ = chunk_tx.send((Instant::now(), chunk.to_vec()));
-            }),
-        )
-        .map_err(|e| e.to_string())?;
-    let speaking = Arc::new(AtomicBool::new(false));
-    let (flag, tx) = (speaking.clone(), heard.clone());
-    let thread = std::thread::Builder::new()
-        .name("dito-transcription-vad".into())
-        .spawn(move || detect(detector, chunk_rx, speaker, session_start, generation << 32, &flag, &tx))
-        .map_err(|e| e.to_string())?;
-    Ok((input, Source { speaker, speaking, thread }))
-}
-
 async fn record(
     deps: &TranscriptionDeps,
     sources: Sources,
@@ -438,12 +447,9 @@ async fn record(
     paused: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let cfg = deps.config.get();
-    let asr = deps.engines.transcriber(&cfg).await.map_err(|e| e.to_string())?;
-    let polisher = match deps.engines.text_model(&cfg).await {
-        Ok(p) => p.map(Ok),
-        Err(e) => Some(Err(e.to_string())),
-    };
-    let titler = polisher.as_ref().and_then(|p| p.as_ref().ok().cloned()).filter(|_| cfg.transcription.auto_title);
+    let engines = Arc::new(CurrentEngines::new(deps.engines.clone(), deps.config.clone()));
+    // Speech that nothing can recognize is not recorded. The engine itself is asked for again by every utterance.
+    engines.transcriber().await.1.map_err(|e| e.to_string())?;
     let wordbook = Arc::new(SessionWordbook::load(deps.store.clone(), cfg.wordbook_for_polish));
     let mut wanted = Vec::new();
     for (source, speaker) in SOURCES {
@@ -459,13 +465,14 @@ async fn record(
     }
 
     let session_start = Instant::now();
+    let streams = Streams { deps, session_start, paused, status, lang: cfg.general.lang() };
     let (heard_tx, mut heard_rx) = mpsc::unbounded_channel::<SourceEvent>();
     let mut generations = Generations::default();
     let mut opened = Vec::new();
     let mut taps = Vec::new();
     for (source, speaker) in wanted {
         let generation = generations.next(source);
-        let (input, tap) = open_source(deps, source, speaker, session_start, &heard_tx, generation, paused)?;
+        let (input, tap) = streams.open_source(source, speaker, &heard_tx, generation).await?;
         opened.push((source, input));
         taps.push(tap);
     }
@@ -495,17 +502,19 @@ async fn record(
 
     let (job_tx, job_rx) = mpsc::unbounded_channel::<Job>();
     let (text_tx, mut text_rx) = mpsc::unbounded_channel::<Recognized>();
-    let recognizer = Recognizer {
-        asr,
-        language: cfg.general.preferred_language.code().map(str::to_string),
-        wordbook: wordbook.clone(),
-    };
+    let recognizer = Recognizer { engines: engines.clone(), wordbook: wordbook.clone() };
     let recognizer = tokio::spawn(recognizer.run(job_rx, text_tx));
     let (polish_tx, polish_rx) = mpsc::unbounded_channel::<Closed>();
     // Read per paragraph: the user may turn the second source on or off while the session runs.
     let labelled = Arc::new(AtomicBool::new(held.both()));
-    let polish_task =
-        tokio::spawn(polish_loop(deps.store.clone(), polisher, wordbook, labelled.clone(), polish_rx, status.clone()));
+    let polish_task = tokio::spawn(polish_loop(
+        deps.store.clone(),
+        engines.clone(),
+        wordbook,
+        labelled.clone(),
+        polish_rx,
+        status.clone(),
+    ));
     let mut session = Session {
         store: &deps.store,
         id,
@@ -530,7 +539,6 @@ async fn record(
     let mut sources_open = true;
     let mut tick = tokio::time::interval(IDLE_TICK);
     let mut stopped = None;
-    let streams = Streams { deps, session_start, paused, status, lang: cfg.general.lang() };
     let note_sources = |union: &mut Sources, now: Sources| {
         let ever = Sources { system: union.system || now.system, microphone: union.microphone || now.microphone };
         if ever != *union {
@@ -559,7 +567,9 @@ async fn record(
                 }
                 wanted = *source_rx.borrow_and_update();
                 let (Some(open), Some(heard)) = (inputs.as_mut(), heard.as_ref()) else { continue };
-                let now = streams.reconcile(open, &mut wanted, &mut held_back, heard, &mut taps, &mut generations);
+                let now = streams
+                    .reconcile(open, &mut wanted, &mut held_back, heard, &mut taps, &mut generations)
+                    .await;
                 note_sources(&mut union, now);
             }
             event = heard_rx.recv(), if sources_open => {
@@ -594,7 +604,9 @@ async fn record(
             }
             _ = tick.tick() => {
                 if let (Some(open), Some(heard)) = (inputs.as_mut(), heard.as_ref()) {
-                    let now = streams.reconcile(open, &mut wanted, &mut held_back, heard, &mut taps, &mut generations);
+                    let now = streams
+                        .reconcile(open, &mut wanted, &mut held_back, heard, &mut taps, &mut generations)
+                        .await;
                     note_sources(&mut union, now);
                 }
                 let now_ms = session_start.elapsed().as_millis() as u64;
@@ -617,9 +629,8 @@ async fn record(
     session.publish(true);
     drop(session);
     let _ = polish_task.await;
-    if let Some(model) = titler {
-        let system = title_system_prompt(cfg.transcription.title_instruction(), cfg.general.lang());
-        name_untitled(&deps.store, model.as_ref(), &system, id, status).await;
+    if deps.config.get().transcription.auto_title {
+        name_untitled(&deps.store, &engines, id, status).await;
     }
     for source in taps {
         let _ = tokio::task::spawn_blocking(move || source.thread.join()).await;
@@ -721,7 +732,7 @@ impl Session<'_> {
             Some(id) => self.store.extend_paragraph(id, start_ms, end_ms, &p.text).map(|()| id),
             None => self.store.add_paragraph(self.id, p.speaker, start_ms, end_ms, &p.text),
         };
-        self.open_id = stored.inspect_err(|e| tracing::warn!("could not store a paragraph: {e}")).ok();
+        self.open_id = stored.inspect_err(|e| report_store_error(self.status, e)).ok();
     }
 
     /// The first paragraph a push closes is the one already stored as open; later ones get rows of their own. A closed
@@ -730,12 +741,19 @@ impl Session<'_> {
         self.store_open(&p);
         if let Some(id) = self.open_id.take() {
             if let Err(e) = self.store.set_paragraph_polishing(id) {
-                tracing::warn!("could not store a paragraph: {e}");
+                report_store_error(self.status, &e);
             }
             let _ = self.polish_tx.send(Closed { id, speaker: p.speaker, text: p.text, lang: p.lang });
             self.closed += 1;
         }
     }
+}
+
+/// The store is the only place a paragraph goes to, so the user is told when it refuses one.
+fn report_store_error(status: &Status, error: &impl std::fmt::Display) {
+    tracing::warn!("could not store a paragraph: {error}");
+    let line = ProviderError::new(ErrorKind::Other, error.to_string()).to_string();
+    status.send_modify(|s| s.error = Some(line));
 }
 
 /// A generated title reads only the beginning of a long meeting, where its subject is usually named.
@@ -757,9 +775,9 @@ fn title_system_prompt(instruction: &str, ui_lang: Lang) -> String {
     )
 }
 
-/// Names a meeting the user left untitled. Any failure leaves it untitled, and a title the user typed while the model
-/// was writing is never replaced.
-async fn name_untitled(store: &Store, model: &dyn TextModel, system: &str, id: i64, status: &Status) {
+/// Names a meeting the user left untitled. The text model is asked for only when there is something to name. Any failure
+/// leaves it untitled, and a title the user typed while the model was writing is never replaced.
+async fn name_untitled(store: &Store, engines: &CurrentEngines, id: i64, status: &Status) {
     let untitled = || matches!(store.get_transcript(id), Ok(Some(t)) if t.summary.title.trim().is_empty());
     let Ok(Some(transcript)) = store.get_transcript(id) else { return };
     if !transcript.summary.title.trim().is_empty() {
@@ -770,9 +788,16 @@ async fn name_untitled(store: &Store, model: &dyn TextModel, system: &str, id: i
         return;
     }
     let user = fence(&input);
-    let request = TextRequest { system, examples: &[], text: &user };
-    let reply = match tokio::time::timeout(TITLE_TIMEOUT, model.polish(&request)).await {
-        Ok(Ok(reply)) => reply,
+    let write = async {
+        let (cfg, model) = engines.text_model().await;
+        let Some(model) = model? else { return Ok(None) };
+        let system = title_system_prompt(cfg.transcription.title_instruction(), cfg.general.lang());
+        model.polish(&TextRequest { system: &system, examples: &[], text: &user }).await.map(Some)
+    };
+    let written: Result<ProviderResult<Option<String>>, _> = tokio::time::timeout(TITLE_TIMEOUT, write).await;
+    let reply = match written {
+        Ok(Ok(Some(reply))) => reply,
+        Ok(Ok(None)) => return,
         Ok(Err(e)) => return tracing::warn!("could not name transcript {id}: {e}"),
         Err(_) => return tracing::warn!("naming transcript {id} timed out"),
     };
@@ -818,7 +843,7 @@ fn clean_title(reply: &str) -> Option<String> {
 /// polished text is restored with the wordbook's spoken forms in the language the engine reported for the paragraph.
 async fn polish_loop(
     store: Arc<Store>,
-    polisher: Option<Result<Arc<dyn TextModel>, String>>,
+    engines: Arc<CurrentEngines>,
     wordbook: Arc<SessionWordbook>,
     labelled: Arc<AtomicBool>,
     mut rx: mpsc::UnboundedReceiver<Closed>,
@@ -827,29 +852,21 @@ async fn polish_loop(
     let mut context: VecDeque<ContextParagraph> = VecDeque::new();
     while let Some(p) = rx.recv().await {
         let started = Instant::now();
-        let (text, error) = match &polisher {
-            None => (p.text.clone(), None),
-            _ if !worth_polishing(&p.text) => (p.text.clone(), None),
-            Some(Err(e)) => (p.text.clone(), Some(e.clone())),
-            Some(Ok(polisher)) => {
-                let wordbook = wordbook.current();
-                let labelled = labelled.load(Ordering::Relaxed);
-                let prompt = build_prompt(&p.text, context.make_contiguous(), labelled, &wordbook.polish_terms);
-                match polisher
-                    .polish(&TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user })
-                    .await
-                {
-                    Ok(out) if !out.trim().is_empty() => {
-                        (wordbook.forms.apply_for_lang(out.trim(), p.lang).into_owned(), None)
-                    }
-                    Ok(_) => (p.text.clone(), None),
-                    Err(e) => (p.text.clone(), Some(e.to_string())),
-                }
-            }
+        let wordbook = wordbook.current();
+        let polished = if worth_polishing(&p.text) {
+            let labelled = labelled.load(Ordering::Relaxed);
+            polish_paragraph(&engines, &p.text, context.make_contiguous(), labelled, &wordbook.polish_terms).await
+        } else {
+            Ok(None)
+        };
+        let (text, error) = match polished {
+            Ok(Some(text)) => (wordbook.forms.apply_for_lang(&text, p.lang).into_owned(), None),
+            Ok(None) => (p.text.clone(), None),
+            Err(e) => (p.text.clone(), Some(e.to_string())),
         };
         tracing::debug!("polished paragraph {} in {:?}", p.id, started.elapsed());
         if let Err(e) = store.finish_paragraph(p.id, &text, error.as_deref()) {
-            tracing::warn!("could not store a polished paragraph: {e}");
+            report_store_error(&status, &e);
         }
         status.send_modify(|s| s.revision += 1);
         context.push_back(ContextParagraph { speaker: p.speaker, text });
@@ -857,6 +874,49 @@ async fn polish_loop(
             context.pop_front();
         }
     }
+}
+
+/// Rejects an output with a tag of the meeting prompt. The check shared with dictation and commands does not know these
+/// tags, because there they can only be the user's own text.
+struct ParagraphModel(Arc<dyn TextModel>);
+
+#[async_trait::async_trait]
+impl TextModel for ParagraphModel {
+    async fn polish(&self, request: &TextRequest<'_>) -> ProviderResult<String> {
+        let output = self.0.polish(request).await?;
+        if repeats_context_tag(&output) {
+            return Err(ProviderError::retryable(ErrorKind::BadResponse, "polish output leaked its scaffold"));
+        }
+        Ok(output)
+    }
+
+    async fn preconnect(&self) {
+        self.0.preconnect().await;
+    }
+}
+
+/// `None` while polishing is off. The paragraph is polished by one model: a second attempt uses the same one, also when
+/// the user stopped or replaced it meanwhile.
+async fn polish_paragraph(
+    engines: &CurrentEngines,
+    text: &str,
+    context: &[ContextParagraph],
+    labelled: bool,
+    terms: &[String],
+) -> ProviderResult<Option<String>> {
+    let (cfg, model) = engines.text_model().await;
+    let Some(model) = model? else { return Ok(None) };
+    let plain = build_prompt(text, &[], labelled, terms);
+    let contextual = (!context.is_empty()).then(|| {
+        let earlier: Vec<&str> = context.iter().map(|p| p.text.as_str()).collect();
+        (build_prompt(text, context, labelled, terms), Surrounding::Whole(earlier.join("\n")))
+    });
+    let contextual = contextual.as_ref().map(|(prompt, earlier)| (prompt, earlier));
+    let resolved = ResolvedModel::Held(Arc::new(ParagraphModel(model)));
+    // Only a cancellation fails the outer result, and nothing cancels a paragraph.
+    polish_prompt(engines.engines.as_ref(), &cfg, &CancellationToken::new(), resolved, text, &plain, contextual)
+        .await
+        .unwrap_or(Ok(None))
 }
 
 #[cfg(test)]
@@ -868,7 +928,13 @@ mod tests {
     use crate::factory::FixedEngines;
     use crate::provider::mock::{MockTextModel, MockTranscriber};
     use crate::store::{ParagraphState, Speaker};
+    use crate::transcription::engines::tests::{StubModels, current};
     use crate::transcription::{ChunkSink, EnergyDetectors, LiveInput};
+
+    fn polishing_with(model: impl TextModel + 'static) -> Arc<CurrentEngines> {
+        let engines = FixedEngines::new(Arc::new(MockTranscriber::new("")), Arc::new(model));
+        Arc::new(CurrentEngines::new(Arc::new(engines), config()))
+    }
 
     #[tokio::test]
     async fn paragraph_editor_receives_speech_as_data_instead_of_a_request() {
@@ -893,7 +959,7 @@ mod tests {
         drop(tx);
         let status = Arc::new(watch::channel(TranscriptionStatus::default()).0);
         let wordbook = Arc::new(SessionWordbook::load(store.clone(), false));
-        polish_loop(store.clone(), Some(Ok(Arc::new(Editor))), wordbook, Arc::new(AtomicBool::new(false)), rx, status)
+        polish_loop(store.clone(), polishing_with(Editor), wordbook, Arc::new(AtomicBool::new(false)), rx, status)
             .await;
         let result = store.get_transcript(transcript).unwrap().unwrap();
         assert_eq!(result.paragraphs[0].raw, raw);
@@ -932,11 +998,100 @@ mod tests {
         store.add_word_entry("PR", &["pull request".to_string()], None, 1).unwrap();
         let wordbook = Arc::new(SessionWordbook::load(store.clone(), false));
         let labelled = Arc::new(AtomicBool::new(false));
-        polish_loop(store.clone(), Some(Ok(Arc::new(Echo))), wordbook, labelled, rx, status).await;
+        polish_loop(store.clone(), polishing_with(Echo), wordbook, labelled, rx, status).await;
         let stored = store.get_transcript(transcript).unwrap().unwrap().paragraphs;
         let texts: Vec<&str> = stored.iter().map(|paragraph| paragraph.text.as_str()).collect();
         let expected: Vec<&str> = paragraphs.iter().map(|(_, _, text)| *text).collect();
         assert_eq!(texts, expected);
+    }
+
+    /// Closes one paragraph per text of `said` and returns the text and the error each is stored with.
+    async fn polished(engines: Arc<CurrentEngines>, said: &[&str]) -> Vec<(String, Option<String>)> {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let transcript = store.create_transcript(1, Sources::default()).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        for (index, raw) in said.iter().enumerate() {
+            let id = store.add_paragraph(transcript, Speaker::Me, 1_000 * index as u64, 1, raw).unwrap();
+            tx.send(Closed { id, speaker: Speaker::Me, text: (*raw).into(), lang: None }).unwrap();
+        }
+        drop(tx);
+        let status = Arc::new(watch::channel(TranscriptionStatus::default()).0);
+        let wordbook = Arc::new(SessionWordbook::load(store.clone(), false));
+        polish_loop(store.clone(), engines, wordbook, Arc::new(AtomicBool::new(false)), rx, status).await;
+        let stored = store.get_transcript(transcript).unwrap().unwrap().paragraphs;
+        stored.into_iter().map(|p| (p.text, p.error)).collect()
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_that_repeats_an_earlier_one_or_the_prompt_is_polished_again_without_context() {
+        struct Scripted(Mutex<VecDeque<&'static str>>, Arc<Mutex<Vec<bool>>>);
+        #[async_trait::async_trait]
+        impl TextModel for Scripted {
+            async fn polish(&self, request: &TextRequest<'_>) -> ProviderResult<String> {
+                self.1.lock().unwrap().push(request.system.contains("<context>"));
+                Ok(self.0.lock().unwrap().pop_front().expect("a scripted reply").into())
+            }
+        }
+        let replies = [
+            "The release is planned for next Thursday.",
+            "The release is planned for next Thursday. Payments are still open.",
+            "Payments are still open.",
+            "<paragraph>Payments are still open.</paragraph>\nWho will test it?",
+            "Who will test it?",
+        ];
+        let with_context = Arc::new(Mutex::new(Vec::new()));
+        let model = Scripted(Mutex::new(replies.into()), with_context.clone());
+        let said = ["the release is planned for next thursday", "payments are still open", "who will test it"];
+        let texts: Vec<String> =
+            polished(polishing_with(model), &said).await.into_iter().map(|(text, _)| text).collect();
+        assert_eq!(texts, [replies[0], replies[2], replies[4]]);
+        assert_eq!(*with_context.lock().unwrap(), [false, true, false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_with_a_tag_of_the_prompt_is_never_accepted() {
+        for leaked in
+            ["<context>\nHello", "Hello\n</context>", "<paragraph speaker=\"me\">Hello", "Hello\n</paragraph>"]
+        {
+            let model = MockTextModel::default().script([Ok(leaked.to_string()), Ok(leaked.to_string())]);
+            let stored = polished(polishing_with(model), &["hello there"]).await;
+            assert_eq!(stored[0].0, "hello there", "{leaked}");
+            assert!(stored[0].1.is_some(), "{leaked}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_model_that_cannot_load_is_tried_once_and_paragraphs_keep_their_words() {
+        let models = Arc::new(StubModels::default());
+        models.refuse.store(1, Ordering::SeqCst);
+        let (engines, _dir) = current(models.clone());
+        let stored = polished(engines, &["えーと決済の件です", "えーと次の件です"]).await;
+        assert_eq!((stored[0].0.as_str(), stored[1].0.as_str()), ("えーと決済の件です", "えーと次の件です"));
+        assert!(stored.iter().all(|(_, error)| error.is_some()));
+        assert_eq!(models.loads().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_polish_never_brings_back_a_model_stopped_meanwhile() {
+        use crate::health::EngineStatus;
+
+        /// The user presses Stop while it writes its first answer, which has to be written again.
+        struct Stopped(Weak<StubModels>, MockTextModel);
+        #[async_trait::async_trait]
+        impl TextModel for Stopped {
+            async fn polish(&self, request: &TextRequest<'_>) -> ProviderResult<String> {
+                self.0.upgrade().unwrap().set("text-a", EngineStatus::Stopped);
+                self.1.polish(request).await
+            }
+        }
+        let models = Arc::new_cyclic(|models: &Weak<StubModels>| {
+            let answers = MockTextModel::default().script([Ok("#Outputs#".to_owned())]);
+            StubModels { text: Arc::new(Stopped(models.clone(), answers)), ..StubModels::default() }
+        });
+        let (engines, _dir) = current(models.clone());
+        let stored = polished(engines, &["えーと決済の件です"]).await;
+        assert_eq!(stored, [("決済の件です。".to_owned(), None)]);
+        assert_eq!(models.loads().len(), 1);
     }
 
     #[test]
@@ -963,12 +1118,38 @@ mod tests {
         let typed = store.create_transcript(2, Sources::default()).unwrap();
         store.add_paragraph(typed, Speaker::Others, 0, 1_000, "来週のリリース計画を確認します").unwrap();
         store.set_transcript_title(typed, "自分でつけた題").unwrap();
+        let empty = store.create_transcript(3, Sources::default()).unwrap();
         let model = MockTextModel::default().script([Ok("📋 リリース計画の確認".to_string())]);
-        name_untitled(&store, &model, "instruction", typed, &status).await;
-        assert_eq!(model.calls(), 0, "a titled meeting never reaches the model");
+        let models = Arc::new(StubModels { text: Arc::new(model), ..StubModels::default() });
+        let (engines, _dir) = current(models.clone());
+        name_untitled(&store, &engines, typed, &status).await;
+        name_untitled(&store, &engines, empty, &status).await;
+        assert!(models.loads().is_empty(), "a meeting with a title or without words never asks for the model");
         assert_eq!(store.get_transcript(typed).unwrap().unwrap().summary.title, "自分でつけた題");
-        name_untitled(&store, &model, "instruction", named, &status).await;
+        name_untitled(&store, &engines, named, &status).await;
         assert_eq!(store.get_transcript(named).unwrap().unwrap().summary.title, "📋 リリース計画の確認");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn naming_has_one_time_limit_and_leaves_a_slow_load_running() {
+        let store = Store::open_in_memory().unwrap();
+        let status = Arc::new(watch::channel(TranscriptionStatus::default()).0);
+        let id = store.create_transcript(1, Sources::default()).unwrap();
+        store.add_paragraph(id, Speaker::Others, 0, 1_000, "来週のリリース計画を確認します").unwrap();
+        let slow = MockTextModel::default().with_delay(TITLE_TIMEOUT * 2 / 3);
+        let load_time = TITLE_TIMEOUT * 2 / 3;
+        let models = Arc::new(StubModels { text: Arc::new(slow), load_time, ..StubModels::default() });
+        let (engines, _dir) = current(models.clone());
+        let started = tokio::time::Instant::now();
+        name_untitled(&store, &engines, id, &status).await;
+        assert_eq!(started.elapsed().as_secs(), TITLE_TIMEOUT.as_secs());
+        assert_eq!(store.get_transcript(id).unwrap().unwrap().summary.title, "");
+
+        let models = Arc::new(StubModels { load_time: TITLE_TIMEOUT * 2, ..StubModels::default() });
+        let (engines, _dir) = current(models.clone());
+        name_untitled(&store, &engines, id, &status).await;
+        tokio::time::sleep(TITLE_TIMEOUT * 2).await;
+        assert_eq!((models.loads().len(), models.abandoned.load(Ordering::SeqCst)), (1, 0));
     }
 
     /// Plays a script per source as soon as it opens, then stays open until dropped. A test can also push more
@@ -1104,6 +1285,59 @@ mod tests {
             assert_eq!(p.raw, "えーと決済の件です");
             assert!(!p.text.contains("えーと"), "polished: {}", p.text);
         }
+    }
+
+    #[tokio::test]
+    async fn a_failed_recognition_and_a_failed_polish_each_run_once_more() {
+        use crate::provider::{AsrRequest, Transcriber, Transcript};
+
+        /// Fails the first time it hears a clip, so words still being spoken never show and finished ones need a retry.
+        #[derive(Default)]
+        struct Flaky(Mutex<Vec<usize>>);
+        #[async_trait::async_trait]
+        impl Transcriber for Flaky {
+            async fn transcribe(&self, request: &AsrRequest<'_>) -> ProviderResult<Transcript> {
+                let (length, mut heard) = (request.clip.samples.len(), self.0.lock().unwrap());
+                if heard.contains(&length) {
+                    return Ok(Transcript { text: "えーと決済の件です".into(), language: None });
+                }
+                heard.push(length);
+                Err(ProviderError::new(ErrorKind::Timeout, "no answer"))
+            }
+        }
+
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let polisher = MockTextModel::default()
+            .script_provider([Err(ProviderError::retryable(ErrorKind::Network, "before response"))]);
+        let handle = spawn(TranscriptionDeps {
+            audio: ScriptedAudio::new(vec![(AudioSource::System, speech(1.0))]),
+            detectors: Arc::new(EnergyDetectors),
+            engines: Arc::new(FixedEngines::new(Arc::new(Flaky::default()), Arc::new(polisher))),
+            config: config(),
+            store: store.clone(),
+        });
+        handle.start(Sources { system: true, microphone: false });
+        let t = record_once(&handle, &store).await;
+        assert_eq!(t.paragraphs.len(), 1);
+        let p = &t.paragraphs[0];
+        assert_eq!((p.raw.as_str(), p.text.as_str()), ("えーと決済の件です", "決済の件です。"));
+        assert_eq!((p.state, p.error.as_deref()), (ParagraphState::Done, None));
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_the_store_refuses_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dito.db");
+        let store = Arc::new(Store::open(&path, 0).unwrap());
+        let full = "CREATE TRIGGER full BEFORE INSERT ON transcript_paragraphs
+             BEGIN SELECT RAISE(FAIL, 'disk is full'); END;";
+        rusqlite::Connection::open(&path).unwrap().execute_batch(full).unwrap();
+        let handle = spawn(demo_deps(ScriptedAudio::new(vec![(AudioSource::System, speech(1.0))]), store));
+        handle.start(Sources { system: true, microphone: false });
+        let refused = wait_until(&handle, |s| s.error.is_some()).await;
+        assert_eq!(ErrorKind::decode(refused.error.as_deref().unwrap()), Some((ErrorKind::Other, "disk is full")));
+        handle.stop();
+        wait_until(&handle, |s| s.state == SessionState::Idle).await;
     }
 
     #[tokio::test]
@@ -1286,7 +1520,7 @@ mod tests {
         });
         handle.start(Sources { system: true, microphone: true });
         let done = wait_until(&handle, |s| s.state == SessionState::Idle && s.error.is_some()).await;
-        assert!(done.error.unwrap().contains("no input device"));
+        assert_eq!(done.error.as_deref(), Some(config().get().general.lang().tr(Tr::TranscriptionAudioOpenFailed)));
         assert!(store.list_transcripts().unwrap().is_empty());
     }
 
