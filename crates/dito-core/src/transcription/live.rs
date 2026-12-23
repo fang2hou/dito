@@ -3,7 +3,8 @@
 //! paragraph that closed, so the view never sees words in two places or in none.
 
 use super::Speaker;
-use super::paragraphs::{Paragraph, join};
+use super::paragraphs::Paragraph;
+use crate::transcript::push_chunk;
 
 /// The paragraph still being heard for one speaker, as the page shows it.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,7 +129,7 @@ impl Hearing {
             };
             let e = &mut out[i];
             let mut whole = format!("{}{}", e.settled, e.unsettled);
-            join(&mut whole, &p.text);
+            push_chunk(&mut whole, &p.text);
             e.unsettled = whole.split_off(e.settled.len());
         }
         out
@@ -164,5 +165,23 @@ mod tests {
         assert!(h.busy(Speaker::Others) && !h.busy(Speaker::Me));
         assert!(h.dropped(Speaker::Others, 2));
         assert!(h.view(None).is_empty());
+    }
+
+    #[test]
+    fn heard_words_keep_their_space_after_the_settled_ones() {
+        let open = |text: &str| Paragraph {
+            speaker: Speaker::Others,
+            start_ms: 0,
+            end_ms: 3_000,
+            text: text.into(),
+            lang: None,
+        };
+        for (settled, heard, unsettled) in [("Сайн", "байна", " байна"), ("木曜です。", "テストは", "テストは")]
+        {
+            let mut h = Hearing::default();
+            h.partial(Speaker::Others, 1, 3_000, heard.into());
+            let [e] = &h.view(Some(&open(settled)))[..] else { panic!("one speaker") };
+            assert_eq!((e.settled.as_str(), e.unsettled.as_str()), (settled, unsettled));
+        }
     }
 }

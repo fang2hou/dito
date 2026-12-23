@@ -25,6 +25,10 @@ use crate::process::{cpu_time, footprint_bytes};
 use crate::runtime::{AsrRuntime, LlmRuntime, RuntimeLoader};
 use crate::runtime_error::RuntimeError;
 
+/// An embedded model cannot be interrupted while it loads, and a large one takes tens of seconds.
+const UNLOAD_LIMIT: Duration = Duration::from_secs(120);
+const UNLOAD_POLL: Duration = Duration::from_millis(25);
+
 #[derive(Clone)]
 enum Slot {
     Loading(Arc<AtomicBool>),
@@ -200,10 +204,25 @@ impl LocalEngines {
         }
     }
 
-    /// Unloads the model, then deletes its files. Blocking: a worker can take seconds to end.
+    /// Unloads the model, then deletes its files. Blocking: a load that was running and a worker take seconds to end.
     pub fn delete(&self, id: &str) -> Result<(), ManagerError> {
-        self.unload(id);
-        self.manager.delete(id)
+        self.delete_within(id, UNLOAD_LIMIT)
+    }
+
+    /// Deletes nothing while the model still loads or stops at the end of `limit`.
+    fn delete_within(&self, id: &str, limit: Duration) -> Result<(), ManagerError> {
+        let started = Instant::now();
+        loop {
+            self.unload(id);
+            if !self.slots.lock().expect("engine state mutex poisoned").contains_key(id) {
+                return self.manager.delete(id);
+            }
+            if started.elapsed() >= limit {
+                tracing::warn!("{id} was not deleted: it is still loading or stopping");
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+            }
+            std::thread::sleep(UNLOAD_POLL);
+        }
     }
 
     pub async fn restart(&self, id: &str) -> EngineStatus {
@@ -630,9 +649,9 @@ impl LocalBackend for LocalEngines {
 
 #[cfg(test)]
 mod tests {
-    use super::{mapped_weights_bytes, runtime_failure};
-    use crate::runtime_error::RuntimeError;
-    use dito_core::error::ErrorKind;
+    use super::*;
+    use crate::runtime::NoRuntime;
+    use dito_core::config::ConfigStore;
 
     #[test]
     fn a_cut_off_output_is_a_final_bad_response() {
@@ -642,6 +661,20 @@ mod tests {
         assert!(!truncated.is_retryable(), "the same budget would cut a retry at the same place");
         assert!(!runtime_failure(RuntimeError::Cancelled).is_retryable());
         assert!(!runtime_failure(RuntimeError::Engine("failed".into())).is_retryable());
+    }
+
+    #[test]
+    fn a_model_that_does_not_stop_in_time_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        config.update(|c| c.models_dir = Some(dir.path().join("models"))).unwrap();
+        let manager = ModelManager::new(config);
+        let id = manager.catalog()[0].id.clone();
+        std::fs::create_dir_all(manager.model_dir(&id)).unwrap();
+        let engines = LocalEngines::new(manager.clone(), Arc::new(NoRuntime));
+        engines.slots.lock().unwrap().insert(id.clone(), Slot::Stopping(Arc::default()));
+        assert!(matches!(engines.delete_within(&id, Duration::ZERO), Err(ManagerError::Io(_))));
+        assert!(manager.model_dir(&id).exists());
     }
 
     #[test]

@@ -9,7 +9,7 @@ fn main() {
     for d in list_input_devices() {
         println!("input device: {:<32} auto-probe by default: {}", d.name, d.auto_default);
     }
-    let cap = Capture::default();
+    let cap = Capture::new(Default::default);
     if let Err(e) = cap.start() {
         eprintln!("start failed: {e}");
         std::process::exit(1);

@@ -130,7 +130,6 @@ pub struct ModelManager {
 }
 
 const FREE_MARGIN: u64 = 200 * 1024 * 1024;
-const DOWNLOAD_LOCK: &str = ".download.lock";
 const MANIFEST_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// Where a file's candidates came from: the user's endpoint, if any, and the download-wide flag that it failed.
@@ -138,13 +137,6 @@ struct Route<'a> {
     endpoint: Option<&'a HfEndpoint>,
     fell_back: &'a AtomicBool,
     custom_host: &'a Mutex<Option<String>>,
-}
-
-fn remove_if_present(path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(path) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
 }
 
 /// Reports the percent, in steps of ten, each time a download first passes one after `start` bytes.
@@ -387,7 +379,11 @@ impl ModelManager {
             let total = spec.total_size();
             let started = Instant::now();
             trace_log!(model = %spec.id, files = spec.files.len(), total_bytes = total, "model download started");
-            let result = this.run_download(&spec, &cancel).await;
+            // Held until the files of a cancelled download are gone, so no other instance starts among them.
+            let (lock, result) = match this.wait_for_lock(&spec, &cancel).await {
+                Ok(lock) => (Some(lock), this.run_download(&spec, &cancel).await),
+                Err(e) => (None, Err(e)),
+            };
             let done_now = || match this.scan(&spec) {
                 ModelState::Paused { done, .. } => done,
                 ModelState::Installed => total,
@@ -405,7 +401,10 @@ impl ModelManager {
                 }
                 Err(DlError::Cancelled) => {
                     trace_log!(model = %spec.id, elapsed_ms, "model download cancelled");
-                    this.discard(&spec);
+                    if lock.is_some() {
+                        this.remove_files(&spec);
+                    }
+                    this.set(&spec.id, this.scan(&spec));
                 }
                 Err(e) => {
                     tracing::warn!("download of {} failed: {e}", spec.id);
@@ -421,16 +420,20 @@ impl ModelManager {
         Ok(())
     }
 
-    async fn run_download(&self, spec: &ModelSpec, cancel: &CancellationToken) -> Result<(), DlError> {
-        let dir = self.model_dir(&spec.id);
-        tokio::fs::create_dir_all(&dir).await?;
-        let lock = std::fs::File::options().create(true).append(true).open(dir.join(DOWNLOAD_LOCK))?;
+    /// Instances of the app that share a models folder take turns on a model through this file.
+    fn open_lock(&self, spec: &ModelSpec) -> std::io::Result<std::fs::File> {
+        std::fs::File::options().create(true).append(true).open(self.model_dir(&spec.id).join(".download.lock"))
+    }
+
+    async fn wait_for_lock(&self, spec: &ModelSpec, cancel: &CancellationToken) -> Result<std::fs::File, DlError> {
+        tokio::fs::create_dir_all(self.model_dir(&spec.id)).await?;
+        let lock = self.open_lock(spec)?;
         loop {
             if cancel.is_cancelled() {
                 return Err(DlError::Cancelled);
             }
             match lock.try_lock() {
-                Ok(()) => break,
+                Ok(()) => return Ok(lock),
                 Err(std::fs::TryLockError::WouldBlock) => tokio::select! {
                     _ = cancel.cancelled() => return Err(DlError::Cancelled),
                     _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
@@ -438,6 +441,10 @@ impl ModelManager {
                 Err(error) => return Err(DlError::Io(error.to_string())),
             }
         }
+    }
+
+    async fn run_download(&self, spec: &ModelSpec, cancel: &CancellationToken) -> Result<(), DlError> {
+        let dir = self.model_dir(&spec.id);
         if self.scan(spec) == ModelState::Installed {
             return Ok(());
         }
@@ -637,39 +644,18 @@ impl ModelManager {
         });
     }
 
-    /// Removes what Dito put in this model's folder, finished or partial, and nothing else in it.
-    fn remove_files(&self, spec: &ModelSpec) -> std::io::Result<()> {
+    /// Removes what a download put in this model's folder, finished or partial. Only for the holder of its lock.
+    fn remove_files(&self, spec: &ModelSpec) {
         let dir = self.model_dir(&spec.id);
         for f in &spec.files {
-            remove_if_present(&dir.join(&f.name))?;
-            remove_if_present(&dir.join(format!("{}.part", f.name)))?;
-        }
-        if !dir.exists() {
-            return Ok(());
-        }
-        let leftovers = spec.format.runtime().leftovers();
-        for entry in std::fs::read_dir(&dir)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if !leftovers.iter().any(|start| name.to_string_lossy().starts_with(start)) {
-                continue;
-            }
-            if entry.file_type()?.is_dir() {
-                std::fs::remove_dir_all(entry.path())?;
-            } else {
-                std::fs::remove_file(entry.path())?;
+            for name in [f.name.clone(), format!("{}.part", f.name)] {
+                if let Err(e) = std::fs::remove_file(dir.join(&name))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("could not remove {name} of the cancelled download of {}: {e}", spec.id);
+                }
             }
         }
-        Ok(())
-    }
-
-    /// Ends a cancelled download without its files. The state is read from the disk, so a file that could not be
-    /// removed still shows and can be cancelled again.
-    fn discard(&self, spec: &ModelSpec) {
-        if let Err(e) = self.remove_files(spec) {
-            tracing::warn!("could not remove the files of the cancelled download of {}: {e}", spec.id);
-        }
-        self.set(&spec.id, self.scan(spec));
     }
 
     /// Keeps the partial file so the download can resume.
@@ -681,7 +667,7 @@ impl ModelManager {
     }
 
     /// Removes everything the download has fetched so far, also the files that were already complete. A download that
-    /// finished before the cancel reached it stays installed.
+    /// finished meanwhile stays installed, and one that another instance is running keeps its files.
     pub fn cancel(&self, id: &str) {
         let jobs = self.inner.jobs.lock().expect("manager mutex poisoned");
         if let Some(j) = jobs.get(id) {
@@ -690,15 +676,19 @@ impl ModelManager {
             j.paused.store(false, Ordering::SeqCst);
             j.cancel.cancel();
         } else if !self.inner.moving.load(Ordering::SeqCst)
-            && !self.is_installed(id)
             && let Some(spec) = self.spec(id)
         {
-            self.discard(spec);
+            if let Ok(lock) = self.open_lock(spec)
+                && lock.try_lock().is_ok()
+                && self.scan(spec) != ModelState::Installed
+            {
+                self.remove_files(spec);
+            }
+            self.set(id, self.scan(spec));
         }
     }
 
-    /// Removes the model's files, and its folder unless something else is in it. The app deletes through
-    /// `LocalEngines::delete`, which unloads the model first.
+    /// Removes the model's folder. The app deletes through `LocalEngines::delete`, which unloads the model first.
     pub fn delete(&self, id: &str) -> Result<(), ManagerError> {
         let spec = self.spec(id).ok_or_else(|| ManagerError::UnknownModel(id.into()))?;
         // Held to the end, so a download cannot start among the files being removed.
@@ -710,8 +700,7 @@ impl ModelManager {
             return Err(ManagerError::FolderMoving);
         }
         let dir = self.model_dir(id);
-        let removed = self.remove_files(spec).and_then(|()| remove_if_present(&dir.join(DOWNLOAD_LOCK)));
-        let _ = std::fs::remove_dir(&dir);
+        let removed = if dir.exists() { std::fs::remove_dir_all(&dir) } else { Ok(()) };
         self.set(id, self.scan(spec));
         removed?;
         Ok(())

@@ -334,6 +334,32 @@ async fn deleting_a_running_model_unloads_it_before_its_files_go_and_a_new_downl
 }
 
 #[tokio::test]
+async fn deleting_waits_for_a_load_or_a_stop_that_is_still_running() {
+    for stopping in [false, true] {
+        let (engine, _dir, entered, release) = controlled_engine(stopping);
+        let file = engine.manager().model_dir("asr").join("f");
+        let running = engine.clone();
+        let busy = if stopping {
+            engine.warm("asr").await;
+            tokio::task::spawn_blocking(move || running.unload("asr"))
+        } else {
+            let task = tokio::spawn(async move { running.warm("asr").await });
+            tokio::task::yield_now().await;
+            task
+        };
+        entered.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let deleting = engine.clone();
+        let task = tokio::task::spawn_blocking(move || deleting.delete("asr"));
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!task.is_finished() && file.exists(), "stopping: {stopping}");
+        release.send(()).unwrap();
+        busy.await.unwrap();
+        task.await.unwrap().unwrap();
+        assert!(!file.exists());
+    }
+}
+
+#[tokio::test]
 async fn stopping_during_load_does_not_publish_the_finished_runtime() {
     let (engine, _dir, entered, release) = controlled_engine(false);
     let loading = engine.clone();
