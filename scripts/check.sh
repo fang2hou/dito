@@ -3,21 +3,20 @@
 #
 # Usage: ./scripts/check.sh {fast|full}   (always runs against the checkout that holds this script)
 #
-#   fast  cargo fmt --check, then one cargo test run over the crates that need no models or system
-#         services (lib tests, the mock-server integration tests, app unit tests, i18n coverage and
-#         the headless demo_run smoke test), then the Bedrock test on a single thread. Nothing here
-#         shows a window, takes focus or touches the menu bar.
-#   full  fast, plus compile checks (--all-targets) of the app with no features, with
-#         screenshots (which turns mock on), and with the default features (pulls dito-runtimes:
-#         needs cmake and the Xcode Metal toolchain).
+#   fast  cargo fmt --check, then one cargo test run over every crate without the native runtimes (lib
+#         tests, the mock-server integration tests, app unit tests, i18n coverage and the headless
+#         demo_run smoke test), then the Bedrock test on a single thread. Nothing here shows a
+#         window, takes focus or touches the menu bar.
+#   full  fast, plus compile checks (--all-targets) of the app with no features, with mock, and with
+#         the default features (pulls the native runtimes: needs cmake and the Xcode Metal toolchain).
 #
 # Not run here, see docs/IMPLEMENTATION.md (Testing): dito-platform --test keychain and --test loopback (ignored;
-# Keychain, Accessibility), dito-runtimes tests and examples (real models), screenshot rendering, clippy
+# Keychain, Accessibility), dito-runtimes regression tests and examples (real models), screenshot rendering, clippy
 # (mise run lint:rust) and release builds.
 #
 # Notes:
-#   - The integration test names in the cargo test command are listed explicitly; add every new
-#     integration test file to that list so it runs under fast checks.
+#   - Integration tests are listed by name, because bedrock needs a run of its own; a file missing
+#     from the list fails the check.
 #   - Steps run sequentially and all run even after a failure; the exit code is 1 if any failed.
 #   - Set CARGO_TARGET_DIR to share artifacts across worktrees.
 #   - The Apple runner override keeps cargo from launching test binaries through the signing path.
@@ -66,24 +65,25 @@ if [[ -n ${CARGO_TARGET_DIR:-} ]]; then
   echo "CARGO_TARGET_DIR: $CARGO_TARGET_DIR"
 fi
 
-# One invocation: cargo builds dito-core once per feature set, so splitting this up multiplies compile time.
-test_args=(
-  --locked
-  -p dito-core -p dito-audio -p dito-platform -p dito-local -p dito-testkit -p dito-ui -p dito-app -p dito-updater
-  --no-default-features --features dito-app/mock
-)
+# One package and feature set for every run: cargo builds a crate once per feature set, so another set compiles
+# dito-core and most dependencies again. nemo and prism stay bare: dito-runtimes/nemo would turn on llama.cpp.
+test_args=(--locked --workspace --no-default-features --features "dito-app/screenshots,nemo,prism")
+integration_tests=(engines downloads providers configured_asr i18n_coverage demo_run warm_up meeting_notes)
+
+integration_tests_listed() {
+  ! basename -s .rs crates/*/tests/*.rs |
+    grep -vxF "$(printf '%s\n' "${integration_tests[@]}" bedrock keychain loopback)"
+}
 
 step "fmt (cargo fmt --all -- --check)" cargo fmt --all -- --check
-step "tests" cargo test "${test_args[@]}" --lib --bin dito --bin dito-updater \
-  --test engines --test downloads --test providers --test configured_asr --test i18n_coverage --test demo_run --test warm_up --test meeting_notes
+step "every integration test is listed" integration_tests_listed
+step "tests" cargo test "${test_args[@]}" --lib --bin dito --bin dito-updater "${integration_tests[@]/#/--test=}"
 # bedrock.rs sets AWS_* environment variables from every test, which is only sound on one thread.
 step "bedrock tests (single thread)" cargo test "${test_args[@]}" --test bedrock -- --test-threads=1
-# The managed workers are plain Rust; the other runtimes need native toolchains the fast check does not build.
-step "runtime tests (managed workers)" cargo test --locked -p dito-runtimes --no-default-features --features nemo,prism --lib
 
 if [[ $mode == full ]]; then
   step "app minimal compile check (no features)" cargo check --locked -p dito-app --no-default-features --all-targets
-  step "app screenshots compile check" cargo check --locked -p dito-app --no-default-features --features screenshots --all-targets
+  step "app mock compile check" cargo check --locked -p dito-app --no-default-features --features mock --all-targets
   step "app default compile check (local runtimes)" cargo check --locked -p dito-app --all-targets
 fi
 

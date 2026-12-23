@@ -49,8 +49,7 @@ if [[ "${DITO_HARDENED_RUNTIME:-}" == 1 ]] || is_developer_id "$CODESIGN_IDENTIT
 fi
 
 profile="${DITO_BUILD_PROFILE:-release}"
-cargo build --locked --profile "$profile" --target-dir target -p dito-app
-cargo build --locked --profile "$profile" --target-dir target -p dito-updater --bin dito-updater
+cargo build --locked --profile "$profile" --target-dir target -p dito-app -p dito-updater
 app=target/bundle/Dito.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
