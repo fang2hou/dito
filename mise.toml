@@ -17,14 +17,14 @@ UV_PYTHON_DOWNLOADS = "never"
 [tasks.dev]
 description = "Run the app against real microphone, models and providers (debug build)"
 run = [
-  "cargo build -p dito-updater --bin dito-updater",
+  "cargo build -p dito-app -p dito-updater",
   "cargo run -p dito-app -- --open-settings",
 ]
 
 [tasks."dev:mock"]
 description = "Run the app with mock cloud, microphone and data; never types into other apps"
 run = [
-  "cargo build -p dito-updater --bin dito-updater",
+  "cargo build -p dito-app -p dito-updater --features mock",
   "cargo run -p dito-app --features mock -- --mock --log-sink --open-settings",
 ]
 
@@ -85,12 +85,8 @@ run = [
 ]
 
 [tasks."lint:rust:ci"]
-description = "Clippy for the CI crate set with mock and screenshots, then dito-runtimes with only its pure-Rust features"
-run = [
-  "cargo clippy --locked -p dito-core -p dito-audio -p dito-platform -p dito-local -p dito-testkit -p dito-ui -p dito-app -p dito-updater --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots --all-targets -- -D warnings",
-  "cargo clippy --locked -p dito-runtimes --no-default-features --all-targets -- -D warnings",
-  "cargo clippy --locked -p dito-runtimes --no-default-features --features nemo,prism --all-targets -- -D warnings",
-]
+description = "Clippy without the native runtimes, with mock, screenshots and the managed workers"
+run = "cargo clippy --locked --workspace --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots,nemo,prism --all-targets -- -D warnings"
 
 [tasks."lint:actions"]
 description = "Lint the GitHub Actions workflows"

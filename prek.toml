@@ -94,6 +94,6 @@ id = "bench"
 name = "Bench lint, types and tests"
 language = "system"
 entry = "mise run bench:check"
-files = '^(bench/|mise\.toml$)'
+files = '^(bench/|mise\.toml$|crates/(dito-core/src/(prompts\.rs|config/engine\.rs|intent/router_system\.txt)|dito-local/src/catalog\.rs|dito-app/src/onboarding/steps/tier\.rs)$)'
 pass_filenames = false
 priority = "rust"

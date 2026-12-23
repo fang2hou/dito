@@ -1,0 +1,39 @@
+name: Runtimes
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/dito-runtimes/**"
+      - "crates/dito-local/**"
+      - "Cargo.lock"
+      - ".github/workflows/runtimes.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+
+jobs:
+  compile:
+    name: Compile the shipped app
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v7
+      - name: Install the pinned Rust toolchain (mise)
+        uses: jdx/mise-action@v5
+        with:
+          install_args: rust
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+      - name: Install the Xcode Metal toolchain when needed
+        run: mise run setup:macos
+      - name: Check the app with the native runtimes
+        run: cargo check --locked -p dito-app

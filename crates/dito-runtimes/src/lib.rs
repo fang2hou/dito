@@ -22,6 +22,8 @@ mod prism;
 mod qwen_text;
 #[cfg(feature = "llama")]
 mod readout;
+#[cfg(any(feature = "sherpa", test))]
+mod sense_voice;
 #[cfg(feature = "sherpa")]
 mod sherpa;
 #[cfg(feature = "transcribe")]

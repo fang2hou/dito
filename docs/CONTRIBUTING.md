@@ -72,11 +72,11 @@ Checks run on your machine at commit time through [prek](https://prek.j178.dev) 
 | Design reference check | `design/sections.toml`, `design/dito.figcraft`, or `.rs`, `.md`, `.py`, `.sh`, `.toml` files change (the suffixes the check scans) | `mise run check:design-refs` |
 | Shell lint | `scripts/*.sh` files change | `mise run lint:shell` |
 | Release script tests | `scripts/release-version.sh`, `scripts/release-manifest.sh` or their tests change | `mise run test:release` |
-| Bench lint, types and tests | `bench/` or mise files change | `mise run bench:check` |
+| Bench lint, types and tests | `bench/`, mise files or the Rust sources the bench mirrors change | `mise run bench:check` |
 | Workflow lint | `.github/workflows/` changes | `mise run lint:actions` |
 | Commit message is a Conventional Commit | every commit | `mise run hooks:commit-msg` |
 
-`mise run lint:rust` is the complete local clippy command: it lints the workspace, then again with the `mock` and `screenshots` features so the code behind them is covered. `mise run lint:rust:ci` uses the same mock and screenshot coverage over the crate set that does not require local runtimes, then lints `dito-runtimes` with no features and with only the pure-Rust `nemo` and `prism` features, so the managed workers and shared text code are covered without building llama.cpp, sherpa-onnx or transcribe.cpp. `mise run hooks` runs every hook against all files. Hooks only see what is staged, and `git commit --no-verify` skips them, so do not skip them even though GitHub Actions provides a server-side check.
+`mise run lint:rust` is the complete local clippy command: it lints the workspace, then again with the `mock` and `screenshots` features so the code behind them is covered. `mise run lint:rust:ci` lints the workspace once with the same mock and screenshot coverage and, in `dito-runtimes`, only the pure-Rust `nemo` and `prism` features, so the managed workers and shared text code are covered without building llama.cpp, sherpa-onnx or transcribe.cpp. `mise run hooks` runs every hook against all files. Hooks only see what is staged, and `git commit --no-verify` skips them, so do not skip them even though GitHub Actions provides a server-side check.
 
 Workflows live in `.github/workflows` and call `mise run` tasks.
 
@@ -86,6 +86,7 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks; fast Rust tests and CI clippy when the inputs of the Rust hooks changed |
 | Dependency audit | every Monday, or a dispatch | `mise run audit`: RustSec advisories for `Cargo.lock` |
 | Pages | pushes to `main` touching `pages/**` or `scripts/release-manifest.sh`, or a dispatch (manual, from Release or from Release manifest refresh) | publishes `pages/` (including `models/v1.json`) and a freshly generated `releases/v1.json` to GitHub Pages |
+| Runtimes | pull requests into `main` touching `crates/dito-runtimes`, `crates/dito-local` or `Cargo.lock` | `cargo check` of the app with the native runtimes. It does not link and does not start for app-only changes, so the Alpha build is the first full link; not a required check |
 | Release manifest refresh | a release published, edited or deleted | dispatches Pages on `main` |
 | Release | pushes to `main` (Alpha), manual dispatch with channel `beta`, `stable` or `dry-run`, and Beta or Stable tags `v*.*.*` pushed by hand; all runs wait in one queue | plans the tag, builds a signed, notarized and stapled DMG, then tags the commit, uploads and verifies a draft release, publishes it for Alpha and Beta (Stable stays a draft) and refreshes Pages in its own job; a dry run keeps a 7-day workflow artifact only |
 
