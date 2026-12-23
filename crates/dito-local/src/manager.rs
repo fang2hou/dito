@@ -383,7 +383,11 @@ impl ModelManager {
             let total = spec.total_size();
             let started = Instant::now();
             trace_log!(model = %spec.id, files = spec.files.len(), total_bytes = total, "model download started");
-            let result = this.run_download(&spec, &cancel).await;
+            // Held until the files of a cancelled download are gone, so no other instance starts among them.
+            let (lock, result) = match this.wait_for_lock(&spec, &cancel).await {
+                Ok(lock) => (Some(lock), this.run_download(&spec, &cancel).await),
+                Err(e) => (None, Err(e)),
+            };
             let done_now = || match this.scan(&spec) {
                 ModelState::Paused { done, .. } => done,
                 ModelState::Installed => total,
@@ -401,8 +405,10 @@ impl ModelManager {
                 }
                 Err(DlError::Cancelled) => {
                     trace_log!(model = %spec.id, elapsed_ms, "model download cancelled");
-                    this.remove_partials(&spec);
-                    this.set(&spec.id, ModelState::NotInstalled);
+                    if lock.is_some() {
+                        this.remove_files(&spec);
+                    }
+                    this.set(&spec.id, this.scan(&spec));
                 }
                 Err(e) => {
                     tracing::warn!("download of {} failed: {e}", spec.id);
@@ -418,16 +424,20 @@ impl ModelManager {
         Ok(())
     }
 
-    async fn run_download(&self, spec: &ModelSpec, cancel: &CancellationToken) -> Result<(), DlError> {
-        let dir = self.model_dir(&spec.id);
-        tokio::fs::create_dir_all(&dir).await?;
-        let lock = std::fs::File::options().create(true).append(true).open(dir.join(".download.lock"))?;
+    /// Instances of the app that share a models folder take turns on a model through this file.
+    fn open_lock(&self, spec: &ModelSpec) -> std::io::Result<std::fs::File> {
+        std::fs::File::options().create(true).append(true).open(self.model_dir(&spec.id).join(".download.lock"))
+    }
+
+    async fn wait_for_lock(&self, spec: &ModelSpec, cancel: &CancellationToken) -> Result<std::fs::File, DlError> {
+        tokio::fs::create_dir_all(self.model_dir(&spec.id)).await?;
+        let lock = self.open_lock(spec)?;
         loop {
             if cancel.is_cancelled() {
                 return Err(DlError::Cancelled);
             }
             match lock.try_lock() {
-                Ok(()) => break,
+                Ok(()) => return Ok(lock),
                 Err(std::fs::TryLockError::WouldBlock) => tokio::select! {
                     _ = cancel.cancelled() => return Err(DlError::Cancelled),
                     _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {},
@@ -435,6 +445,10 @@ impl ModelManager {
                 Err(error) => return Err(DlError::Io(error.to_string())),
             }
         }
+    }
+
+    async fn run_download(&self, spec: &ModelSpec, cancel: &CancellationToken) -> Result<(), DlError> {
+        let dir = self.model_dir(&spec.id);
         if self.scan(spec) == ModelState::Installed {
             return Ok(());
         }
@@ -634,10 +648,17 @@ impl ModelManager {
         });
     }
 
-    fn remove_partials(&self, spec: &ModelSpec) {
+    /// Removes what a download put in this model's folder, finished or partial. Only for the holder of its lock.
+    fn remove_files(&self, spec: &ModelSpec) {
         let dir = self.model_dir(&spec.id);
         for f in &spec.files {
-            let _ = std::fs::remove_file(dir.join(format!("{}.part", f.name)));
+            for name in [f.name.clone(), format!("{}.part", f.name)] {
+                if let Err(e) = std::fs::remove_file(dir.join(&name))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("could not remove {name} of the cancelled download of {}: {e}", spec.id);
+                }
+            }
         }
     }
 
@@ -649,6 +670,8 @@ impl ModelManager {
         }
     }
 
+    /// Removes everything the download has fetched so far, also the files that were already complete. A download that
+    /// finished meanwhile stays installed, and one that another instance is running keeps its files.
     pub fn cancel(&self, id: &str) {
         let jobs = self.inner.jobs.lock().expect("manager mutex poisoned");
         if let Some(j) = jobs.get(id) {
@@ -659,26 +682,31 @@ impl ModelManager {
         } else if !self.inner.moving.load(Ordering::SeqCst)
             && let Some(spec) = self.spec(id)
         {
-            self.remove_partials(spec);
-            self.set(id, ModelState::NotInstalled);
+            if let Ok(lock) = self.open_lock(spec)
+                && lock.try_lock().is_ok()
+                && self.scan(spec) != ModelState::Installed
+            {
+                self.remove_files(spec);
+            }
+            self.set(id, self.scan(spec));
         }
     }
 
+    /// Removes the model's folder. The app deletes through `LocalEngines::delete`, which unloads the model first.
     pub fn delete(&self, id: &str) -> Result<(), ManagerError> {
-        {
-            let jobs = self.inner.jobs.lock().expect("manager mutex poisoned");
-            if jobs.contains_key(id) {
-                return Err(ManagerError::DownloadInProgress);
-            }
-            if self.inner.moving.load(Ordering::SeqCst) {
-                return Err(ManagerError::FolderMoving);
-            }
+        let spec = self.spec(id).ok_or_else(|| ManagerError::UnknownModel(id.into()))?;
+        // Held to the end, so a download cannot start among the files being removed.
+        let jobs = self.inner.jobs.lock().expect("manager mutex poisoned");
+        if jobs.contains_key(id) {
+            return Err(ManagerError::DownloadInProgress);
+        }
+        if self.inner.moving.load(Ordering::SeqCst) {
+            return Err(ManagerError::FolderMoving);
         }
         let dir = self.model_dir(id);
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)?;
-        }
-        self.set(id, ModelState::NotInstalled);
+        let removed = if dir.exists() { std::fs::remove_dir_all(&dir) } else { Ok(()) };
+        self.set(id, self.scan(spec));
+        removed?;
         Ok(())
     }
 
