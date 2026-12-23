@@ -58,12 +58,12 @@ pub(super) enum Recognized {
 }
 
 pub(super) struct Recognizer {
-    pub engines: CurrentEngines,
+    pub engines: Arc<CurrentEngines>,
     /// Its terms are passed to ASR as hotwords, and its spoken forms written as the terms.
     pub wordbook: Arc<SessionWordbook>,
 }
 
-/// The longest a second attempt, a load of the model included, holds up the speech after it.
+/// The longest a second attempt, the wait for its model included, holds up the speech after it.
 const RETRY_LIMIT: Duration = Duration::from_secs(60);
 
 type Heard = Option<(String, Option<Lang>)>;
@@ -153,7 +153,7 @@ impl Recognizer {
     }
 
     /// A failed recognition runs once more with the same samples when `retry` is set. An engine that cannot be had is
-    /// not asked for again: the user may just have stopped its load. The next utterance asks anew.
+    /// not asked for again: the user may just have stopped its load.
     async fn recognize(&self, clip: &AudioClip, retry: bool) -> ProviderResult<Heard> {
         let (cfg, asr) = self.engines.transcriber().await;
         let error = match self.transcribe(asr?.as_ref(), &cfg, clip).await {
@@ -266,7 +266,11 @@ mod tests {
 
     /// Recognizes utterances `1..=count` and returns the text of each in the order they came out, and the failures.
     async fn recognize(asr: Arc<Scripted>, count: u64) -> (Vec<(u64, Option<String>)>, usize) {
-        let (engines, _dir) = current(Arc::new(StubModels { asr, ..StubModels::default() }));
+        recognize_with(Arc::new(StubModels { asr, ..StubModels::default() }), count).await
+    }
+
+    async fn recognize_with(models: Arc<StubModels>, count: u64) -> (Vec<(u64, Option<String>)>, usize) {
+        let (engines, _dir) = current(models);
         let (jobs, job_rx) = mpsc::unbounded_channel();
         let (out, mut texts) = mpsc::unbounded_channel();
         for seq in 1..=count {
@@ -305,7 +309,32 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stopped_model_is_loaded_by_finished_speech_only_and_once_for_each_utterance() {
+    async fn a_retry_that_ran_out_of_time_leaves_its_load_running() {
+        struct Crashing(std::sync::Weak<StubModels>, Arc<Scripted>);
+        #[async_trait::async_trait]
+        impl Transcriber for Crashing {
+            async fn transcribe(&self, request: &AsrRequest<'_>) -> ProviderResult<Transcript> {
+                let heard = self.1.transcribe(request).await;
+                if heard.is_err() {
+                    self.0.upgrade().unwrap().set("speech-a", EngineStatus::Failed("worker exited".into()));
+                }
+                heard
+            }
+        }
+        let asr = scripted(&[Answer::Fails]);
+        let models = Arc::new_cyclic(|models| StubModels {
+            asr: Arc::new(Crashing(models.clone(), asr.clone())),
+            load_time: RETRY_LIMIT * 2,
+            ..StubModels::default()
+        });
+        models.set("speech-a", EngineStatus::Running);
+        let (finals, _) = recognize_with(models.clone(), 2).await;
+        assert_eq!(finals, [(1, None), (2, Some("2".into()))]);
+        assert_eq!((models.loads().len(), models.abandoned.load(Ordering::SeqCst)), (1, 0));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stopped_model_is_loaded_by_finished_speech_only_and_once_for_each_stop() {
         let models = Arc::new(StubModels { asr: scripted(&[]), ..StubModels::default() });
         models.refuse.store(1, Ordering::SeqCst);
         let (engines, _dir) = current(models.clone());
@@ -321,19 +350,19 @@ mod tests {
         jobs.send(utterance(1)).ok().unwrap();
         assert!(matches!(texts.recv().await, Some(Recognized::Failed(_))));
         assert!(matches!(texts.recv().await, Some(Recognized::Final { seq: 1, text: None, .. })));
-        assert_eq!(models.loads().len(), 1, "a load that failed is not repeated for the same utterance");
-
         jobs.send(utterance(2)).ok().unwrap();
-        assert!(matches!(texts.recv().await, Some(Recognized::Final { seq: 2, text: Some(_), .. })));
+        assert!(matches!(texts.recv().await, Some(Recognized::Failed(_))));
+        assert!(matches!(texts.recv().await, Some(Recognized::Final { seq: 2, text: None, .. })));
+        assert_eq!(models.loads().len(), 1, "a load that failed is not repeated for every utterance");
+        models.set("speech-a", EngineStatus::Running);
         jobs.send(partial(3)).ok().unwrap();
         assert!(matches!(texts.recv().await, Some(Recognized::Partial { seq: 3, .. })), "shown while it runs");
         jobs.send(utterance(3)).ok().unwrap();
         assert!(matches!(texts.recv().await, Some(Recognized::Final { seq: 3, text: Some(_), .. })));
-        assert_eq!(models.loads().len(), 2);
 
         models.set("speech-a", EngineStatus::Stopped);
         jobs.send(utterance(4)).ok().unwrap();
         assert!(matches!(texts.recv().await, Some(Recognized::Final { seq: 4, text: Some(_), .. })));
-        assert_eq!(models.loads().len(), 3, "one Stop is answered by one load");
+        assert_eq!(models.loads().len(), 2, "one Stop is answered by one load");
     }
 }

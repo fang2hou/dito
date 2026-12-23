@@ -530,7 +530,7 @@ pub(crate) const FENCE: &str = "===";
 /// Every section header and every tag that opens or closes a reference block, in the dictation scaffold, the command
 /// tools (`command/prompt.rs`) and the meeting paragraphs (`transcription/prompt.rs`), and `<target_language>`, which no
 /// prompt uses now. A line of a reply that starts with one of them repeats the prompt.
-pub(crate) const SCAFFOLD_MARKERS: [&str; 24] = [
+pub(crate) const SCAFFOLD_MARKERS: [&str; 25] = [
     "#Background#",
     "#Purpose#",
     "#Constraints#",
@@ -547,6 +547,7 @@ pub(crate) const SCAFFOLD_MARKERS: [&str; 24] = [
     "<context>",
     "</context>",
     "<paragraph",
+    "</paragraph>",
     "<before>",
     "</before>",
     "<after>",

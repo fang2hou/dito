@@ -348,6 +348,27 @@ async fn a_loaded_model_is_returned_while_another_model_is_still_loading() {
     assert_eq!(engine.status("asr"), EngineStatus::Running);
 }
 
+#[tokio::test]
+async fn a_model_a_request_still_waits_to_load_is_not_released_yet() {
+    let (engine, _dir, entered, release) = controlled_engine(false);
+    let loading = engine.clone();
+    let first = tokio::spawn(async move { loading.warm("asr").await });
+    tokio::task::yield_now().await;
+    entered.recv_timeout(WAIT).unwrap();
+    let waiting = engine.clone();
+    let second = tokio::spawn(async move { waiting.warm("llm").await });
+    tokio::task::yield_now().await;
+    assert_eq!(engine.status("llm"), EngineStatus::Stopped, "it waits behind the other load");
+    assert!(!engine.release("llm"));
+
+    release.send(()).unwrap();
+    first.await.unwrap();
+    second.await.unwrap();
+    assert_eq!(engine.status("llm"), EngineStatus::Running);
+    assert!(engine.release("llm"));
+    assert_eq!(engine.status("llm"), EngineStatus::Stopped);
+}
+
 struct CancellableLoader(std::sync::mpsc::Sender<()>);
 
 impl RuntimeLoader for CancellableLoader {

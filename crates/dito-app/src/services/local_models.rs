@@ -278,6 +278,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_model_another_request_waits_to_load_is_released_after_it_was_deselected() {
+        let r = Rig::new();
+        r.both_running().await;
+        r.local.unload("speech-a");
+        r.loads.busy.store(true, Ordering::SeqCst);
+        let first = tokio::spawn({
+            let local = r.local.clone();
+            async move { local.warm("speech-b").await }
+        });
+        r.until("speech-b", EngineStatus::Loading).await;
+        // A meeting that starts asks for the selected model, behind the load that runs.
+        let meeting = tokio::spawn({
+            let local = r.local.clone();
+            async move { local.transcriber("speech-a").await.is_ok() }
+        });
+        tokio::task::yield_now().await;
+        r.cfg.update(|c| c.asr.source = Source::Provider).unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        r.loads.busy.store(false, Ordering::SeqCst);
+        first.await.unwrap();
+        assert!(meeting.await.unwrap());
+        assert_eq!(r.loads_of("speech-a"), 2);
+        r.until("speech-a", EngineStatus::Stopped).await;
+    }
+
+    #[tokio::test]
     async fn a_model_selected_again_while_it_loads_loads_once() {
         let r = Rig::new();
         r.both_running().await;

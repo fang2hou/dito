@@ -31,7 +31,7 @@ use crate::factory::Engines;
 use crate::i18n::{Lang, Tr};
 use crate::pipeline::{ResolvedModel, polish_prompt};
 use crate::prompts::fence;
-use crate::provider::{TextModel, TextRequest};
+use crate::provider::TextRequest;
 use crate::store::Store;
 use crate::surrounding::Surrounding;
 
@@ -447,9 +447,9 @@ async fn record(
     paused: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let cfg = deps.config.get();
+    let engines = Arc::new(CurrentEngines::new(deps.engines.clone(), deps.config.clone()));
     // Speech that nothing can recognize is not recorded. The engine itself is asked for again by every utterance.
-    deps.engines.transcriber(&cfg).await.map_err(|e| e.to_string())?;
-    let engines = CurrentEngines { engines: deps.engines.clone(), config: deps.config.clone() };
+    engines.transcriber().await.1.map_err(|e| e.to_string())?;
     let wordbook = Arc::new(SessionWordbook::load(deps.store.clone(), cfg.wordbook_for_polish));
     let mut wanted = Vec::new();
     for (source, speaker) in SOURCES {
@@ -629,11 +629,8 @@ async fn record(
     session.publish(true);
     drop(session);
     let _ = polish_task.await;
-    if deps.config.get().transcription.auto_title
-        && let Ok((cfg, Ok(Some(model)))) = tokio::time::timeout(TITLE_TIMEOUT, engines.text_model()).await
-    {
-        let system = title_system_prompt(cfg.transcription.title_instruction(), cfg.general.lang());
-        name_untitled(&deps.store, model.as_ref(), &system, id, status).await;
+    if deps.config.get().transcription.auto_title {
+        name_untitled(&deps.store, &engines, id, status).await;
     }
     for source in taps {
         let _ = tokio::task::spawn_blocking(move || source.thread.join()).await;
@@ -778,9 +775,9 @@ fn title_system_prompt(instruction: &str, ui_lang: Lang) -> String {
     )
 }
 
-/// Names a meeting the user left untitled. Any failure leaves it untitled, and a title the user typed while the model
-/// was writing is never replaced.
-async fn name_untitled(store: &Store, model: &dyn TextModel, system: &str, id: i64, status: &Status) {
+/// Names a meeting the user left untitled. The text model is asked for only when there is something to name. Any failure
+/// leaves it untitled, and a title the user typed while the model was writing is never replaced.
+async fn name_untitled(store: &Store, engines: &CurrentEngines, id: i64, status: &Status) {
     let untitled = || matches!(store.get_transcript(id), Ok(Some(t)) if t.summary.title.trim().is_empty());
     let Ok(Some(transcript)) = store.get_transcript(id) else { return };
     if !transcript.summary.title.trim().is_empty() {
@@ -791,9 +788,16 @@ async fn name_untitled(store: &Store, model: &dyn TextModel, system: &str, id: i
         return;
     }
     let user = fence(&input);
-    let request = TextRequest { system, examples: &[], text: &user };
-    let reply = match tokio::time::timeout(TITLE_TIMEOUT, model.polish(&request)).await {
-        Ok(Ok(reply)) => reply,
+    let write = async {
+        let (cfg, model) = engines.text_model().await;
+        let Some(model) = model? else { return Ok(None) };
+        let system = title_system_prompt(cfg.transcription.title_instruction(), cfg.general.lang());
+        model.polish(&TextRequest { system: &system, examples: &[], text: &user }).await.map(Some)
+    };
+    let written: Result<ProviderResult<Option<String>>, _> = tokio::time::timeout(TITLE_TIMEOUT, write).await;
+    let reply = match written {
+        Ok(Ok(Some(reply))) => reply,
+        Ok(Ok(None)) => return,
         Ok(Err(e)) => return tracing::warn!("could not name transcript {id}: {e}"),
         Err(_) => return tracing::warn!("naming transcript {id} timed out"),
     };
@@ -839,7 +843,7 @@ fn clean_title(reply: &str) -> Option<String> {
 /// polished text is restored with the wordbook's spoken forms in the language the engine reported for the paragraph.
 async fn polish_loop(
     store: Arc<Store>,
-    engines: CurrentEngines,
+    engines: Arc<CurrentEngines>,
     wordbook: Arc<SessionWordbook>,
     labelled: Arc<AtomicBool>,
     mut rx: mpsc::UnboundedReceiver<Closed>,
@@ -872,8 +876,8 @@ async fn polish_loop(
     }
 }
 
-/// `None` while polishing is off. A text model that cannot be had is not asked for again before the next paragraph: the
-/// user may just have stopped its load.
+/// `None` while polishing is off. The paragraph is polished by one model: a second attempt uses the same one, also when
+/// the user stopped or replaced it meanwhile.
 async fn polish_paragraph(
     engines: &CurrentEngines,
     text: &str,
@@ -889,9 +893,9 @@ async fn polish_paragraph(
         (build_prompt(text, context, labelled, terms), Surrounding::Whole(earlier.join("\n")))
     });
     let contextual = contextual.as_ref().map(|(prompt, earlier)| (prompt, earlier));
-    let (engines, resolved) = (engines.engines.as_ref(), ResolvedModel::First(model));
+    let resolved = ResolvedModel::Held(model);
     // Only a cancellation fails the outer result, and nothing cancels a paragraph.
-    polish_prompt(engines, &cfg, &CancellationToken::new(), resolved, text, &plain, contextual)
+    polish_prompt(engines.engines.as_ref(), &cfg, &CancellationToken::new(), resolved, text, &plain, contextual)
         .await
         .unwrap_or(Ok(None))
 }
@@ -903,14 +907,15 @@ mod tests {
     use super::*;
     use crate::controller::RecorderError;
     use crate::factory::FixedEngines;
+    use crate::provider::TextModel;
     use crate::provider::mock::{MockTextModel, MockTranscriber};
     use crate::store::{ParagraphState, Speaker};
     use crate::transcription::engines::tests::{StubModels, current};
     use crate::transcription::{ChunkSink, EnergyDetectors, LiveInput};
 
-    fn polishing_with(model: impl TextModel + 'static) -> CurrentEngines {
+    fn polishing_with(model: impl TextModel + 'static) -> Arc<CurrentEngines> {
         let engines = FixedEngines::new(Arc::new(MockTranscriber::new("")), Arc::new(model));
-        CurrentEngines { engines: Arc::new(engines), config: config() }
+        Arc::new(CurrentEngines::new(Arc::new(engines), config()))
     }
 
     #[tokio::test]
@@ -983,7 +988,7 @@ mod tests {
     }
 
     /// Closes one paragraph per text of `said` and returns the text and the error each is stored with.
-    async fn polished(engines: CurrentEngines, said: &[&str]) -> Vec<(String, Option<String>)> {
+    async fn polished(engines: Arc<CurrentEngines>, said: &[&str]) -> Vec<(String, Option<String>)> {
         let store = Arc::new(Store::open_in_memory().unwrap());
         let transcript = store.create_transcript(1, Sources::default()).unwrap();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -1026,15 +1031,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_text_model_that_failed_to_load_is_asked_for_again_by_the_next_paragraph() {
+    async fn a_text_model_that_cannot_load_is_tried_once_and_paragraphs_keep_their_words() {
         let models = Arc::new(StubModels::default());
         models.refuse.store(1, Ordering::SeqCst);
         let (engines, _dir) = current(models.clone());
         let stored = polished(engines, &["えーと決済の件です", "えーと次の件です"]).await;
-        assert_eq!(stored[0].0, "えーと決済の件です");
-        assert!(stored[0].1.is_some());
-        assert_eq!(stored[1], ("次の件です。".to_owned(), None));
-        assert_eq!(models.loads().len(), 2);
+        assert_eq!((stored[0].0.as_str(), stored[1].0.as_str()), ("えーと決済の件です", "えーと次の件です"));
+        assert!(stored.iter().all(|(_, error)| error.is_some()));
+        assert_eq!(models.loads().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_second_polish_never_brings_back_a_model_stopped_meanwhile() {
+        use crate::health::EngineStatus;
+
+        /// The user presses Stop while it writes its first answer, which has to be written again.
+        struct Stopped(Weak<StubModels>, MockTextModel);
+        #[async_trait::async_trait]
+        impl TextModel for Stopped {
+            async fn polish(&self, request: &TextRequest<'_>) -> ProviderResult<String> {
+                self.0.upgrade().unwrap().set("text-a", EngineStatus::Stopped);
+                self.1.polish(request).await
+            }
+        }
+        let models = Arc::new_cyclic(|models: &Weak<StubModels>| {
+            let answers = MockTextModel::default().script([Ok("#Outputs#".to_owned())]);
+            StubModels { text: Arc::new(Stopped(models.clone(), answers)), ..StubModels::default() }
+        });
+        let (engines, _dir) = current(models.clone());
+        let stored = polished(engines, &["えーと決済の件です"]).await;
+        assert_eq!(stored, [("決済の件です。".to_owned(), None)]);
+        assert_eq!(models.loads().len(), 1);
     }
 
     #[test]
@@ -1061,12 +1088,38 @@ mod tests {
         let typed = store.create_transcript(2, Sources::default()).unwrap();
         store.add_paragraph(typed, Speaker::Others, 0, 1_000, "来週のリリース計画を確認します").unwrap();
         store.set_transcript_title(typed, "自分でつけた題").unwrap();
+        let empty = store.create_transcript(3, Sources::default()).unwrap();
         let model = MockTextModel::default().script([Ok("📋 リリース計画の確認".to_string())]);
-        name_untitled(&store, &model, "instruction", typed, &status).await;
-        assert_eq!(model.calls(), 0, "a titled meeting never reaches the model");
+        let models = Arc::new(StubModels { text: Arc::new(model), ..StubModels::default() });
+        let (engines, _dir) = current(models.clone());
+        name_untitled(&store, &engines, typed, &status).await;
+        name_untitled(&store, &engines, empty, &status).await;
+        assert!(models.loads().is_empty(), "a meeting with a title or without words never asks for the model");
         assert_eq!(store.get_transcript(typed).unwrap().unwrap().summary.title, "自分でつけた題");
-        name_untitled(&store, &model, "instruction", named, &status).await;
+        name_untitled(&store, &engines, named, &status).await;
         assert_eq!(store.get_transcript(named).unwrap().unwrap().summary.title, "📋 リリース計画の確認");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn naming_has_one_time_limit_and_leaves_a_slow_load_running() {
+        let store = Store::open_in_memory().unwrap();
+        let status = Arc::new(watch::channel(TranscriptionStatus::default()).0);
+        let id = store.create_transcript(1, Sources::default()).unwrap();
+        store.add_paragraph(id, Speaker::Others, 0, 1_000, "来週のリリース計画を確認します").unwrap();
+        let slow = MockTextModel::default().with_delay(TITLE_TIMEOUT * 2 / 3);
+        let load_time = TITLE_TIMEOUT * 2 / 3;
+        let models = Arc::new(StubModels { text: Arc::new(slow), load_time, ..StubModels::default() });
+        let (engines, _dir) = current(models.clone());
+        let started = tokio::time::Instant::now();
+        name_untitled(&store, &engines, id, &status).await;
+        assert_eq!(started.elapsed().as_secs(), TITLE_TIMEOUT.as_secs());
+        assert_eq!(store.get_transcript(id).unwrap().unwrap().summary.title, "");
+
+        let models = Arc::new(StubModels { load_time: TITLE_TIMEOUT * 2, ..StubModels::default() });
+        let (engines, _dir) = current(models.clone());
+        name_untitled(&store, &engines, id, &status).await;
+        tokio::time::sleep(TITLE_TIMEOUT * 2).await;
+        assert_eq!((models.loads().len(), models.abandoned.load(Ordering::SeqCst)), (1, 0));
     }
 
     /// Plays a script per source as soon as it opens, then stays open until dropped. A test can also push more

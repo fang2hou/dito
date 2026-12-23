@@ -435,6 +435,8 @@ impl Recovery {
 
 pub(crate) enum ResolvedModel {
     First(std::sync::Arc<dyn TextModel>),
+    /// Already resolved by the caller, and the only one this polish may use: a second attempt never loads a model.
+    Held(std::sync::Arc<dyn TextModel>),
     Recovered(std::sync::Arc<dyn TextModel>),
     Skipped,
     Failed(ProviderError),
@@ -511,8 +513,9 @@ async fn attempt_polish(
     first: &FirstAttempt<'_>,
     retry: &TextRequest<'_>,
 ) -> Result<ProviderResult<Option<String>>, PipelineError> {
+    let held = matches!(resolved, ResolvedModel::Held(_));
     let (model, recovered) = match resolved {
-        ResolvedModel::First(model) => (model, false),
+        ResolvedModel::First(model) | ResolvedModel::Held(model) => (model, false),
         ResolvedModel::Recovered(model) => (model, true),
         ResolvedModel::Skipped => return Ok(Ok(None)),
         ResolvedModel::Failed(error) => return Ok(Err(error)),
@@ -556,7 +559,8 @@ async fn attempt_polish(
                     trace_log!(%error, "polish request with context failed, retrying without it");
                 }
             }
-            retry_polish(engines, cfg, cancel, model, retry, error).await
+            let status = if held { None } else { engines.text_model_status(cfg) };
+            retry_polish(engines, cfg, cancel, model, status, retry, error).await
         }
         Err(error) => Ok(Err(error)),
     }
@@ -582,10 +586,10 @@ async fn retry_polish(
     cfg: &Config,
     cancel: &CancellationToken,
     model: std::sync::Arc<dyn TextModel>,
+    status: Option<EngineStatus>,
     request: &TextRequest<'_>,
     error: ProviderError,
 ) -> Result<ProviderResult<Option<String>>, PipelineError> {
-    let status = engines.text_model_status(cfg);
     let recovery = Recovery::of(status.as_ref());
     if recovery == Recovery::None {
         return Ok(Err(error));
