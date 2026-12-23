@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -10,7 +10,7 @@ use dito_core::audio::{AudioClip, SAMPLE_RATE};
 use dito_core::controller::{Recorder, RecorderError, SampleTap};
 
 use crate::resample::Resampler;
-use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, hold, open_stream};
+use crate::stream::{Ended, OPEN_TIMEOUT, Pace, StreamThread, device_error, keep_current, open_stream};
 use crate::transport;
 
 /// Hard cap so a forgotten recording cannot eat memory (10 minutes).
@@ -21,6 +21,11 @@ const PROBE_WINDOW: Duration = Duration::from_millis(700);
 const SWITCH_THRESHOLD: f32 = 3.0;
 /// Below this peak level a probe counts as silence, so noise floors never win.
 const SILENCE_FLOOR: f32 = 0.004;
+
+/// A recording without a microphone tries to open one until it ends: the user is still speaking and sees only a flat
+/// waveform.
+const MICROPHONE_PACE: Pace =
+    Pace { check: Duration::from_millis(100), retry: Duration::from_millis(250), tries: None };
 
 /// A Bluetooth headset in its call profile (HFP) buffers the link, so its last syllable arrives after the key is
 /// released. A finished recording waits for this much more audio, at most `BLUETOOTH_TAIL_TIMEOUT`.
@@ -61,9 +66,12 @@ fn connected_inputs() -> Vec<(Device, String)> {
     devices.filter_map(|d| device_name(&d).map(|name| (d, name))).collect()
 }
 
+fn transport_of(device: &Device) -> Option<u32> {
+    device.id().ok().and_then(|id| transport::transport_of(id.id()))
+}
+
 fn input_device(device: &Device, name: &str) -> InputDevice {
-    let transport = device.id().ok().and_then(|id| transport::transport_of(id.id()));
-    InputDevice { name: name.to_string(), auto_default: transport::allows_auto_probe(transport) }
+    InputDevice { name: name.to_string(), auto_default: transport::allows_auto_probe(transport_of(device)) }
 }
 
 fn take_named(inputs: Vec<(Device, String)>, name: &str) -> Option<Device> {
@@ -216,8 +224,8 @@ struct Running {
     stream: StreamThread,
     samples: Arc<Mutex<Vec<f32>>>,
     recording: Arc<Recording>,
-    /// The stream runs on a Bluetooth device.
-    bluetooth: bool,
+    /// The stream runs on a Bluetooth device now; a lost microphone may have been replaced.
+    bluetooth: Arc<AtomicBool>,
     /// The recording opened on a Bluetooth device, so its buffer may start with the link's digital zeros.
     opened_on_bluetooth: bool,
 }
@@ -278,6 +286,29 @@ fn take_recording(running: &mut Option<Running>, recording: &Arc<Recording>) -> 
     running.take_if(|r| Arc::ptr_eq(&r.recording, recording))
 }
 
+/// What a recording opens now.
+struct Pick {
+    device: Device,
+    name: String,
+    default_name: Option<String>,
+    /// It is the device the user chose in Settings.
+    chosen: bool,
+    /// Automatic picking has not settled on a device yet.
+    probe: bool,
+}
+
+/// A microphone that adds to the buffer of a recording.
+struct OpenMicrophone {
+    ended: Ended,
+    _stream: cpal::Stream,
+}
+
+impl OpenMicrophone {
+    fn is_live(&self) -> bool {
+        self.ended.lock().is_ok_and(|ended| ended.is_none())
+    }
+}
+
 struct Inner {
     microphone: Microphone,
     running: Mutex<Option<Running>>,
@@ -292,36 +323,84 @@ impl Inner {
     fn set_notice_if_notable(&self, effective: &str, default_name: Option<&str>) {
         let notable = !is_builtin_name(effective) && default_name != Some(effective);
         if notable {
-            *self.notice.lock().expect("audio state lock") = Some((effective.to_string(), Instant::now()));
+            self.set_notice(effective);
         }
+    }
+
+    fn set_notice(&self, name: &str) {
+        *self.notice.lock().expect("audio state lock") = Some((name.to_string(), Instant::now()));
     }
 
     /// Blocks until the stream is live.
     fn spawn_stream(
-        &self,
+        self: &Arc<Self>,
         device: &Device,
+        name: &str,
         samples: Arc<Mutex<Vec<f32>>>,
         recording: Arc<Recording>,
     ) -> Result<Running, RecorderError> {
         self.level.store(0, Ordering::Relaxed);
-        let bluetooth = transport::is_bluetooth(device.id().ok().and_then(|id| transport::transport_of(id.id())));
-        let (device, buffer, level) = (device.clone(), samples.clone(), self.level.clone());
-        let open = move || open_microphone(&device, buffer, level);
-        let stream = StreamThread::open("dito-audio", OPEN_TIMEOUT, open, hold)?;
-        Ok(Running { stream, samples, recording, bluetooth, opened_on_bluetooth: bluetooth })
+        let on_bluetooth = transport::is_bluetooth(transport_of(device));
+        let bluetooth = Arc::new(AtomicBool::new(on_bluetooth));
+        let open = {
+            let (device, samples, level) = (device.clone(), samples.clone(), self.level.clone());
+            move || open_microphone(&device, samples, level)
+        };
+        let keep = {
+            let (inner, name, samples, bluetooth) =
+                (self.clone(), name.to_string(), samples.clone(), bluetooth.clone());
+            move |microphone, stop: &mpsc::Receiver<()>| {
+                let replace = || {
+                    let Pick { device, name, .. } = inner.pick()?;
+                    let microphone = open_microphone(&device, samples.clone(), inner.level.clone())?;
+                    Ok((microphone, name, transport::is_bluetooth(transport_of(&device))))
+                };
+                inner.keep_recording(name, &bluetooth, stop, microphone, OpenMicrophone::is_live, replace);
+            }
+        };
+        let stream = StreamThread::open("dito-audio", OPEN_TIMEOUT, open, keep)?;
+        Ok(Running { stream, samples, recording, bluetooth, opened_on_bluetooth: on_bluetooth })
     }
 
-    /// Returns the opened device and its recording only when automatic picking should run for it.
-    fn begin(&self) -> Result<Option<(Device, String, Arc<Recording>)>, RecorderError> {
-        let mut running = self.running.lock().expect("audio state lock");
-        if running.is_some() {
-            return Ok(None);
-        }
-        *self.salvage.lock().expect("audio state lock") = None;
+    /// Goes on with what `replace` opens, its name and whether it is a Bluetooth device, whenever the microphone of a
+    /// recording is lost, until `stop` disconnects. The level stays at 0 until one opens.
+    fn keep_recording<S>(
+        &self,
+        mut name: String,
+        bluetooth: &AtomicBool,
+        stop: &mpsc::Receiver<()>,
+        microphone: S,
+        is_live: impl Fn(&S) -> bool,
+        replace: impl Fn() -> Result<(S, String, bool), RecorderError>,
+    ) {
+        let mut waiting = false;
+        let open = || {
+            self.level.store(0, Ordering::Relaxed);
+            bluetooth.store(false, Ordering::Relaxed);
+            let (microphone, opened, on_bluetooth) = replace().inspect_err(|error| {
+                if !std::mem::replace(&mut waiting, true) {
+                    tracing::warn!("the recording lost {name} and no microphone opens yet: {error}");
+                }
+            })?;
+            bluetooth.store(on_bluetooth, Ordering::Relaxed);
+            tracing::info!("the recording lost {name} and goes on with {opened}");
+            // A device that only changed its sample rate comes back at once under its own name.
+            let notable = std::mem::take(&mut waiting) || opened != name;
+            // The recording may have ended while this one opened.
+            if notable && stop.try_recv() != Err(mpsc::TryRecvError::Disconnected) {
+                self.set_notice(&opened);
+            }
+            name = opened;
+            Ok(microphone)
+        };
+        keep_current(stop, &MICROPHONE_PACE, microphone, is_live, open);
+    }
+
+    /// Enumerates the devices once: every pass costs many Core Audio property reads while the user is already
+    /// speaking.
+    fn pick(&self) -> Result<Pick, RecorderError> {
         let (configured, overrides) = (self.microphone)();
         let auto = configured.trim().is_empty();
-        // The only enumeration of this start: every pass costs many Core Audio property reads while the shortcut
-        // waits for the stream.
         let inputs = connected_inputs();
         let sticky = {
             let mut s = self.sticky.lock().expect("audio state lock");
@@ -339,19 +418,32 @@ impl Inner {
             s.clone().filter(|_| auto)
         };
         let default_name = default_input_name();
-        let (device, name) = match sticky.clone() {
+        let probe = auto && sticky.is_none();
+        let (device, name) = match sticky {
             Some(name) => (take_named(inputs, &name).ok_or(RecorderError::NoInputDevice)?, name),
             None => resolve_among(inputs, &configured, default_name.as_deref(), &overrides)?,
         };
-        let recording = Arc::new(Recording::default());
-        *running = Some(self.spawn_stream(&device, Arc::default(), recording.clone())?);
-        if name != configured {
-            self.set_notice_if_notable(&name, default_name.as_deref());
-        }
-        Ok((auto && sticky.is_none()).then_some((device, name, recording)))
+        let chosen = name == configured;
+        Ok(Pick { device, name, default_name, chosen, probe })
     }
 
-    fn auto_probe(&self, current: Device, current_name: String, recording: Arc<Recording>) {
+    /// Returns the opened device and its recording only when automatic picking should run for it.
+    fn begin(self: &Arc<Self>) -> Result<Option<(Device, String, Arc<Recording>)>, RecorderError> {
+        let mut running = self.running.lock().expect("audio state lock");
+        if running.is_some() {
+            return Ok(None);
+        }
+        *self.salvage.lock().expect("audio state lock") = None;
+        let Pick { device, name, default_name, chosen, probe } = self.pick()?;
+        let recording = Arc::new(Recording::default());
+        *running = Some(self.spawn_stream(&device, &name, Arc::default(), recording.clone())?);
+        if !chosen {
+            self.set_notice_if_notable(&name, default_name.as_deref());
+        }
+        Ok(probe.then_some((device, name, recording)))
+    }
+
+    fn auto_probe(self: &Arc<Self>, current: Device, current_name: String, recording: Arc<Recording>) {
         let probes = {
             let (_, overrides) = (self.microphone)();
             let (skip, recording) = (current_name.clone(), recording.clone());
@@ -377,14 +469,14 @@ impl Inner {
         tracing::info!("auto mic: switching from {current_name} to {name}");
         let Running { stream, samples, opened_on_bluetooth, .. } = old;
         stream.close();
-        match self.spawn_stream(winner, samples.clone(), recording.clone()) {
+        match self.spawn_stream(winner, name, samples.clone(), recording.clone()) {
             Ok(r) => {
                 tracing::info!("auto mic: live on {name}");
                 *self.sticky.lock().expect("audio state lock") = Some(name.clone());
                 self.set_notice_if_notable(name, default_input_name().as_deref());
                 *running = Some(Running { opened_on_bluetooth, ..r });
             }
-            Err(_) => match self.spawn_stream(&current, samples.clone(), recording) {
+            Err(_) => match self.spawn_stream(&current, &current_name, samples.clone(), recording) {
                 // The winner refused to open; fall back to re-opening the current device.
                 Ok(r) => *running = Some(Running { opened_on_bluetooth, ..r }),
                 Err(_) => *self.salvage.lock().expect("audio state lock") = Some(samples),
@@ -399,7 +491,7 @@ impl Inner {
         let (samples_arc, trim_leading) = match running {
             Some(r) => {
                 r.recording.end();
-                if let Some(tail) = tail_drain(r.bluetooth, finishing) {
+                if let Some(tail) = tail_drain(r.bluetooth.load(Ordering::Relaxed), finishing) {
                     let waited = drain_tail(&r.samples, tail, BLUETOOTH_TAIL_TIMEOUT);
                     tracing::debug!(waited_ms = waited.as_millis() as u64, "bluetooth tail drained");
                 }
@@ -422,7 +514,7 @@ pub struct Capture(Arc<Inner>);
 
 impl Capture {
     /// `microphone` gives the configured input device (empty for automatic) and the automatic picking overrides; it
-    /// is read at the start of every recording.
+    /// is read every time a recording opens one.
     pub fn new(microphone: impl Fn() -> (String, AutoOverrides) + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
             microphone: Box::new(microphone),
@@ -474,7 +566,7 @@ fn open_microphone(
     device: &Device,
     samples: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
-) -> Result<cpal::Stream, RecorderError> {
+) -> Result<OpenMicrophone, RecorderError> {
     let config = device.default_input_config().map_err(device_error)?;
     let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
     let mut out = Vec::new();
@@ -491,15 +583,19 @@ fn open_microphone(
             s.extend_from_slice(&out);
         }
     };
-    open_stream(device, config, on_mono, Ended::default())
+    let ended = Ended::default();
+    let stream = open_stream(device, config, on_mono, ended.clone())?;
+    Ok(OpenMicrophone { ended, _stream: stream })
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::{Cell, RefCell};
+
     use super::*;
 
     fn idle_stream() -> StreamThread {
-        StreamThread::open("test", OPEN_TIMEOUT, || Ok(()), hold).unwrap()
+        StreamThread::open("test", OPEN_TIMEOUT, || Ok(()), crate::stream::hold).unwrap()
     }
 
     fn device(name: &str, auto_default: bool) -> InputDevice {
@@ -559,7 +655,7 @@ mod tests {
             stream: idle_stream(),
             samples: Arc::default(),
             recording: recording.clone(),
-            bluetooth: false,
+            bluetooth: Arc::default(),
             opened_on_bluetooth: false,
         };
         let capture = Capture::new(Default::default);
@@ -578,6 +674,77 @@ mod tests {
         assert!(take_recording(&mut slot(), &second).is_some(), "a probe still switches its own recording");
     }
 
+    /// Loses the AirPods in the middle of a recording, on Bluetooth and with a frozen level, and opens `replacement`
+    /// after `failures` failed tries. The recording ends with the first look at it, or already while it opens.
+    /// Returns the level, whether the tail would wait for Bluetooth, and the name in the notice.
+    fn lose_airpods(replacement: &str, failures: u32, ends_while_opening: bool) -> (f32, bool, Option<String>) {
+        const LOST: u32 = 0;
+        const LIVE: u32 = 1;
+        let capture = Capture::new(Default::default);
+        capture.0.level.store(0.4f32.to_bits(), Ordering::Relaxed);
+        let bluetooth = AtomicBool::new(true);
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (stop, failed) = (RefCell::new(Some(stop)), Cell::new(0));
+        let is_live = |microphone: &u32| {
+            if *microphone == LIVE {
+                stop.take();
+            }
+            *microphone == LIVE
+        };
+        let replace = || {
+            if failed.get() < failures {
+                failed.set(failed.get() + 1);
+                return Err(RecorderError::NoInputDevice);
+            }
+            if ends_while_opening {
+                stop.take();
+            }
+            Ok((LIVE, replacement.to_string(), false))
+        };
+        capture.0.keep_recording("AirPods".into(), &bluetooth, &stopped, LOST, is_live, replace);
+        let notice = capture.device_notice().map(|(name, _)| name);
+        (capture.level(), bluetooth.load(Ordering::Relaxed), notice)
+    }
+
+    #[test]
+    fn a_lost_microphone_is_replaced_and_the_new_one_is_named() {
+        let built_in = "MacBook Pro Microphone";
+        assert_eq!(lose_airpods(built_in, 0, false), (0.0, false, Some(built_in.to_string())));
+        assert_eq!(lose_airpods("AirPods", 0, false), (0.0, false, None), "it only changed its sample rate");
+        assert_eq!(lose_airpods(built_in, 0, true), (0.0, false, None), "it opened after the recording had ended");
+    }
+
+    #[test]
+    fn a_microphone_that_comes_back_after_many_tries_is_recorded_again() {
+        assert_eq!(lose_airpods("AirPods", 6, false), (0.0, false, Some("AirPods".to_string())));
+    }
+
+    #[test]
+    fn ending_a_recording_while_no_microphone_opens_returns_the_words_so_far() {
+        let capture = Capture::new(Default::default);
+        let (tried, is_trying) = mpsc::channel();
+        let inner = capture.0.clone();
+        let keep = move |microphone, stop: &mpsc::Receiver<()>| {
+            let replace = || {
+                let _ = tried.send(());
+                Err(RecorderError::NoInputDevice)
+            };
+            inner.keep_recording("C922".into(), &AtomicBool::new(false), stop, microphone, |()| false, replace);
+        };
+        *capture.0.running.lock().expect("audio state lock") = Some(Running {
+            stream: StreamThread::open("test", OPEN_TIMEOUT, || Ok(()), keep).unwrap(),
+            samples: Arc::new(Mutex::new(vec![0.1; 4])),
+            recording: Arc::default(),
+            bluetooth: Arc::default(),
+            opened_on_bluetooth: false,
+        });
+        is_trying.recv().unwrap();
+        let asked = Instant::now();
+        assert_eq!(capture.stop().samples, [0.1; 4]);
+        assert!(asked.elapsed() < OPEN_TIMEOUT / 2, "it does not wait for a microphone");
+        assert_eq!(capture.device_notice(), None);
+    }
+
     #[test]
     fn the_tap_reads_the_running_recording_and_nothing_once_it_stops() {
         let capture = Capture::new(Default::default);
@@ -587,7 +754,7 @@ mod tests {
             stream: idle_stream(),
             samples: samples.clone(),
             recording: Arc::default(),
-            bluetooth: false,
+            bluetooth: Arc::default(),
             opened_on_bluetooth: false,
         });
         let tap = capture.tap().expect("a recording is running");
@@ -608,7 +775,7 @@ mod tests {
             stream: idle_stream(),
             samples,
             recording: Arc::default(),
-            bluetooth: false,
+            bluetooth: Arc::default(),
             opened_on_bluetooth: true,
         });
         let cut = capture.tap().expect("a recording is running").read_from(0).len() - 4_000;
