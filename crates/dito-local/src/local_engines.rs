@@ -20,9 +20,14 @@ use dito_core::trace_log;
 use crate::catalog::{ModelKind, Sampling};
 use crate::intent;
 use crate::manager::ModelManager;
+use crate::manager_error::ManagerError;
 use crate::process::{cpu_time, footprint_bytes};
 use crate::runtime::{AsrRuntime, LlmRuntime, RuntimeLoader};
 use crate::runtime_error::RuntimeError;
+
+/// An embedded model cannot be interrupted while it loads, and a large one takes tens of seconds.
+const UNLOAD_LIMIT: Duration = Duration::from_secs(120);
+const UNLOAD_POLL: Duration = Duration::from_millis(25);
 
 #[derive(Clone)]
 enum Slot {
@@ -63,6 +68,8 @@ pub struct LocalEngines {
     loader: Arc<dyn RuntimeLoader>,
     slots: Arc<Mutex<HashMap<String, Slot>>>,
     load_lock: tokio::sync::Mutex<()>,
+    /// A token per model, cloned by every request until it has its engine.
+    requests: Mutex<HashMap<String, Arc<()>>>,
     usage: Mutex<HashMap<String, Arc<Usage>>>,
 }
 
@@ -73,12 +80,17 @@ impl LocalEngines {
             loader,
             slots: Arc::default(),
             load_lock: tokio::sync::Mutex::new(()),
+            requests: Mutex::default(),
             usage: Mutex::default(),
         })
     }
 
     pub fn manager(&self) -> &ModelManager {
         &self.manager
+    }
+
+    fn request_token(&self, id: &str) -> Arc<()> {
+        self.requests.lock().expect("engine state mutex poisoned").entry(id.to_string()).or_default().clone()
     }
 
     fn usage_for(&self, id: &str) -> Arc<Usage> {
@@ -138,8 +150,13 @@ impl LocalEngines {
     }
 
     /// Unloads a model that is no longer wanted once nobody uses it. Returns `false`, and leaves it as it is, while it
-    /// loads or a request holds its engine; the caller asks again later.
+    /// loads, a request waits to load it behind another model, or a request holds its engine; the caller asks again
+    /// later.
     pub fn release(&self, id: &str) -> bool {
+        // The map and this call hold one token each.
+        if Arc::strong_count(&self.request_token(id)) > 2 {
+            return false;
+        }
         self.unload_if(id, |slot| match slot {
             Slot::Loading(_) => false,
             Slot::Asr(runtime) => Arc::strong_count(runtime) == 1,
@@ -199,6 +216,27 @@ impl LocalEngines {
         }
     }
 
+    /// Unloads the model, then deletes its files. Blocking: a load that was running and a worker take seconds to end.
+    pub fn delete(&self, id: &str) -> Result<(), ManagerError> {
+        self.delete_within(id, UNLOAD_LIMIT)
+    }
+
+    /// Deletes nothing while the model still loads or stops at the end of `limit`.
+    fn delete_within(&self, id: &str, limit: Duration) -> Result<(), ManagerError> {
+        let started = Instant::now();
+        loop {
+            self.unload(id);
+            if !self.slots.lock().expect("engine state mutex poisoned").contains_key(id) {
+                return self.manager.delete(id);
+            }
+            if started.elapsed() >= limit {
+                tracing::warn!("{id} was not deleted: it is still loading or stopping");
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
+            }
+            std::thread::sleep(UNLOAD_POLL);
+        }
+    }
+
     pub async fn restart(&self, id: &str) -> EngineStatus {
         self.unload(id);
         let _ = self.ensure_loaded(id).await;
@@ -233,6 +271,7 @@ impl LocalEngines {
         if !self.manager.is_installed(id) {
             return Err(ProviderError::new(ErrorKind::Unavailable, format!("{} is not downloaded", spec.name)));
         }
+        let _request = self.request_token(id);
         // The load lock is held for a whole load, so a loaded model must not wait behind another model's load.
         if let Some(slot) = Self::loaded(self.slots.lock().expect("engine state mutex poisoned").get(id).cloned()) {
             return Ok(slot);
@@ -623,9 +662,9 @@ impl LocalBackend for LocalEngines {
 
 #[cfg(test)]
 mod tests {
-    use super::{mapped_weights_bytes, runtime_failure};
-    use crate::runtime_error::RuntimeError;
-    use dito_core::error::ErrorKind;
+    use super::*;
+    use crate::runtime::NoRuntime;
+    use dito_core::config::ConfigStore;
 
     #[test]
     fn a_cut_off_output_is_a_final_bad_response() {
@@ -635,6 +674,20 @@ mod tests {
         assert!(!truncated.is_retryable(), "the same budget would cut a retry at the same place");
         assert!(!runtime_failure(RuntimeError::Cancelled).is_retryable());
         assert!(!runtime_failure(RuntimeError::Engine("failed".into())).is_retryable());
+    }
+
+    #[test]
+    fn a_model_that_does_not_stop_in_time_is_not_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        config.update(|c| c.models_dir = Some(dir.path().join("models"))).unwrap();
+        let manager = ModelManager::new(config);
+        let id = manager.catalog()[0].id.clone();
+        std::fs::create_dir_all(manager.model_dir(&id)).unwrap();
+        let engines = LocalEngines::new(manager.clone(), Arc::new(NoRuntime));
+        engines.slots.lock().unwrap().insert(id.clone(), Slot::Stopping(Arc::default()));
+        assert!(matches!(engines.delete_within(&id, Duration::ZERO), Err(ManagerError::Io(_))));
+        assert!(manager.model_dir(&id).exists());
     }
 
     #[test]

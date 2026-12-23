@@ -103,9 +103,12 @@ impl ModelsPage {
                 label: c.t(Tr::ModelsDownloadAgain),
                 tone: MenuTone::Default,
                 on_click: Rc::new(move |_, _| {
-                    if again_st.models.delete(&again_id).is_ok() {
-                        let _ = again_st.models.start_download(&again_id);
-                    }
+                    let (local, id) = (again_st.local.clone(), again_id.clone());
+                    again_st.rt.spawn_blocking(move || {
+                        if local.delete(&id).is_ok() {
+                            let _ = local.manager().start_download(&id);
+                        }
+                    });
                 }),
             },
             MenuItem {
@@ -121,11 +124,8 @@ impl ModelsPage {
                 label: c.t(Tr::ModelsDelete),
                 tone: MenuTone::Default,
                 on_click: Rc::new(move |_, _| {
-                    let (local, models, id) = (st.local.clone(), st.models.clone(), delete_id.clone());
-                    st.rt.spawn_blocking(move || {
-                        local.unload(&id);
-                        let _ = models.delete(&id);
-                    });
+                    let (local, id) = (st.local.clone(), delete_id.clone());
+                    st.rt.spawn_blocking(move || local.delete(&id));
                 }),
             },
         ]

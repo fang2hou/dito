@@ -213,6 +213,81 @@ async fn delete_removes_the_model_and_a_fresh_manager_sees_the_disk() {
     assert!(!r.mgr.model_dir("a").exists());
 }
 
+/// A model of two files, of which the second takes long enough to be cancelled.
+async fn rig_with_two_files() -> (Rig, ModelManager) {
+    let r = rig(&[("a", 60_000, true), ("b", 400_000, true)]).await;
+    let mut spec = r.mgr.catalog()[0].clone();
+    spec.files.push(FileSpec { name: "n.bin".into(), ..r.mgr.catalog()[1].files[0].clone() });
+    r.srv.behavior(|b| b.download_chunk_delay = Duration::from_millis(40));
+    let mgr = ModelManager::with_catalog(vec![spec], r.cfg.clone());
+    (r, mgr)
+}
+
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != ".download.lock")
+        .collect();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn cancel_during_the_second_file_also_removes_the_finished_first_one() {
+    let (_r, mgr) = rig_with_two_files().await;
+    let in_second_file = |s: &ModelState| matches!(s, ModelState::Downloading { done, .. } if *done > 60_000);
+    mgr.start_download("a").unwrap();
+    until(&mgr, "a", in_second_file).await;
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin.part"]);
+    std::fs::write(mgr.model_dir("a").join("notes.txt"), "the user's file").unwrap();
+    mgr.cancel("a");
+    until(&mgr, "a", |s| !s.is_active()).await;
+    assert_eq!(mgr.state("a"), ModelState::NotInstalled);
+    assert_eq!(files_in(&mgr.model_dir("a")), ["notes.txt"]);
+    assert_eq!(mgr.storage().used_bytes, 0);
+}
+
+#[tokio::test]
+async fn cancel_of_a_paused_download_removes_its_finished_files_too() {
+    let (r, mgr) = rig_with_two_files().await;
+    mgr.start_download("a").unwrap();
+    until(&mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > 60_000)).await;
+    mgr.pause("a");
+    until(&mgr, "a", |s| matches!(s, ModelState::Paused { .. })).await;
+    // A fresh manager has no job, as after a restart of the app.
+    let again = ModelManager::with_catalog(mgr.catalog().to_vec(), r.cfg.clone());
+    assert!(matches!(again.state("a"), ModelState::Paused { done, .. } if done > 60_000));
+    again.cancel("a");
+    assert_eq!(again.state("a"), ModelState::NotInstalled);
+    assert!(files_in(&again.model_dir("a")).is_empty());
+}
+
+#[tokio::test]
+async fn cancel_in_another_instance_keeps_the_files_of_a_running_and_of_a_finished_download() {
+    let (r, mgr) = rig_with_two_files().await;
+    let waiting = ModelManager::with_catalog(mgr.catalog().to_vec(), r.cfg.clone());
+    mgr.start_download("a").unwrap();
+    until(&mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > 60_000)).await;
+    waiting.start_download("a").unwrap();
+    // The state of an instance that waits for its turn does not change until the cancel reads the disk.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(waiting.state("a"), ModelState::NotInstalled);
+    waiting.cancel("a");
+    until(&waiting, "a", |s| matches!(s, ModelState::Paused { .. })).await;
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin.part"]);
+
+    waiting.cancel("a");
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin.part"], "a paused row leaves a running download alone");
+
+    r.srv.behavior(|b| b.download_chunk_delay = Duration::ZERO);
+    until(&mgr, "a", |s| *s == ModelState::Installed).await;
+    assert!(matches!(waiting.state("a"), ModelState::Paused { .. }));
+    waiting.cancel("a");
+    assert_eq!(waiting.state("a"), ModelState::Installed);
+    assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin"]);
+}
+
 #[tokio::test]
 async fn changing_the_folder_moves_models_and_updates_config() {
     let r = rig(&[("a", 10_000, true)]).await;
