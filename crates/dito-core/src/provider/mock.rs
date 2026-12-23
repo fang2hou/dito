@@ -89,9 +89,12 @@ pub fn rule_polish(text: &str) -> String {
     }
 }
 
-/// What a mock engine answers to any text model request: the name-shaped words of a word finder passage, one per
-/// line, or the rule-polished text of everything else.
+/// What a mock engine answers to any text model request: the live meeting notes of a notes request, the name-shaped
+/// words of a word finder passage, one per line, or the rule-polished text of everything else.
 pub fn rule_reply(system: &str, user: &str) -> String {
+    if let Some(notes) = MockMeetingModel::notes(system, user) {
+        return notes;
+    }
     if !crate::word_finder::is_request(system) {
         return rule_polish(user);
     }
@@ -296,6 +299,28 @@ impl MockMeetingModel {
             .collect()
     }
 
+    /// The memo or the topic hint a notes request asks for, from the transcript in its last user turn.
+    fn notes(system: &str, last: &str) -> Option<String> {
+        let lines = Self::transcript(last);
+        if system.contains("You keep the memo of a meeting") {
+            let step = (lines.len() / 4).max(1);
+            let picked: Vec<_> = lines.iter().step_by(step).take(4).collect();
+            let words = |i: usize| picked.get(i).map(|(_, words)| words);
+            let mut reply: Vec<String> = [("DECIDED", words(0)), ("TODO", words(1)), ("OPEN", words(2))]
+                .into_iter()
+                .filter_map(|(label, words)| Some(format!("{label}: {}", words?)))
+                .collect();
+            reply.extend(picked.iter().map(|(at, words)| format!("FLOW: [{at}] {words}")));
+            reply.push("END".into());
+            Some(reply.join("\n"))
+        } else if system.contains("You name the current topic") {
+            let topic = lines.last().map_or("", |(_, words)| words.as_str());
+            Some(format!("NOW: {topic}"))
+        } else {
+            None
+        }
+    }
+
     fn clip(text: &str, chars: usize) -> String {
         let head: String = text.chars().take(chars).collect();
         if text.chars().count() > chars { format!("{head}…") } else { head }
@@ -311,23 +336,7 @@ impl TextModel for MockMeetingModel {
     async fn chat(&self, req: &ChatRequest, on_delta: ChatDelta<'_>, _: &ChatCancel) -> ProviderResult<String> {
         let system = req.messages.iter().find(|m| m.role == ChatRole::System).map_or("", |m| m.content.as_str());
         let last = req.messages.iter().rev().find(|m| m.role == ChatRole::User).map_or("", |m| m.content.as_str());
-        let reply = if system.contains("You keep the memo of a meeting") {
-            let lines = Self::transcript(last);
-            let step = (lines.len() / 4).max(1);
-            let picked: Vec<_> = lines.iter().step_by(step).take(4).collect();
-            let words = |i: usize| picked.get(i).map(|(_, words)| words);
-            let mut reply: Vec<String> = [("DECIDED", words(0)), ("TODO", words(1)), ("OPEN", words(2))]
-                .into_iter()
-                .filter_map(|(label, words)| Some(format!("{label}: {}", words?)))
-                .collect();
-            reply.extend(picked.iter().map(|(at, words)| format!("FLOW: [{at}] {words}")));
-            reply.push("END".into());
-            reply.join("\n")
-        } else if system.contains("You name the current topic") {
-            let lines = Self::transcript(last);
-            let topic = lines.last().map_or("", |(_, words)| words.as_str());
-            format!("NOW: {topic}")
-        } else {
+        let reply = Self::notes(system, last).unwrap_or_else(|| {
             let lines = Self::transcript(last);
             let times: Vec<&str> = lines.iter().rev().take(3).rev().map(|(at, _)| at.as_str()).collect();
             let asked = last.rsplit("</meeting>").next().unwrap_or(last).trim();
@@ -335,7 +344,7 @@ impl TextModel for MockMeetingModel {
             let evidence =
                 if times.is_empty() { String::new() } else { format!("\n\n{} の発言", times.join("、")) };
             format!("{asked} について、直近の発言は「{}」です。{evidence}", Self::clip(said, 40))
-        };
+        });
         for piece in reply.split_inclusive('。') {
             on_delta(piece);
         }

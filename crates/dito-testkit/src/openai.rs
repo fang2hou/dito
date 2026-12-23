@@ -62,6 +62,13 @@ pub(crate) async fn chat(State(s): SharedState, headers: HeaderMap, Json(body): 
         )
             .into_response();
     }
+    if s.behavior().reject_temperature && body.get("temperature").is_some_and(|t| t.as_f64() != Some(1.0)) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"message": "Unsupported value: 'temperature' does not support this value with this model. Only the default (1) value is supported."}})),
+        )
+            .into_response();
+    }
     let polished =
         mock::rule_reply(msg("system").as_deref().unwrap_or_default(), msg("user").as_deref().unwrap_or_default());
     let finish_reason = if s.behavior().truncate_chat { "length" } else { "stop" };

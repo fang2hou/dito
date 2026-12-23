@@ -465,10 +465,15 @@ impl Run {
             ui_names: SpeakerNames { me: &deps.me, others: &deps.others },
             offset: deps.offset_secs,
         };
-        let request = match job {
+        let mut request = match job {
             Job::Hint => hint_request(&frame, utterances, notes.now.as_ref(), budget),
             Job::Memo { .. } => memo_request(&frame, utterances, &notes.memo, budget),
         };
+        if !ready.local {
+            // A cloud model keeps the temperature its configuration names, as the chat does: reasoning models
+            // refuse any other.
+            request.temperature = None;
+        }
         let reply = ask(&ready, &request, request_timeout(job, ready.local), cancel).await?;
         match job {
             Job::Hint => {

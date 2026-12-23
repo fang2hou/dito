@@ -272,6 +272,7 @@ async fn the_first_open_writes_notes_at_once_from_the_text_there_is() {
     assert_eq!(rig.model.memos(), 0, "a short meeting has nothing for the memo yet");
     let requests = rig.model.requests.lock().unwrap();
     assert_eq!(requests[0].max_tokens, Some(80), "a model that does not think keeps the short budget");
+    assert_eq!(requests[0].temperature, Some(0.2));
 }
 
 #[tokio::test]
@@ -381,6 +382,7 @@ async fn a_cloud_chat_model_writes_the_notes_with_its_own_reasoning() {
     assert_eq!(view.stale, Stale::default(), "the reasoning left room for the notes");
     let requests = rig.model.requests.lock().unwrap();
     assert!(requests.iter().all(|r| r.thinking.is_none()), "a cloud model keeps its configured reasoning");
+    assert!(requests.iter().all(|r| r.temperature.is_none()), "and its configured temperature");
     for r in requests.iter() {
         let floor = if r.messages[0].content.contains(MEMO) { 4_096 } else { CLOUD_CONFIGURED };
         assert_eq!(r.max_tokens, Some(floor), "the configured limit, raised only where the memo needs more");

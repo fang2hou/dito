@@ -8,6 +8,8 @@ pub struct Behavior {
     pub latency: Duration,
     pub fail_status: Option<u16>,
     pub reject_reasoning_effort: bool,
+    /// Chat completions refuse a `temperature` other than 1, as OpenAI's reasoning models do.
+    pub reject_temperature: bool,
     /// Chat completions end with `finish_reason: "length"`.
     pub truncate_chat: bool,
     /// Streamed chat completions: pause between content events.
@@ -27,6 +29,7 @@ impl Default for Behavior {
             latency: Duration::ZERO,
             fail_status: None,
             reject_reasoning_effort: false,
+            reject_temperature: false,
             truncate_chat: false,
             chat_chunk_delay: Duration::from_millis(40),
             transcript: "えーと 明日の3時に会議があります".into(),
