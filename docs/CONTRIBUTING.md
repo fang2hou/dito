@@ -83,7 +83,7 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Pull request rules | every pull request, including title edits | Conventional Commit title, branch flow |
 | Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks, fast Rust tests, CI clippy |
 | Pages | pushes to `main` touching `pages/**` or `scripts/release-manifest.sh`, or a dispatch (manual, from Release or from Release manifest refresh) | publishes `pages/` (including `models/v1.json`) and a freshly generated `releases/v1.json` to GitHub Pages |
-| Runtimes | pull requests into `main` touching `crates/dito-runtimes`, `crates/dito-local` or `Cargo.lock` | compiles the app with its default features, native runtimes included; not a required check |
+| Runtimes | pull requests into `main` touching `crates/dito-runtimes`, `crates/dito-local` or `Cargo.lock` | `cargo check` of the app with the native runtimes. It does not link and does not start for app-only changes, so the Alpha build is the first full link; not a required check |
 | Release manifest refresh | a release published, edited or deleted | dispatches Pages on `main` |
 | Release | pushes to `main` (Alpha), manual dispatch with channel `beta`, `stable` or `dry-run`, and Beta or Stable tags `v*.*.*` pushed by hand; all runs wait in one queue | plans the tag, builds a signed, notarized and stapled DMG, then tags the commit, uploads and verifies a draft release, publishes it for Alpha and Beta (Stable stays a draft) and refreshes Pages in its own job; a dry run keeps a 7-day workflow artifact only |
 
