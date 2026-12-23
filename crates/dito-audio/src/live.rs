@@ -10,12 +10,10 @@ use dito_core::transcription::{AudioSource, ChunkSink, LiveAudio, LiveInput};
 
 use crate::capture::{AutoOverrides, Microphone, resolve_input};
 use crate::resample::Resampler;
-use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, hold, open_stream};
+use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, hold, keep_current, open_stream};
 
 /// How often a system audio stream checks that it still records the device the sound goes to.
 const OUTPUT_CHECK: Duration = Duration::from_secs(1);
-/// A Bluetooth output is not ready the moment it becomes the default, so opening it is tried this often.
-const REOPEN_TRIES: u32 = 5;
 
 /// `microphone` gives the configured input device (empty for automatic) and the automatic picking overrides; it is
 /// read at every open.
@@ -119,36 +117,6 @@ impl OutputTap {
     }
 }
 
-/// Opens `stream` again whenever it is no longer current, until `stop` closes. Returns why it gave up, if it did.
-fn keep_current<S>(
-    stop: &mpsc::Receiver<()>,
-    every: Duration,
-    stream: S,
-    is_current: impl Fn(&S) -> bool,
-    open: impl Fn() -> Result<S, RecorderError>,
-) -> Option<RecorderError> {
-    let (mut stream, mut failures) = (Some(stream), 0);
-    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(every) {
-        if stream.as_ref().is_some_and(&is_current) {
-            continue;
-        }
-        drop(stream.take());
-        match open() {
-            Ok(opened) => {
-                tracing::info!("the system audio stream was opened again on the current output");
-                (stream, failures) = (Some(opened), 0);
-            }
-            Err(error) => {
-                failures += 1;
-                if failures == REOPEN_TRIES {
-                    return Some(error);
-                }
-            }
-        }
-    }
-    None
-}
-
 impl LiveAudio for LiveCapture {
     fn open(&self, source: AudioSource, on_chunk: ChunkSink) -> Result<Box<dyn LiveInput>, RecorderError> {
         const NAME: &str = "dito-live-audio";
@@ -160,7 +128,11 @@ impl LiveAudio for LiveCapture {
             AudioSource::System => {
                 let reopen_into = sink;
                 let keep = move |tap, stop: &mpsc::Receiver<()>| {
-                    let open = || OutputTap::open(&reopen_into);
+                    let open = || {
+                        let tap = OutputTap::open(&reopen_into)?;
+                        tracing::info!("the system audio stream was opened again on the current output");
+                        Ok(tap)
+                    };
                     if let Some(error) = keep_current(stop, OUTPUT_CHECK, tap, OutputTap::is_current, open)
                         && let Ok(mut lost) = report.lock()
                     {
@@ -180,45 +152,7 @@ impl LiveAudio for LiveCapture {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
-
-    const EVERY: Duration = Duration::from_millis(1);
-
-    /// Runs `keep_current` over numbered streams, from 0. `current` says which are still current, `opens` answers each
-    /// open in turn, and the stop comes with the first look at a current stream, so opening after that one fails.
-    fn keep(current: impl Fn(&u32) -> bool, opens: Vec<Option<u32>>) -> Option<String> {
-        let (stop, stopped) = mpsc::channel::<()>();
-        let (stop, opens) = (RefCell::new(Some(stop)), RefCell::new(opens.into_iter()));
-        let is_current = |stream: &u32| {
-            let current = current(stream);
-            if current {
-                stop.take();
-            }
-            current
-        };
-        let open = || {
-            let next = opens.borrow_mut().next().expect("no further open is expected");
-            next.ok_or(RecorderError::NoInputDevice)
-        };
-        let lost = keep_current(&stopped, EVERY, 0, is_current, open);
-        assert_eq!(opens.borrow().len(), 0, "an expected open did not happen");
-        lost.map(|error| error.to_string())
-    }
-
-    #[test]
-    fn only_a_stream_that_is_no_longer_current_is_opened_again() {
-        assert_eq!(keep(|_| true, vec![]), None);
-        assert_eq!(keep(|stream| *stream == 3, vec![Some(1), Some(2), Some(3)]), None);
-    }
-
-    #[test]
-    fn a_device_that_takes_a_moment_is_waited_for_and_one_that_never_opens_is_lost() {
-        let second_try = vec![None, None, None, None, Some(1), None, None, None, None, Some(2)];
-        assert_eq!(keep(|stream| *stream == 2, second_try), None);
-        assert_eq!(keep(|_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
-    }
 
     #[test]
     fn stopping_does_not_wait_for_a_stream_that_is_still_opening() {
@@ -234,7 +168,7 @@ mod tests {
                 let _ = open_done.recv();
                 Ok(1)
             };
-            kept.send(keep_current(stop, EVERY, stream, |_| false, open).is_none()).unwrap();
+            kept.send(keep_current(stop, Duration::from_millis(1), stream, |_| false, open).is_none()).unwrap();
         };
         let thread = StreamThread::open("test", OPEN_TIMEOUT, || Ok(0), keep).unwrap();
         let live = LiveStream { _sink: SinkOwner(sink), _thread: thread, lost: Ended::default() };
