@@ -272,6 +272,7 @@ async fn the_first_open_writes_notes_at_once_from_the_text_there_is() {
     assert_eq!(rig.model.memos(), 0, "a short meeting has nothing for the memo yet");
     let requests = rig.model.requests.lock().unwrap();
     assert_eq!(requests[0].max_tokens, Some(80), "a model that does not think keeps the short budget");
+    assert_eq!(requests[0].temperature, Some(0.2));
 }
 
 #[tokio::test]
@@ -381,6 +382,7 @@ async fn a_cloud_chat_model_writes_the_notes_with_its_own_reasoning() {
     assert_eq!(view.stale, Stale::default(), "the reasoning left room for the notes");
     let requests = rig.model.requests.lock().unwrap();
     assert!(requests.iter().all(|r| r.thinking.is_none()), "a cloud model keeps its configured reasoning");
+    assert!(requests.iter().all(|r| r.temperature.is_none()), "and its configured temperature");
     for r in requests.iter() {
         let floor = if r.messages[0].content.contains(MEMO) { 4_096 } else { CLOUD_CONFIGURED };
         assert_eq!(r.max_tokens, Some(floor), "the configured limit, raised only where the memo needs more");
@@ -677,7 +679,7 @@ async fn changes_to_the_live_paragraph_can_refresh_a_hint_at_the_same_timestamp(
 }
 
 #[tokio::test(start_paused = true)]
-async fn each_kind_and_model_location_has_its_own_timeout() {
+async fn each_kind_has_its_own_timeout_wherever_the_model_runs() {
     struct Hanging;
     #[async_trait]
     impl TextModel for Hanging {
@@ -691,7 +693,8 @@ async fn each_kind_and_model_location_has_its_own_timeout() {
     }
 
     let memo = Job::Memo { last: false };
-    for (job, local, seconds) in [(Job::Hint, false, 20), (Job::Hint, true, 45), (memo, false, 60), (memo, true, 180)] {
+    for (job, local, seconds) in [(Job::Hint, false, 45), (Job::Hint, true, 45), (memo, false, 180), (memo, true, 180)]
+    {
         let ready = NotesModel {
             model: Arc::new(Hanging),
             limits: Limits::CLOUD,
@@ -702,7 +705,7 @@ async fn each_kind_and_model_location_has_its_own_timeout() {
         };
         let cancel = ChatCancel::default();
         let began = Instant::now();
-        let result = ask(&ready, &ChatRequest::default(), request_timeout(job, ready.local), &cancel).await;
+        let result = ask(&ready, &ChatRequest::default(), request_timeout(job), &cancel).await;
         assert!(matches!(result, Err(Failure::Timeout(_))));
         assert_eq!(began.elapsed(), Duration::from_secs(seconds));
         assert!(cancel.is_cancelled());

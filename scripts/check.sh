@@ -75,7 +75,7 @@ test_args=(
 
 step "fmt (cargo fmt --all -- --check)" cargo fmt --all -- --check
 step "tests" cargo test "${test_args[@]}" --lib --bin dito --bin dito-updater \
-  --test engines --test downloads --test providers --test configured_asr --test i18n_coverage --test demo_run --test warm_up
+  --test engines --test downloads --test providers --test configured_asr --test i18n_coverage --test demo_run --test warm_up --test meeting_notes
 # bedrock.rs sets AWS_* environment variables from every test, which is only sound on one thread.
 step "bedrock tests (single thread)" cargo test "${test_args[@]}" --test bedrock -- --test-threads=1
 # The managed workers are plain Rust; the other runtimes need native toolchains the fast check does not build.

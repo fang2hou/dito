@@ -52,7 +52,7 @@ pub enum Unavailable {
 pub struct NotesModel {
     pub model: Arc<dyn TextModel>,
     pub limits: Limits,
-    /// Local inference gets more time to answer than a cloud request.
+    /// Runs on this Mac, so the notes choose its temperature; a cloud model keeps the one its configuration names.
     pub local: bool,
     /// The model can switch its reasoning off, which a summary has no use for.
     pub thinking_off: bool,
@@ -465,11 +465,16 @@ impl Run {
             ui_names: SpeakerNames { me: &deps.me, others: &deps.others },
             offset: deps.offset_secs,
         };
-        let request = match job {
+        let mut request = match job {
             Job::Hint => hint_request(&frame, utterances, notes.now.as_ref(), budget),
             Job::Memo { .. } => memo_request(&frame, utterances, &notes.memo, budget),
         };
-        let reply = ask(&ready, &request, request_timeout(job, ready.local), cancel).await?;
+        if !ready.local {
+            // A cloud model keeps the temperature its configuration names, as the chat does: reasoning models
+            // refuse any other.
+            request.temperature = None;
+        }
+        let reply = ask(&ready, &request, request_timeout(job), cancel).await?;
         match job {
             Job::Hint => {
                 let topic = read_hint(&reply)?;
@@ -526,12 +531,12 @@ fn add_hint(notes: &mut Notes, hint: Hint) {
     }
 }
 
-fn request_timeout(job: Job, local: bool) -> Duration {
-    Duration::from_secs(match (job, local) {
-        (Job::Hint, false) => 20,
-        (Job::Hint, true) => 45,
-        (Job::Memo { .. }, false) => 60,
-        (Job::Memo { .. }, true) => 180,
+/// The same for a local and a cloud model: a cloud model keeps its reasoning, which can take as long as local
+/// inference.
+fn request_timeout(job: Job) -> Duration {
+    Duration::from_secs(match job {
+        Job::Hint => 45,
+        Job::Memo { .. } => 180,
     })
 }
 

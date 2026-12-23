@@ -177,6 +177,35 @@ async fn reasoning_effort_is_dropped_and_retried_for_models_that_reject_it() {
     assert_eq!(reqs[1].body.as_ref().unwrap()["temperature"], json!(0.3), "the retry keeps the other parameters");
 }
 
+#[tokio::test]
+async fn a_refused_max_tokens_is_sent_again_as_max_completion_tokens_and_remembered() {
+    let srv = MockServer::start().await.unwrap();
+    srv.behavior(|b| {
+        b.reject_max_tokens = true;
+        b.reject_reasoning_effort = true;
+        b.chat_chunk_delay = Duration::ZERO;
+    });
+    let cfg = compat_cfg(&format!("{}/v1", srv.url));
+    let engine = factory(Some("k")).text_model(&cfg).await.unwrap().unwrap();
+    let limited = ChatRequest { max_tokens: Some(2048), ..question("ok") };
+    assert_eq!(engine.chat(&limited, &mut |_| {}, &ChatCancel::default()).await.unwrap(), "ok.");
+    engine.chat(&limited, &mut |_| {}, &ChatCancel::default()).await.unwrap();
+
+    let limits: Vec<_> = srv
+        .requests()
+        .iter()
+        .map(|r| {
+            let body = r.body.as_ref().unwrap();
+            (body.get("max_tokens").is_some(), body.get("max_completion_tokens").cloned(), r.reasoning_effort.is_some())
+        })
+        .collect();
+    assert_eq!(
+        limits,
+        [(true, None, true), (true, None, false), (false, Some(json!(2048)), false), (false, Some(json!(2048)), false)],
+        "each refused field is set aside once, and later requests start without both"
+    );
+}
+
 fn body_keys(body: &serde_json::Value) -> Vec<&str> {
     let mut keys: Vec<_> = body.as_object().expect("a JSON object").keys().map(String::as_str).collect();
     keys.sort_unstable();
