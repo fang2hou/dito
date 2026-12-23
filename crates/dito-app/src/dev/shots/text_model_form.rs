@@ -108,7 +108,7 @@ fn ids(st: &AppState) -> Vec<String> {
 }
 
 fn key_of(st: &AppState, id: &str) -> Option<String> {
-    st.secrets.get(&text_account(id))
+    st.secrets.get(&text_account(id)).unwrap()
 }
 
 fn shot_name(name: &str, language: &str, tag: &str) -> String {

@@ -447,26 +447,26 @@ reasoning_effort = "minimal"
         let list = config.text_model.text_configurations(config.general.lang());
         assert_eq!(list.items.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["bedrock", "compat"]);
         assert_eq!(list.selected, "bedrock");
-        assert_eq!(secrets.get("polish.azure"), None);
-        assert_eq!(secrets.get("polish.compat").as_deref(), Some("key"));
+        assert_eq!(secrets.get("polish.azure").unwrap(), None);
+        assert_eq!(secrets.get("polish.compat").unwrap().as_deref(), Some("key"));
         let reopened = ConfigStore::open(&path).unwrap().get();
         assert_eq!(reopened.text_model.text_configurations(reopened.general.lang()).items.len(), 2, "on disk");
 
         assert!(store.remove_cloud_text_configuration("bedrock", &secrets).unwrap());
         assert!(!store.remove_cloud_text_configuration("compat", &secrets).unwrap());
         assert!(!store.remove_cloud_text_configuration("missing", &secrets).unwrap());
-        assert_eq!(secrets.get("polish.compat").as_deref(), Some("key"));
+        assert_eq!(secrets.get("polish.compat").unwrap().as_deref(), Some("key"));
 
         assert!(store.remove_cloud_asr_configuration("funasr", &secrets).unwrap());
-        assert_eq!(secrets.get("asr.funasr"), None);
-        assert_eq!(secrets.get("asr.openrouter").as_deref(), Some("key"));
+        assert_eq!(secrets.get("asr.funasr").unwrap(), None);
+        assert_eq!(secrets.get("asr.openrouter").unwrap().as_deref(), Some("key"));
         assert_eq!(store.get().asr.cloud_asr.as_ref().unwrap().selected, "qwen_asr");
 
         // A Keychain that refuses the deletion does not bring the configuration back.
         struct Locked;
         impl SecretStore for Locked {
-            fn get(&self, _: &str) -> Option<String> {
-                None
+            fn get(&self, _: &str) -> std::result::Result<Option<String>, SecretError> {
+                Ok(None)
             }
             fn has(&self, _: &str) -> bool {
                 false

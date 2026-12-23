@@ -207,8 +207,9 @@ impl EngineFactory {
         self
     }
 
-    fn secret(&self, account: Option<&str>) -> String {
-        account.and_then(|account| self.secrets.get(account)).unwrap_or_default()
+    /// A refused read fails the build, so no engine without its key is kept and the next request asks again.
+    fn secret(&self, account: Option<&str>) -> ProviderResult<String> {
+        Ok(account.map(|account| self.secrets.get(account)).transpose()?.flatten().unwrap_or_default())
     }
 
     /// Takes nothing but the inputs the engine is cached under, so nothing outside them can shape it.
@@ -218,12 +219,12 @@ impl EngineFactory {
         Ok(match &inputs.target {
             CloudTextTarget::Azure { endpoint, deployment } => Arc::new(OpenAiEngine::new(
                 Flavor::Azure { endpoint: endpoint.clone(), deployment: deployment.clone() },
-                key(),
+                key()?,
                 params,
             )?),
             CloudTextTarget::Compat { base_url, model } => Arc::new(OpenAiEngine::new(
                 Flavor::Compat { base_url: base_url.clone(), model: model.clone() },
-                key(),
+                key()?,
                 params,
             )?),
             CloudTextTarget::Bedrock { profile, region, model_id } => Arc::new(
@@ -296,7 +297,7 @@ impl EngineFactory {
             Source::Provider => {
                 let inputs = self.speech_inputs(e)?;
                 let build = async {
-                    let key = self.secret(inputs.account.as_deref());
+                    let key = self.secret(inputs.account.as_deref())?;
                     Ok(Arc::new(ConfiguredAsr::new(inputs.config.clone(), key)?) as Arc<dyn Transcriber>)
                 };
                 self.cloud_engine(|cache| &mut cache.speech, &inputs, lookup, build).await
@@ -492,7 +493,7 @@ impl Engines for FixedEngines {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::secrets::MemorySecrets;
+    use crate::secrets::{MemorySecrets, SecretError};
 
     fn factory() -> EngineFactory {
         EngineFactory::new(Arc::new(MemorySecrets::default()))
@@ -663,6 +664,45 @@ mod tests {
         assert!(!Arc::ptr_eq(&first.0, &text_model(&factory, &a).await));
         assert!(!Arc::ptr_eq(&first.1, &text_model(&factory, &b).await));
         assert!(!Arc::ptr_eq(&speech, &factory.transcriber(&a).await.unwrap()));
+    }
+
+    /// Refuses every read until it is unlocked, as the Keychain does while its prompt is declined.
+    #[derive(Default)]
+    struct RefusingSecrets {
+        inner: MemorySecrets,
+        unlocked: std::sync::atomic::AtomicBool,
+    }
+
+    impl SecretStore for RefusingSecrets {
+        fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
+            if !self.unlocked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(SecretError::Backend("refused".into()));
+            }
+            self.inner.get(account)
+        }
+        fn has(&self, account: &str) -> bool {
+            self.inner.has(account)
+        }
+        fn set(&self, account: &str, value: &str) -> Result<(), SecretError> {
+            self.inner.set(account, value)
+        }
+        fn delete(&self, account: &str) -> Result<(), SecretError> {
+            self.inner.delete(account)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_is_an_authentication_error_and_the_next_request_asks_again() {
+        let secrets = Arc::new(RefusingSecrets::default());
+        let factory = EngineFactory::new(secrets.clone());
+        let cfg = with_cloud_speech(compat_config("model-a"));
+
+        assert_eq!(factory.transcriber(&cfg).await.err().expect("speech has no key").kind, ErrorKind::Auth);
+        assert_eq!(factory.text_model(&cfg).await.err().expect("text has no key").kind, ErrorKind::Auth);
+
+        secrets.unlocked.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(factory.transcriber(&cfg).await.is_ok(), "nothing was cached for the refused read");
+        assert!(factory.text_model(&cfg).await.is_ok());
     }
 
     #[tokio::test]

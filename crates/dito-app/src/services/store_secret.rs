@@ -9,8 +9,3 @@ pub fn try_store_secret(st: &AppState, account: &str, value: &str) -> Result<(),
     st.factory.invalidate_engines();
     result.inspect_err(|e| tracing::warn!("could not store API key: {e}"))
 }
-
-/// [`try_store_secret`] for a key whose failure the caller has nothing to say about.
-pub fn store_secret(st: &AppState, account: &str, value: &str) {
-    let _ = try_store_secret(st, account, value);
-}

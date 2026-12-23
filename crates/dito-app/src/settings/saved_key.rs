@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use dito_core::secrets::SecretStore;
+use dito_core::secrets::{SecretError, SecretStore};
 
 const MASK_CHAR: char = '\u{2022}';
 
@@ -29,15 +29,15 @@ pub(crate) fn typed(value: &str) -> Cow<'_, str> {
 }
 
 /// The key to use: the stored one while the field still shows the mask.
-pub(crate) fn resolve(secrets: &dyn SecretStore, account: &str, field: String) -> String {
-    if field == MASK { secrets.get(account).unwrap_or_default() } else { field }
+pub(crate) fn resolve(secrets: &dyn SecretStore, account: &str, field: String) -> Result<String, SecretError> {
+    if field == MASK { Ok(secrets.get(account)?.unwrap_or_default()) } else { Ok(field) }
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use dito_core::secrets::{MemorySecrets, SecretError};
+    use dito_core::secrets::MemorySecrets;
 
     use super::*;
 
@@ -61,7 +61,7 @@ pub(crate) mod tests {
     }
 
     impl SecretStore for RecordingSecrets {
-        fn get(&self, account: &str) -> Option<String> {
+        fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
             self.gets.fetch_add(1, Ordering::SeqCst);
             self.inner.get(account)
         }
@@ -102,9 +102,9 @@ pub(crate) mod tests {
     fn only_a_field_left_masked_reads_the_stored_key() {
         let secrets = RecordingSecrets::default();
         secrets.set("asr.qwen_asr", "sk-stored").unwrap();
-        assert_eq!(resolve(&secrets, "asr.qwen_asr", "sk-typed".into()), "sk-typed");
+        assert_eq!(resolve(&secrets, "asr.qwen_asr", "sk-typed".into()).unwrap(), "sk-typed");
         assert_eq!(secrets.gets(), 0);
-        assert_eq!(resolve(&secrets, "asr.qwen_asr", MASK.into()), "sk-stored");
+        assert_eq!(resolve(&secrets, "asr.qwen_asr", MASK.into()).unwrap(), "sk-stored");
         assert_eq!(secrets.gets(), 1);
     }
 }

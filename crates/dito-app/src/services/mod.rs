@@ -30,6 +30,6 @@ pub use queries::{
     StatsSnapshot, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot, wordbook_words,
 };
 pub use save_config::{save_config, try_save_config};
-pub use store_secret::{store_secret, try_store_secret};
+pub use store_secret::try_store_secret;
 pub use updater::{UpdateSnapshot, UpdaterService};
 pub use watch_config::watch_config;

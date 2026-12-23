@@ -64,8 +64,8 @@ fn backend_error(error: Error) -> SecretError {
 }
 
 impl SecretStore for KeychainSecrets {
-    fn get(&self, account: &str) -> Option<String> {
-        self.cache.get(account, || self.read(account))
+    fn get(&self, account: &str) -> Result<Option<String>, SecretError> {
+        self.cache.get(account, || self.read(account)).map_err(backend_error)
     }
 
     fn has(&self, account: &str) -> bool {
@@ -97,21 +97,19 @@ impl SecretStore for KeychainSecrets {
 struct Cache(Mutex<HashMap<String, Option<String>>>);
 
 impl Cache {
-    fn get(&self, account: &str, read: impl FnOnce() -> Result<Option<String>, Error>) -> Option<String> {
+    fn get(
+        &self,
+        account: &str,
+        read: impl FnOnce() -> Result<Option<String>, Error>,
+    ) -> Result<Option<String>, Error> {
         let mut known = self.0.lock().expect("keychain cache mutex poisoned");
         if let Some(value) = known.get(account) {
-            return value.clone();
+            return Ok(value.clone());
         }
-        match read() {
-            Ok(value) => {
-                known.insert(account.to_owned(), value.clone());
-                value
-            }
-            Err(error) => {
-                tracing::warn!(%error, account, "could not read the key from the Keychain");
-                None
-            }
-        }
+        let value =
+            read().inspect_err(|error| tracing::warn!(%error, account, "could not read the key from the Keychain"))?;
+        known.insert(account.to_owned(), value.clone());
+        Ok(value)
     }
 
     /// A key found this way is not read, so only its absence is remembered.
@@ -168,8 +166,8 @@ mod tests {
             reads.set(reads.get() + 1);
             Ok(Some("key".to_owned()))
         };
-        assert_eq!(cache.get("asr.funasr", read).as_deref(), Some("key"));
-        assert_eq!(cache.get("asr.funasr", read).as_deref(), Some("key"));
+        assert_eq!(cache.get("asr.funasr", read).unwrap().as_deref(), Some("key"));
+        assert_eq!(cache.get("asr.funasr", read).unwrap().as_deref(), Some("key"));
         assert!(cache.has("asr.funasr", || panic!("a key in memory needs no lookup")));
         assert_eq!(reads.get(), 1);
     }
@@ -188,26 +186,26 @@ mod tests {
 
         assert!(!cache.has("polish.azure", || Ok(false)));
         assert!(!cache.has("polish.azure", || panic!("a known absence needs no lookup")));
-        assert_eq!(cache.get("polish.azure", || panic!("nor a read")), None);
+        assert_eq!(cache.get("polish.azure", || panic!("nor a read")).unwrap(), None);
     }
 
     #[test]
     fn writes_update_memory_and_failures_forget_it() {
         let cache = Cache::default();
         cache.write("asr.qwen_asr", Some("new"), || Ok(())).unwrap();
-        assert_eq!(cache.get("asr.qwen_asr", || panic!("a written key is in memory")).as_deref(), Some("new"));
+        assert_eq!(cache.get("asr.qwen_asr", || panic!("a written key is in memory")).unwrap().as_deref(), Some("new"));
         cache.write("asr.qwen_asr", None, || Ok(())).unwrap();
         assert!(!cache.has("asr.qwen_asr", || panic!("a deleted key is known to be gone")));
 
         assert!(cache.write("asr.qwen_asr", Some("other"), || Err(denied())).is_err());
-        assert_eq!(cache.get("asr.qwen_asr", || Ok(Some("on disk".to_owned()))).as_deref(), Some("on disk"));
+        assert_eq!(cache.get("asr.qwen_asr", || Ok(Some("on disk".to_owned()))).unwrap().as_deref(), Some("on disk"));
     }
 
     #[test]
     fn a_refused_read_is_asked_again() {
         let cache = Cache::default();
-        assert_eq!(cache.get("asr.funasr", || Err(denied())), None);
+        assert!(cache.get("asr.funasr", || Err(denied())).is_err(), "a refusal is not an absent key");
         assert!(!cache.has("asr.funasr", || Err(denied())));
-        assert_eq!(cache.get("asr.funasr", || Ok(Some("key".to_owned()))).as_deref(), Some("key"));
+        assert_eq!(cache.get("asr.funasr", || Ok(Some("key".to_owned()))).unwrap().as_deref(), Some("key"));
     }
 }
