@@ -67,20 +67,6 @@ impl Global for AppGlobal {}
 pub struct AppGlobal(pub Arc<AppState>);
 
 impl AppState {
-    /// Takes effect with the next recording.
-    pub fn recorder_device(&self, name: &str) {
-        if let Some(c) = &self.capture {
-            c.set_device(name);
-        }
-    }
-
-    /// Takes effect with the next recording.
-    pub fn recorder_auto(&self, overrides: &AutoOverrides) {
-        if let Some(c) = &self.capture {
-            c.set_auto_overrides(overrides);
-        }
-    }
-
     /// A data file this build cannot use fails the build with its `ConfigError` or `StoreError` intact in the error,
     /// so the caller decides which of them get a window of their own (see `startup_failure`).
     pub fn build(opts: Opts, rt: &tokio::runtime::Handle) -> Result<Arc<Self>> {
@@ -120,12 +106,8 @@ impl AppState {
         let (sink, own_inserts) = crate::services::own_window_sink(sink);
         let engines: Arc<dyn Engines> = factory.clone();
         let detectors: Arc<dyn VoiceDetectors> = Arc::new(ModelDetectors { models: models.clone() });
-        let microphone_cfg = cfg.clone();
         let transcription = transcription::spawn(TranscriptionDeps {
-            audio: Arc::new(LiveCapture::new(move || {
-                let cfg = microphone_cfg.get();
-                (cfg.general.microphone.clone(), cfg.general.microphone_auto.clone())
-            })),
+            audio: Arc::new(LiveCapture::new(microphone(&cfg))),
             detectors: detectors.clone(),
             engines: engines.clone(),
             config: cfg.clone(),
@@ -275,13 +257,18 @@ impl VoiceDetectors for ModelDetectors {
 }
 
 /// The real microphone, unless `--mock` or `--wav` replaces it (`--real-mic` keeps it under `--mock`).
-fn open_capture(opts: &Opts, cfg: &ConfigStore) -> Option<Arc<Capture>> {
+fn open_capture(opts: &Opts, cfg: &Arc<ConfigStore>) -> Option<Arc<Capture>> {
     let wanted = (!opts.mock || opts.real_mic) && opts.wav.is_none();
-    wanted.then(|| {
-        let capture = Arc::new(Capture::new(&cfg.get().general.microphone));
-        capture.set_auto_overrides(&cfg.get().general.microphone_auto);
-        capture
-    })
+    wanted.then(|| Arc::new(Capture::new(microphone(cfg))))
+}
+
+/// The microphone Settings shows, for whatever opens one.
+fn microphone(cfg: &Arc<ConfigStore>) -> impl Fn() -> (String, AutoOverrides) + Send + Sync + use<> {
+    let cfg = cfg.clone();
+    move || {
+        let cfg = cfg.get();
+        (cfg.general.microphone.clone(), cfg.general.microphone_auto.clone())
+    }
 }
 
 fn pick_recorder(opts: &Opts, capture: Option<&Arc<Capture>>) -> Result<Arc<dyn Recorder>> {

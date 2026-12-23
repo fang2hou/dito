@@ -57,10 +57,9 @@ impl GeneralPage {
                     active: !on,
                     tip: if on { c.t(Tr::GeneralIncludedInAutoPicking) } else { c.t(Tr::GeneralManualOnlyClickToAuto) },
                     on_click: Rc::new(move |_, _| {
-                        let (recorder_st, device) = (st.clone(), device.clone());
+                        let device = device.clone();
                         services::save_config(&st, move |cfg| {
                             cfg.general.microphone_auto.insert(device, !on);
-                            recorder_st.recorder_auto(&cfg.general.microphone_auto);
                         })
                     }),
                 }
@@ -85,7 +84,6 @@ impl GeneralPage {
             self.toggle(cx, "mic"),
             Rc::new(move |i, _, _| {
                 let name = if i == 0 { String::new() } else { names.get(i - 1).cloned().unwrap_or_default() };
-                st.recorder_device(&name);
                 services::save_config(&st, move |c| c.general.microphone = name)
             }),
         )

@@ -3,15 +3,15 @@
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, HostTrait};
 use dito_core::audio::SAMPLE_RATE;
 use dito_core::controller::RecorderError;
 use dito_core::transcription::{AudioSource, ChunkSink, LiveAudio, LiveInput};
 
-use crate::capture::{AutoOverrides, device_error, ends_stream, open_mono_stream_reporting, resolve_input};
+use crate::capture::{AutoOverrides, Microphone, resolve_input};
 use crate::resample::Resampler;
+use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, hold, open_stream};
 
-const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a system audio stream checks that it still records the device the sound goes to.
 const OUTPUT_CHECK: Duration = Duration::from_secs(1);
 /// A Bluetooth output is not ready the moment it becomes the default, so opening it is tried this often.
@@ -20,7 +20,7 @@ const REOPEN_TRIES: u32 = 5;
 /// `microphone` gives the configured input device (empty for automatic) and the automatic picking overrides; it is
 /// read at every open.
 pub struct LiveCapture {
-    microphone: Box<dyn Fn() -> (String, AutoOverrides) + Send + Sync>,
+    microphone: Microphone,
 }
 
 impl LiveCapture {
@@ -29,12 +29,11 @@ impl LiveCapture {
     }
 }
 
-/// The stream lives on its own thread. Dropping this ends the chunks at once and lets the thread close its stream by
-/// itself: Core Audio may keep it opening one for a long time.
+/// Dropping this ends the chunks at once and lets the thread close its stream by itself.
 struct LiveStream {
-    /// Held only for its drop, which ends the thread.
-    _stop: mpsc::Sender<()>,
-    sink: SharedSink,
+    /// Held only for their drops, which end the chunks and the thread.
+    _sink: SinkOwner,
+    _thread: StreamThread,
     /// Set once the stream has stopped and does not come back.
     lost: Ended,
 }
@@ -45,9 +44,12 @@ impl LiveInput for LiveStream {
     }
 }
 
-impl Drop for LiveStream {
+/// Empties the sink when it is dropped, so a stream that is still opening then delivers nothing.
+struct SinkOwner(SharedSink);
+
+impl Drop for SinkOwner {
     fn drop(&mut self) {
-        if let Ok(mut sink) = self.sink.lock() {
+        if let Ok(mut sink) = self.0.lock() {
             sink.take();
         }
     }
@@ -56,41 +58,26 @@ impl Drop for LiveStream {
 /// Empty once the input is dropped.
 type SharedSink = Arc<Mutex<Option<ChunkSink>>>;
 
-/// Why Core Audio stopped a stream, set from its error callback.
-type Ended = Arc<Mutex<Option<String>>>;
-
-fn open_stream(
+fn open_into(
+    sink: &SharedSink,
     device: &cpal::Device,
     config: cpal::SupportedStreamConfig,
-    sink: &SharedSink,
     ended: Ended,
 ) -> Result<cpal::Stream, RecorderError> {
     let sink = sink.clone();
     let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
     let mut out = Vec::new();
-    let stream = open_mono_stream_reporting(
-        device,
-        config,
-        move |mono| {
-            out.clear();
-            resampler.push(mono, &mut out);
-            if !out.is_empty()
-                && let Ok(mut sink) = sink.lock()
-                && let Some(on_chunk) = sink.as_mut()
-            {
-                on_chunk(&out);
-            }
-        },
-        move |error| {
-            if ends_stream(&error)
-                && let Ok(mut ended) = ended.lock()
-            {
-                ended.get_or_insert_with(|| error.to_string());
-            }
-        },
-    )?;
-    stream.play().map_err(device_error)?;
-    Ok(stream)
+    let on_mono = move |mono: &[f32]| {
+        out.clear();
+        resampler.push(mono, &mut out);
+        if !out.is_empty()
+            && let Ok(mut sink) = sink.lock()
+            && let Some(on_chunk) = sink.as_mut()
+        {
+            on_chunk(&out);
+        }
+    };
+    open_stream(device, config, on_mono, ended)
 }
 
 fn open_microphone(
@@ -100,7 +87,7 @@ fn open_microphone(
 ) -> Result<cpal::Stream, RecorderError> {
     let device = resolve_input(configured, overrides)?;
     let config = device.default_input_config().map_err(device_error)?;
-    open_stream(&device, config, sink, lost)
+    open_into(sink, &device, config, lost)
 }
 
 /// A recording of what one output device plays. Core Audio binds the tap to that device, so it hears nothing once the
@@ -121,7 +108,7 @@ impl OutputTap {
         }
         let config = device.default_output_config().map_err(device_error)?;
         let ended = Ended::default();
-        let stream = open_stream(&device, config, sink, ended.clone())?;
+        let stream = open_into(sink, &device, config, ended.clone())?;
         Ok(Self { device: device.id().map_err(device_error)?, ended, _stream: stream })
     }
 
@@ -164,39 +151,30 @@ fn keep_current<S>(
 
 impl LiveAudio for LiveCapture {
     fn open(&self, source: AudioSource, on_chunk: ChunkSink) -> Result<Box<dyn LiveInput>, RecorderError> {
-        let microphone = (self.microphone)();
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let (ready_tx, ready_rx) = mpsc::channel::<Result<(), RecorderError>>();
-        let lost = Ended::default();
-        let report = lost.clone();
+        const NAME: &str = "dito-live-audio";
         let sink: SharedSink = Arc::new(Mutex::new(Some(on_chunk)));
-        let live = LiveStream { _stop: stop_tx, sink: sink.clone(), lost };
-        std::thread::Builder::new().name("dito-live-audio".into()).spawn(move || match source {
-            AudioSource::System => match OutputTap::open(&sink) {
-                Ok(tap) => {
-                    let _ = ready_tx.send(Ok(()));
-                    let open = || OutputTap::open(&sink);
-                    if let Some(error) = keep_current(&stop_rx, OUTPUT_CHECK, tap, OutputTap::is_current, open)
+        let owner = SinkOwner(sink.clone());
+        let lost = Ended::default();
+        let (into, report) = (sink.clone(), lost.clone());
+        let thread = match source {
+            AudioSource::System => {
+                let reopen_into = sink;
+                let keep = move |tap, stop: &mpsc::Receiver<()>| {
+                    let open = || OutputTap::open(&reopen_into);
+                    if let Some(error) = keep_current(stop, OUTPUT_CHECK, tap, OutputTap::is_current, open)
                         && let Ok(mut lost) = report.lock()
                     {
                         *lost = Some(error.to_string());
                     }
-                }
-                Err(error) => drop(ready_tx.send(Err(error))),
-            },
-            AudioSource::Microphone => match open_microphone(&microphone, &sink, report) {
-                Ok(_stream) => {
-                    let _ = ready_tx.send(Ok(()));
-                    let _ = stop_rx.recv();
-                }
-                Err(error) => drop(ready_tx.send(Err(error))),
-            },
-        })?;
-        match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(())) => Ok(Box::new(live)),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(RecorderError::OpenTimeout),
-        }
+                };
+                StreamThread::open(NAME, OPEN_TIMEOUT, move || OutputTap::open(&into), keep)?
+            }
+            AudioSource::Microphone => {
+                let microphone = (self.microphone)();
+                StreamThread::open(NAME, OPEN_TIMEOUT, move || open_microphone(&microphone, &into, report), hold)?
+            }
+        };
+        Ok(Box::new(LiveStream { _sink: owner, _thread: thread, lost }))
     }
 }
 
@@ -247,24 +225,25 @@ mod tests {
         let (chunks, heard) = mpsc::channel::<Vec<f32>>();
         let on_chunk: ChunkSink = Box::new(move |chunk| drop(chunks.send(chunk.to_vec())));
         let sink: SharedSink = Arc::new(Mutex::new(Some(on_chunk)));
-        let (stop, stopped) = mpsc::channel();
-        let live = LiveStream { _stop: stop, sink, lost: Ended::default() };
         let (opening, is_opening) = mpsc::channel();
         let (opened, open_done) = mpsc::channel::<()>();
-        let thread = std::thread::spawn(move || {
+        let (kept, is_kept) = mpsc::channel();
+        let keep = move |stream, stop: &mpsc::Receiver<()>| {
             let open = || {
                 opening.send(()).unwrap();
                 let _ = open_done.recv();
                 Ok(1)
             };
-            keep_current(&stopped, EVERY, 0, |_| false, open)
-        });
+            kept.send(keep_current(stop, EVERY, stream, |_| false, open).is_none()).unwrap();
+        };
+        let thread = StreamThread::open("test", OPEN_TIMEOUT, || Ok(0), keep).unwrap();
+        let live = LiveStream { _sink: SinkOwner(sink), _thread: thread, lost: Ended::default() };
         is_opening.recv().unwrap();
 
         drop(live);
         assert_eq!(heard.try_recv(), Err(mpsc::TryRecvError::Disconnected), "the source has ended");
 
         drop(opened);
-        assert!(thread.join().unwrap().is_none(), "the late stream is closed, not kept");
+        assert_eq!(is_kept.recv_timeout(OPEN_TIMEOUT), Ok(true), "the late stream is closed, not kept");
     }
 }
