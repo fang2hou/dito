@@ -69,6 +69,13 @@ pub(crate) async fn chat(State(s): SharedState, headers: HeaderMap, Json(body): 
         )
             .into_response();
     }
+    if s.behavior().reject_max_tokens && body.get("max_tokens").is_some() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}})),
+        )
+            .into_response();
+    }
     let polished =
         mock::rule_reply(msg("system").as_deref().unwrap_or_default(), msg("user").as_deref().unwrap_or_default());
     let finish_reason = if s.behavior().truncate_chat { "length" } else { "stop" };

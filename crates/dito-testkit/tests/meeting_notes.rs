@@ -7,7 +7,7 @@ use dito_core::chat::Limits;
 use dito_core::config::{CloudTextConfiguration, Config};
 use dito_core::factory::EngineFactory;
 use dito_core::meeting_notes::{
-    Cadence, ModelFuture, NotesDeps, NotesHandle, NotesModel, NotesModelSource, Unavailable, spawn,
+    Cadence, ModelFuture, Notes, NotesDeps, NotesHandle, NotesModel, NotesModelSource, Unavailable, spawn,
 };
 use dito_core::secrets::{MemorySecrets, SecretStore, text_account};
 use dito_core::store::Store;
@@ -43,79 +43,127 @@ fn active(cfg: &mut Config) -> &mut CloudTextConfiguration {
     cfg.text_model.text_configurations_mut(cfg.general.lang()).active_mut().expect("a configuration is selected")
 }
 
-/// A meeting two and a half minutes in, so the first look writes a hint and then a memo.
-fn start(srv: &MockServer) -> (NotesHandle, watch::Sender<TranscriptionStatus>) {
+/// The Azure configuration of the dev defaults, or an OpenAI-compatible one naming a reasoning model.
+fn cloud(srv: &MockServer, azure: bool) -> (Config, &'static str) {
     let mut cfg = Config::dev_azure();
-    *active(&mut cfg).target.address_mut() = srv.url.clone();
-    let secrets = Arc::new(MemorySecrets::default());
-    secrets.set(&text_account("azure"), "secret").unwrap();
-    let factory = EngineFactory::new(secrets);
-
-    let store = Arc::new(Store::open_in_memory().unwrap());
-    let id = store.create_transcript(0, Sources::default()).unwrap();
-    for (start_ms, text) in [(0, "金曜に再テストを実施します。"), (150_000, "佐藤さんが設定を確認します。")]
-    {
-        let p = store.add_paragraph(id, Speaker::Others, start_ms, start_ms + 2_000, text).unwrap();
-        store.finish_paragraph(p, text, None).unwrap();
+    if azure {
+        *active(&mut cfg).target.address_mut() = srv.url.clone();
+        return (cfg, "azure");
     }
-    let recording = SessionState::Recording {
-        id,
-        started_ts: 0,
-        sources: Sources::default(),
-        recorded_ms: 160_000,
-        segment_start: Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64),
-    };
-    let (status, rx) = watch::channel(TranscriptionStatus { state: recording, closed: 2, ..Default::default() });
-    let deps = NotesDeps {
-        store,
-        status: rx,
-        source: Arc::new(Cloud { factory, cfg }),
-        me: "自分".into(),
-        others: "相手".into(),
-        prior: None,
-        offset_secs: 0,
-        cadence: Cadence {
-            look_every: Duration::from_millis(20),
-            hint_every: Duration::from_millis(200),
-            final_gap: Duration::from_millis(20),
-        },
-    };
-    (spawn(deps, id, None), status)
+    cfg.text_model.text_configurations_mut(cfg.general.lang()).select("compat");
+    *active(&mut cfg).target.address_mut() = format!("{}/v1", srv.url);
+    *active(&mut cfg).target.model_mut() = "o3".into();
+    (cfg, "compat")
 }
 
-#[tokio::test]
-async fn a_cloud_reasoning_model_writes_the_hint_and_the_memo() {
+struct Meeting {
+    store: Arc<Store>,
+    id: i64,
+    status: watch::Sender<TranscriptionStatus>,
+    handle: NotesHandle,
+}
+
+impl Meeting {
+    /// A meeting that has just begun, with one thing said.
+    fn start(srv: &MockServer, azure: bool) -> Self {
+        let (cfg, account) = cloud(srv, azure);
+        let secrets = Arc::new(MemorySecrets::default());
+        secrets.set(&text_account(account), "secret").unwrap();
+        let factory = EngineFactory::new(secrets);
+
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let id = store.create_transcript(0, Sources::default()).unwrap();
+        let recording = SessionState::Recording {
+            id,
+            started_ts: 0,
+            sources: Sources::default(),
+            recorded_ms: 0,
+            segment_start: Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64),
+        };
+        let (status, rx) = watch::channel(TranscriptionStatus { state: recording, ..Default::default() });
+        let deps = NotesDeps {
+            store: store.clone(),
+            status: rx,
+            source: Arc::new(Cloud { factory, cfg }),
+            me: "自分".into(),
+            others: "相手".into(),
+            prior: None,
+            offset_secs: 0,
+            cadence: Cadence {
+                look_every: Duration::from_millis(20),
+                hint_every: Duration::from_millis(200),
+                final_gap: Duration::from_millis(20),
+            },
+        };
+        let handle = spawn(deps, id, None);
+        let meeting = Self { store, id, status, handle };
+        meeting.say(0, "金曜に再テストを実施します。");
+        meeting
+    }
+
+    fn say(&self, start_ms: u64, text: &str) {
+        let p = self.store.add_paragraph(self.id, Speaker::Others, start_ms, start_ms + 2_000, text).unwrap();
+        self.store.finish_paragraph(p, text, None).unwrap();
+        self.status.send_modify(|s| s.closed += 1);
+    }
+
+    /// Five minutes of recording make the memo due.
+    fn reach_five_minutes(&self) {
+        self.status.send_modify(|s| {
+            if let SessionState::Recording { recorded_ms, .. } = &mut s.state {
+                *recorded_ms = 300_000;
+            }
+        });
+    }
+
+    async fn until<T>(&self, what: &str, srv: &MockServer, mut seen: impl FnMut(&Notes) -> Option<T>) -> T {
+        let mut view = self.handle.subscribe();
+        let found = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if let Some(found) = view.borrow_and_update().notes.as_ref().and_then(&mut seen) {
+                    return found;
+                }
+                view.changed().await.unwrap();
+            }
+        })
+        .await;
+        found.unwrap_or_else(|_| panic!("no {what} after {} requests: {:?}", srv.requests().len(), self.handle.view()))
+    }
+}
+
+async fn writes_the_hint_and_the_memo(azure: bool) -> MockServer {
     let srv = MockServer::start().await.unwrap();
     srv.behavior(|b| {
         b.expected_key = Some("secret".into());
         b.reject_temperature = true;
+        b.reject_max_tokens = true;
         b.chat_chunk_delay = Duration::ZERO;
     });
-    let (handle, _status) = start(&srv);
+    let meeting = Meeting::start(&srv, azure);
 
-    // A memo retires the hints it covers, so the hint is caught while it is the newest note.
-    let mut view = handle.subscribe();
-    let mut topic = None;
-    let written = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let notes = view.borrow_and_update().notes.clone();
-            if let Some(notes) = notes {
-                topic = topic.take().or(notes.now.map(|hint| hint.topic));
-                if topic.is_some() && !notes.memo.is_empty() {
-                    return notes.memo;
-                }
-            }
-            view.changed().await.unwrap();
-        }
-    })
-    .await;
-    let requests = srv.requests();
-    let memo = written.unwrap_or_else(|_| panic!("no notes after {} requests: {:?}", requests.len(), handle.view()));
+    // The memo is not due before five minutes, so the hint stays the newest note until it has been seen.
+    let topic = meeting.until("hint", &srv, |notes| notes.now.as_ref().map(|hint| hint.topic.clone())).await;
+    assert_eq!(topic, "金曜に再テストを実施します。");
 
-    assert_eq!(topic.as_deref(), Some("佐藤さんが設定を確認します。"));
+    meeting.say(150_000, "佐藤さんが設定を確認します。");
+    meeting.reach_five_minutes();
+    let memo = meeting.until("memo", &srv, |notes| (!notes.memo.is_empty()).then(|| notes.memo.clone())).await;
     assert_eq!(memo.flow.len(), 2, "{memo:?}");
     assert!(
-        requests.iter().all(|r| r.body.as_ref().is_some_and(|b| b.get("temperature").is_none())),
+        srv.requests().iter().all(|r| r.body.as_ref().is_some_and(|b| b.get("temperature").is_none())),
         "the configuration names no temperature, so the notes send none"
     );
+    srv
+}
+
+#[tokio::test]
+async fn an_azure_reasoning_model_writes_the_hint_and_the_memo() {
+    writes_the_hint_and_the_memo(true).await;
+}
+
+#[tokio::test]
+async fn an_openai_reasoning_model_writes_the_hint_and_the_memo() {
+    let srv = writes_the_hint_and_the_memo(false).await;
+    let last = srv.requests().pop().unwrap().body.unwrap();
+    assert!(last.get("max_tokens").is_none() && last.get("max_completion_tokens").is_some(), "{last}");
 }

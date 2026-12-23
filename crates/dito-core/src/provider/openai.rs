@@ -1,6 +1,7 @@
 //! Azure OpenAI and OpenAI-compatible chat engines for polishing (one wire format, two URL/auth schemes).
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use async_trait::async_trait;
@@ -34,6 +35,9 @@ pub struct OpenAiEngine {
     /// `reasoning_effort` values the server refused, left out of later requests so only the first one pays for the
     /// refusal. Kept per value: a model can refuse one level and take another.
     refused_efforts: Arc<Mutex<Vec<Value>>>,
+    /// The server refused `max_tokens`, as OpenAI's reasoning models do, so later requests name the limit as
+    /// `max_completion_tokens`.
+    refused_max_tokens: Arc<AtomicBool>,
 }
 
 fn trim_known_suffix(url: &str) -> &str {
@@ -49,6 +53,32 @@ fn json_number(value: f32) -> Option<Value> {
 
 fn take_effort(body: &mut Value) -> Option<Value> {
     body.as_object_mut().expect("chat body is a JSON object").remove("reasoning_effort")
+}
+
+/// A field the server refused, set aside in the body that is sent again.
+enum Refused {
+    /// A `reasoning_effort` the model does not take, left out.
+    Effort(Option<Value>),
+    /// `max_tokens`, renamed `max_completion_tokens`.
+    MaxTokens,
+}
+
+/// Changes `body` to answer the refusal `error` names, if it names a field the body holds.
+fn set_aside(error: &ProviderError, body: &mut Value) -> Option<Refused> {
+    if error.kind != ErrorKind::Other {
+        return None;
+    }
+    let fields = body.as_object_mut().expect("chat body is a JSON object");
+    if error.message.contains("reasoning_effort") && fields.contains_key("reasoning_effort") {
+        return Some(Refused::Effort(fields.remove("reasoning_effort")));
+    }
+    if error.message.contains("max_tokens")
+        && let Some(limit) = fields.remove("max_tokens")
+    {
+        fields.insert("max_completion_tokens".into(), limit);
+        return Some(Refused::MaxTokens);
+    }
+    None
 }
 
 impl OpenAiEngine {
@@ -67,7 +97,14 @@ impl OpenAiEngine {
             .redirect(redirects_except_for_preconnect())
             .build()
             .map_err(|e| ProviderError::new(ErrorKind::Other, e.to_string()))?;
-        Ok(Self { flavor, api_key: api_key.into(), params, client, refused_efforts: Arc::default() })
+        Ok(Self {
+            flavor,
+            api_key: api_key.into(),
+            params,
+            client,
+            refused_efforts: Arc::default(),
+            refused_max_tokens: Arc::default(),
+        })
     }
 
     fn url(&self, path: &str) -> String {
@@ -85,11 +122,11 @@ impl OpenAiEngine {
     }
 
     /// Azure's current surface takes `max_completion_tokens` (reasoning models refuse `max_tokens`); the compatible
-    /// servers know `max_tokens`.
+    /// servers know `max_tokens`, except OpenAI's own reasoning models, which refuse it as Azure's do.
     fn token_limit_field(&self) -> &'static str {
         match self.flavor {
-            Flavor::Azure { .. } => "max_completion_tokens",
-            Flavor::Compat { .. } => "max_tokens",
+            Flavor::Compat { .. } if !self.refused_max_tokens.load(Ordering::SeqCst) => "max_tokens",
+            Flavor::Azure { .. } | Flavor::Compat { .. } => "max_completion_tokens",
         }
     }
 
@@ -144,13 +181,20 @@ impl OpenAiEngine {
         self.refused_efforts.lock().expect("refused efforts mutex poisoned")
     }
 
-    /// Called once the request has gone through without the value, which tells a refusal from an unrelated failure.
-    fn remember_refused(&self, effort: Option<Value>) {
-        let mut refused = self.refused_efforts();
-        if let Some(effort) = effort
-            && !refused.contains(&effort)
-        {
-            refused.push(effort);
+    /// Called once the request has gone through without the fields, which tells a refusal from an unrelated failure.
+    fn remember_refused(&self, fields: Vec<Refused>) {
+        for field in fields {
+            match field {
+                Refused::Effort(effort) => {
+                    let mut refused = self.refused_efforts();
+                    if let Some(effort) = effort
+                        && !refused.contains(&effort)
+                    {
+                        refused.push(effort);
+                    }
+                }
+                Refused::MaxTokens => self.refused_max_tokens.store(true, Ordering::SeqCst),
+            }
         }
     }
 
@@ -389,17 +433,15 @@ fn partial_tag(text: &str, tag: &str) -> usize {
 #[async_trait]
 impl TextModel for OpenAiEngine {
     async fn polish(&self, req: &TextRequest<'_>) -> ProviderResult<String> {
-        let mut body = self.body(req);
-        let v = match self.completions(&body).await {
-            // Non-reasoning models reject the field; retry once without it.
-            Err(e) if e.kind == ErrorKind::Other && e.message.contains("reasoning_effort") => {
-                let effort = take_effort(&mut body);
-                let v = self.completions(&body).await?;
-                self.remember_refused(effort);
-                v
+        // Each refused field is set aside once, so this ends.
+        let (mut body, mut refused) = (self.body(req), Vec::new());
+        let v = loop {
+            match self.completions(&body).await {
+                Ok(v) => break v,
+                Err(e) => refused.push(set_aside(&e, &mut body).ok_or(e)?),
             }
-            other => other?,
         };
+        self.remember_refused(refused);
         polish_response(v)
     }
 
@@ -413,16 +455,14 @@ impl TextModel for OpenAiEngine {
         if cancel.is_cancelled() {
             return Ok(String::new());
         }
-        let mut body = self.chat_body(req);
-        let resp = match self.open_stream(&body).await {
-            Err(e) if e.kind == ErrorKind::Other && e.message.contains("reasoning_effort") => {
-                let effort = take_effort(&mut body);
-                let resp = self.open_stream(&body).await?;
-                self.remember_refused(effort);
-                resp
+        let (mut body, mut refused) = (self.chat_body(req), Vec::new());
+        let resp = loop {
+            match self.open_stream(&body).await {
+                Ok(resp) => break resp,
+                Err(e) => refused.push(set_aside(&e, &mut body).ok_or(e)?),
             }
-            other => other?,
         };
+        self.remember_refused(refused);
         read_stream(chunks(resp), on_delta, cancel).await
     }
 }

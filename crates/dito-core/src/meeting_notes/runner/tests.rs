@@ -679,7 +679,7 @@ async fn changes_to_the_live_paragraph_can_refresh_a_hint_at_the_same_timestamp(
 }
 
 #[tokio::test(start_paused = true)]
-async fn each_kind_and_model_location_has_its_own_timeout() {
+async fn each_kind_has_its_own_timeout_wherever_the_model_runs() {
     struct Hanging;
     #[async_trait]
     impl TextModel for Hanging {
@@ -693,7 +693,8 @@ async fn each_kind_and_model_location_has_its_own_timeout() {
     }
 
     let memo = Job::Memo { last: false };
-    for (job, local, seconds) in [(Job::Hint, false, 20), (Job::Hint, true, 45), (memo, false, 60), (memo, true, 180)] {
+    for (job, local, seconds) in [(Job::Hint, false, 45), (Job::Hint, true, 45), (memo, false, 180), (memo, true, 180)]
+    {
         let ready = NotesModel {
             model: Arc::new(Hanging),
             limits: Limits::CLOUD,
@@ -704,7 +705,7 @@ async fn each_kind_and_model_location_has_its_own_timeout() {
         };
         let cancel = ChatCancel::default();
         let began = Instant::now();
-        let result = ask(&ready, &ChatRequest::default(), request_timeout(job, ready.local), &cancel).await;
+        let result = ask(&ready, &ChatRequest::default(), request_timeout(job), &cancel).await;
         assert!(matches!(result, Err(Failure::Timeout(_))));
         assert_eq!(began.elapsed(), Duration::from_secs(seconds));
         assert!(cancel.is_cancelled());
