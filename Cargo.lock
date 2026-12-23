@@ -2429,6 +2429,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "gpui-kit",
  "pulldown-cmark",
+ "rust-embed",
  "tokio",
  "tracing",
  "ttf-parser",

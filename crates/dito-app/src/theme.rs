@@ -7,7 +7,7 @@ use dito_core::config::Appearance;
 use gpui_kit::Rgba;
 use gpui_kit::{App, Hsla, Window, WindowAppearance};
 
-use crate::ui::{Palette as UiPalette, hex_alpha};
+use crate::ui::Palette as UiPalette;
 pub use crate::ui::{hex, hud_color};
 
 pub const PLAIN_BLACK: &str = "#444139";
@@ -32,8 +32,6 @@ pub struct Palette {
     /// Muted chips in both themes: failures keep the loud solid red, these stay quiet.
     /// Softer than `seg`, which reads too heavy on a white card.
     pub tile_idle: Hsla,
-    /// Plate behind a model card while its download runs, verifies or has failed.
-    pub row_idle: Hsla,
     /// Surface of the sidebar health pop-up.
     pub menu_bg: Hsla,
     pub nav_on: Hsla,
@@ -49,7 +47,6 @@ pub struct Palette {
     pub model_download_bg: Hsla,
     pub model_download_border: Hsla,
     pub model_idle_bg: Hsla,
-    pub model_idle_border: Hsla,
     pub model_idle_border_hover: Hsla,
     pub model_badge_text: Hsla,
     pub model_error_text: Hsla,
@@ -92,7 +89,6 @@ impl Palette {
             orange_text: hex("#C25E16"),
             blue_soft: hex("#E9F0F7"),
             tile_idle: hex("#F1EFE9"),
-            row_idle: hex("#FAF9F5"),
             menu_bg: hex("#FFFFFF"),
             nav_on: hex("#EBE8E1"),
             hair: hex("#D9D6CD"),
@@ -104,7 +100,6 @@ impl Palette {
             model_download_bg: hex("#FAF9F5"),
             model_download_border: hex("#EBE8E1"),
             model_idle_bg: hex("#F7F5F0"),
-            model_idle_border: hex("#D4D1C9"),
             model_idle_border_hover: hex("#B8AE9C"),
             model_badge_text: hex("#6A6455"),
             model_error_text: hex("#444139"),
@@ -132,7 +127,6 @@ impl Palette {
             orange_text: hex("#FFB37B"),
             blue_soft: hex("#3E4A57"),
             tile_idle: hex("#38352F"),
-            row_idle: hex("#423F38"),
             menu_bg: hex("#2F2C26"),
             nav_on: hex("#5A564B"),
             hair: hex("#514D43"),
@@ -144,7 +138,6 @@ impl Palette {
             model_download_bg: hex("#423F38"),
             model_download_border: hex("#5A564B"),
             model_idle_bg: hex("#423F38"),
-            model_idle_border: hex("#716B5E"),
             model_idle_border_hover: hex("#918775"),
             model_badge_text: hex("#C9C3B7"),
             model_error_text: hex("#F7F5F0"),
@@ -214,23 +207,6 @@ impl std::ops::DerefMut for Palette {
     fn deref_mut(&mut self) -> &mut Self::Target {
         &mut self.ui
     }
-}
-
-/// Push the palette into gpui-component so its inputs match the design.
-pub fn apply(p: &Palette, cx: &mut App) {
-    use crate::ui::Theme;
-    let t = Theme::global_mut(cx);
-    t.colors.background = p.bg;
-    t.colors.foreground = p.text;
-    t.colors.muted_foreground = p.muted;
-    t.colors.caret = p.accent;
-    t.colors.selection = hex_alpha(p.accent, 0.3);
-    t.colors.input = p.border_strong;
-    t.colors.border = p.border;
-    t.colors.ring = p.accent;
-    t.colors.primary = p.primary;
-    t.font_family = crate::ui::cjk_family().into();
-    t.font_size = gpui_kit::px(13.);
 }
 
 pub fn hud_stop_ink(p: &Palette) -> Hsla {

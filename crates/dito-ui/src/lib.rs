@@ -1,8 +1,10 @@
 //! Dito's generic UI kit, following the FigCraft foundations, components, and motion pages.
 //!
-//! The host app serves the icon and font assets and installs the Reduce Motion source and font families at startup.
+//! A host serves [`Assets`], calls [`init`] once before its first window, and passes a [`Palette`] to every control.
+//! `examples/minimal.rs` is a whole program.
 
 mod appearance_seg;
+mod assets;
 mod banner;
 mod button;
 mod callbacks;
@@ -19,6 +21,7 @@ mod glass;
 mod history_tip;
 mod hover;
 mod icons;
+mod init;
 mod inputs;
 mod layout;
 mod markdown_notes;
@@ -44,6 +47,7 @@ mod select_badge;
 mod selectable;
 mod shimmer;
 mod switch;
+mod theme;
 mod tip_bubble;
 mod tooltip;
 mod tween;
@@ -51,6 +55,7 @@ mod typography;
 mod watch;
 
 pub use appearance_seg::appearance_seg;
+pub use assets::{Assets, FontFile, mplus_1p, plex_sans_sc};
 pub use banner::{BannerAction, BannerTone, banner, banner_with_tone, dismissible_banner, notice_strip};
 pub use button::{
     BtnKind, BtnSize, CONTROL_H, CircleAppearance, CircleSize, bare_icon_button, button, button_with, circle_control,
@@ -79,6 +84,7 @@ pub use hover::{
     is_hovered, is_hovered_in, reset_hover, reset_hover_in,
 };
 pub use icons::Ic;
+pub use init::{Options, init};
 pub use inputs::{
     TextAreaStyle, blur_on_outside, field, focus_notifier, focus_on_click, form_field, new_input, notify_on_focus,
     ring_overlay, text_area, text_input, with_ring,
@@ -91,7 +97,6 @@ pub use markdown_notes::{NoteBlock, NoteSpan, NoteStyle, OpenLink, markdown_note
 pub use menu_button::{menu_button, menu_button_on};
 pub use method_label::{MethodKind, MethodSize, method_label};
 pub use modal::modal_layer;
-pub use motion::install_reduce_motion_source;
 pub use motion::{Motion, SpringCurve, ease, lerp};
 pub use palette::{Palette, hex, hud_color};
 pub use params::{ParamField, parameter_block};
@@ -110,12 +115,13 @@ pub use select_badge::SelectBadge;
 pub use selectable::{selectable_runs, selectable_spans, selectable_text};
 pub use shimmer::{ShimmerInk, shimmer_text};
 pub use switch::switch;
+pub use theme::apply_theme;
 pub use tip_bubble::TIP_BUBBLE_H;
 pub use tooltip::{dismiss_tips, tip_above, tip_label, tip_pop, tip_pop_with, tooltip_root};
 pub use tween::{fade_value, spring, tweened, tweened_at, tweened_linear};
 pub use typography::{
-    Script, baseline_in_line, cjk_family, family_for, init_text_system, is_cjk, label, muted12, set_ui_families, text,
-    text_lines, text_width, tracked,
+    Script, UiFonts, baseline_in_line, family_for, is_cjk, label, muted12, set_ui_fonts, text, text_lines, text_width,
+    tracked, ui_fonts,
 };
 pub use watch::{notify_on_change, observe};
 

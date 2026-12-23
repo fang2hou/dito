@@ -14,11 +14,8 @@ actions!(dito, [Quit, OpenSettings, OpenHistory, OpenWordbook, OpenStatus, OpenT
 
 /// Needs no app state: the startup failure window runs it too.
 pub fn init(cx: &mut App) {
-    gpui_kit::init(cx);
+    crate::ui::init(cx, crate::ui::startup_options());
     dito_platform::system::set_app_icon(include_bytes!("../../../assets/icon/AppIcon-1024.png"));
-    cx.text_system().add_fonts(crate::assets::fonts()).expect("bundled fonts");
-    crate::ui::install_reduce_motion_source(dito_platform::system::reduce_motion);
-    crate::ui::init_text_system(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
 }

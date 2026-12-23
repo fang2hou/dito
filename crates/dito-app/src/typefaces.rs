@@ -1,14 +1,21 @@
 use dito_core::i18n::Lang;
 
+use super::{Options, UiFonts};
+
+pub fn startup_options() -> Options {
+    Options {
+        fonts: fonts_for(Lang::default()),
+        font_files: [super::mplus_1p(), super::plex_sans_sc()].concat(),
+        reduce_motion: dito_platform::system::reduce_motion,
+    }
+}
+
+fn fonts_for(lang: Lang) -> UiFonts {
+    UiFonts { cjk: lang.cjk_typeface(), primary: lang.primary_typeface(), ..UiFonts::default() }
+}
+
 pub fn set_ui_language(lang: Lang) {
-    let (cjk, primary) = match lang {
-        Lang::Zh => ("IBM Plex Sans SC", "IBM Plex Sans SC"),
-        Lang::ZhHant => ("PingFang TC", "PingFang TC"),
-        Lang::Ko => ("M PLUS 1p", "Apple SD Gothic Neo"),
-        Lang::Mn => ("M PLUS 1p", "Helvetica Neue"),
-        Lang::Ja | Lang::En | Lang::Fr => ("M PLUS 1p", "M PLUS 1p"),
-    };
-    super::set_ui_families(cjk, primary);
+    super::set_ui_fonts(fonts_for(lang));
 }
 
 #[cfg(test)]
@@ -33,7 +40,7 @@ mod tests {
             assert_eq!(crate::ui::family_for("\u{041a}\u{0438}\u{0440}"), cyrillic, "{lang:?}");
             assert_eq!(crate::ui::family_for("\u{d55c}\u{ae00}"), hangul, "{lang:?}");
             assert_eq!(crate::ui::family_for("\u{6f22}\u{5b57}"), cjk, "{lang:?}");
-            assert_eq!(crate::ui::cjk_family(), primary, "{lang:?}");
+            assert_eq!(crate::ui::ui_fonts().primary, primary, "{lang:?}");
         }
     }
 }

@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 static REDUCE_MOTION_SOURCE: OnceLock<fn() -> bool> = OnceLock::new();
 
-pub fn install_reduce_motion_source(source: fn() -> bool) {
+pub(super) fn install_reduce_motion_source(source: fn() -> bool) {
     let _ = REDUCE_MOTION_SOURCE.set(source);
 }
 

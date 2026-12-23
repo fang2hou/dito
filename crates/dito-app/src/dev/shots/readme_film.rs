@@ -172,7 +172,7 @@ impl Render for Editor {
             });
             col.child(row.child(caret))
         });
-        div().size_full().bg(p.bg).p(px(24.)).font_family(ui::cjk_family()).child(
+        div().size_full().bg(p.bg).p(px(24.)).font_family(ui::ui_fonts().primary).child(
             div()
                 .size_full()
                 .bg(p.card)

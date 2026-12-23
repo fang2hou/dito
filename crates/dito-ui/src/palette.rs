@@ -56,6 +56,9 @@ pub struct Palette {
     pub switch_knob_shadow: Hsla,
     pub field_bg: Hsla,
     pub field_border: Hsla,
+    /// Plate and outline of a card that shows a download or an installation (`row_idle`, `model/idle_border`).
+    pub row_idle: Hsla,
+    pub model_idle_border: Hsla,
 }
 
 impl Palette {
@@ -103,6 +106,8 @@ impl Palette {
             switch_knob_shadow: hex("#0000000D"),
             field_bg: hex("#FFFFFF"),
             field_border: hex("#D4D1C9"),
+            row_idle: hex("#FAF9F5"),
+            model_idle_border: hex("#D4D1C9"),
         }
     }
 
@@ -150,6 +155,8 @@ impl Palette {
             switch_knob_shadow: hex("#00000033"),
             field_bg: hex("#38352F"),
             field_border: hex("#716B5E"),
+            row_idle: hex("#423F38"),
+            model_idle_border: hex("#716B5E"),
         }
     }
 }

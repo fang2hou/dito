@@ -30,6 +30,6 @@ pub fn context_help(id: impl Into<ElementId>, p: &Palette, active: bool) -> Stat
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(text("i", 13., FontWeight::BOLD, glyph).font_family("Outfit").line_height(px(16.)))
+                .child(text("i", 13., FontWeight::BOLD, glyph).line_height(px(16.)))
         }))
 }

@@ -17,7 +17,7 @@ Not for general edits to `design/dito.figcraft` (use `figcraft-live`) or for sig
 | `FILM_WORK` | all film scripts | Work folder: captures in `real/{hud,intro,tools}_<lang>`, audio in `audio/` | `film-work`, relative to the current directory |
 | `FILM_OUT` | voice, render, mix | `voice.json`, `voice_words.json` and the renders | `film-out`, relative |
 | `FILM_BIN` | `capture.sh` | The patched capture build of dito | none, required |
-| `FILM_FONTS` | renderer | Font folder | `crates/dito-app/assets/fonts`, relative |
+| `FILM_FONTS` | renderer | Font folder | `crates/dito-ui/assets/fonts`, relative |
 | `FILM_LANG` | renderer, `audio.py` | `ja`, `en`, `zh` or `ko` | `ja` |
 | `OR_KEY` | `tts.py`, `word_times.py`, `stt.py`, `music.py` | OpenRouter key (see Audio) | none, required |
 

@@ -992,18 +992,16 @@ fn brand_wordmark(p: &Palette) -> Div {
 /// and 16% accent wash clipped left-to-right. The percentage sits in a fixed slot at the right, so its digits never
 /// move the label.
 fn progress_card(p: &Palette, fraction: f32, label: Div, percent: Div) -> Div {
-    let row_idle = if p.dark { hex("#423F38") } else { hex("#FAF9F5") };
-    let idle_border = if p.dark { hex("#716B5E") } else { hex("#D4D1C9") };
     let tint = hex_alpha(p.accent, 0.16);
     div()
         .w_full()
         .h(px(72.))
         .relative()
         .rounded(px(12.))
-        .bg(row_idle)
+        .bg(p.row_idle)
         .overflow_hidden()
         .child(progress_fill(fraction, tint))
-        .child(div().absolute().inset_0().rounded(px(12.)).border_1().border_color(idle_border))
+        .child(div().absolute().inset_0().rounded(px(12.)).border_1().border_color(p.model_idle_border))
         .child(
             div()
                 .absolute()

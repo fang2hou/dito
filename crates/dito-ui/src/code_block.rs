@@ -1,4 +1,4 @@
-//! The code block of `design:tools/chat` (23.05.4): a muted header label with a ghost Copy over Menlo 12 text, on the
+//! The code block of `design:tools/chat` (23.05.4): a muted header label with a ghost Copy over 12 pt mono text, on the
 //! sub surface with a hairline border at radius 12.
 
 use std::rc::Rc;
@@ -8,7 +8,7 @@ use gpui_kit::*;
 
 use super::button::CircleSize;
 use super::copy_button::ghost_copy_button;
-use super::typography::text;
+use super::typography::{text, ui_fonts};
 use crate::Palette;
 
 const HEADER_H: f32 = 32.;
@@ -29,7 +29,7 @@ pub fn code_block(
 }
 
 /// [`code_block`] with the caller's own content in the body, for code that is colored or selectable. `copied` is what
-/// Copy puts on the clipboard; `content` inherits Menlo 12 on a 20 pt line and the text color.
+/// Copy puts on the clipboard; `content` inherits the mono typeface at 12 pt on a 20 pt line and the text color.
 pub fn code_block_with(
     id: impl Into<ElementId>,
     p: &Palette,
@@ -63,7 +63,7 @@ pub fn code_block_with(
         .w_full()
         .px(px(PAD_X))
         .py(px(CODE_PAD_Y))
-        .font_family("Menlo")
+        .font_family(ui_fonts().mono)
         .text_size(px(12.))
         .line_height(px(LINE_H))
         .text_color(p.text)

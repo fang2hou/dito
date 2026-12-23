@@ -11,7 +11,6 @@ use super::health;
 use super::nav::{RAIL_COLLAPSE, RAIL_EXPAND, traffic_light_position};
 use crate::settings::Ctx;
 use crate::state::AppState;
-use crate::theme;
 use crate::ui;
 
 pub(crate) struct Chrome {
@@ -80,7 +79,7 @@ impl Chrome {
             cx.notify();
         }
         let c = Ctx::new(&self.st, cx);
-        theme::apply(&c.p, cx);
+        ui::apply_theme(&c.p, c.p.accent, cx);
         c
     }
 }

@@ -14,12 +14,16 @@ const FONT_SIZE: f32 = 150.;
 const TOP: f32 = -34.;
 const RIGHT: f32 = -18.;
 const WEIGHT: FontWeight = FontWeight::SEMIBOLD;
+/// Not the host's Latin typeface: the frosted copy is drawn from the outlines of `FACE`.
+const FAMILY: &str = "Outfit";
+const FACE: &[u8] = include_bytes!("../assets/fonts/Outfit-SemiBold.ttf");
 
 /// Shared by the sharp wordmark and its frosted copy, so the two line up.
 pub fn wordmark(title: &'static str, p: impl Into<Palette>) -> Div {
     let p = p.into();
     div().absolute().top(px(TOP)).right(px(RIGHT)).child(
         super::typography::text(title, FONT_SIZE, WEIGHT, p.accent)
+            .font_family(FAMILY)
             .line_height(relative(1.))
             .whitespace_nowrap()
             .opacity(if p.dark { 0.10 } else { 0.09 }),
@@ -73,7 +77,7 @@ pub fn prepare(title: &'static str, p: impl Into<Palette>) -> AnyElement {
     canvas(
         move |bounds, window, cx| {
             let id = window.window_handle().window_id();
-            let mut face = font("Outfit");
+            let mut face = font(FAMILY);
             face.weight = WEIGHT;
             let run = TextRun { len: title.len(), font: face, color: p.accent,
                 background_color: None, underline: None, strikethrough: None };
@@ -94,11 +98,7 @@ pub fn prepare(title: &'static str, p: impl Into<Palette>) -> AnyElement {
                 }
                 let baseline = PAD + (FONT_SIZE - f32::from(line.ascent) - f32::from(line.descent)) / 2.
                     + f32::from(line.ascent);
-                let face = ttf_parser::Face::parse(
-                    include_bytes!("../../dito-app/assets/fonts/Outfit-SemiBold.ttf"),
-                    0,
-                )
-                    .expect("bundled Outfit SemiBold font");
+                let face = ttf_parser::Face::parse(FACE, 0).expect("bundled Outfit SemiBold font");
                 let scale = FONT_SIZE / face.units_per_em() as f32;
                 let mut outlines = String::new();
                 for run in &line.runs {

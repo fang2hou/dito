@@ -35,7 +35,7 @@ impl Render for DemoShot {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         ui::set_ui_language(self.lang);
         RENDERS.with(|r| r.set(r.get() + 1));
-        div().size_full().bg(self.p.card).p(px(24.)).font_family(ui::cjk_family()).child(demo::usage_demo(
+        div().size_full().bg(self.p.card).p(px(24.)).font_family(ui::ui_fonts().primary).child(demo::usage_demo(
             &self.p,
             self.lang,
             self.mode,

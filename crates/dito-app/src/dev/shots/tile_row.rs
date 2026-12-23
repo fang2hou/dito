@@ -9,7 +9,7 @@ use gpui_kit::*;
 
 use super::capture::{close_window, render, save, theme_tag};
 use super::input::{click, drag_to, hover, press, redraw, release};
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
 use crate::ui::{self, Root};
 
 const WIDTH: f32 = 774.;
@@ -140,13 +140,17 @@ impl TileRowShot {
                 }),
                 menu: self.menu.then(|| self.plus_menu(cx)),
             });
-        div().size_full().bg(p.bg).font_family(ui::cjk_family()).child(ui::card(&p).px(px(26.)).py(px(20.)).child(row))
+        div()
+            .size_full()
+            .bg(p.bg)
+            .font_family(ui::ui_fonts().primary)
+            .child(ui::card(&p).px(px(26.)).py(px(20.)).child(row))
     }
 }
 
 impl Render for TileRowShot {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        theme::apply(&self.p, cx);
+        ui::apply_theme(&self.p, self.p.accent, cx);
         ui::set_ui_language(Lang::Ja);
         ui::render_with_scope(self.motion.handle(), || self.view(cx))
     }

@@ -36,7 +36,9 @@ What belongs in the kit: anything drawn from `design:foundations`, `design:compo
 
 ## Consequences
 
-The compiler enforces the boundary once the crate exists; until then a change to the UI module is reviewed against the rule "no app or core path in a generic file". The design file remains the source of truth for the kit (ADR-0001). The kit and the app share one `gpui-kit` version through the workspace. The kit has two process-wide settings that the app supplies at startup, the selected font families and the Reduce Motion source; stage 1 records them in ADR-0013, which lists every allowed process-wide UI setting.
+The compiler enforces the boundary once the crate exists; until then a change to the UI module is reviewed against the rule "no app or core path in a generic file". The design file remains the source of truth for the kit (ADR-0001). The kit and the app share one `gpui-kit` version through the workspace. The host makes one call at startup, `dito_ui::init`, with what the kit cannot know: the typefaces, their font files and the Reduce Motion source. ADR-0013 lists every value the kit keeps per process or thread.
+
+The icon and font files live in the crate and are embedded with `rust-embed`, so they travel with a git dependency, and a host serves them with `dito_ui::Assets`. Outfit is always embedded, because the page wordmark is drawn from it. The two CJK families are most of the size, so a host names the ones it wants (`mplus_1p`, `plex_sans_sc`) and the linker leaves out the rest. They are not crate features: cargo merges the features of programs built together, which would add 25 MB of Simplified Chinese to the updater helper.
 
 ## Pitfalls
 
@@ -53,4 +55,4 @@ A second program wants the kit; the kit's API has been stable for some weeks; Fi
 
 ## Code
 
-`crates/dito-ui/src/`, `crates/dito-app/src/ui/`, `crates/dito-app/src/theme.rs`, `crates/dito-app/src/assets.rs`.
+`crates/dito-ui/src/`, `crates/dito-ui/assets/`, `crates/dito-ui/examples/minimal.rs`, `crates/dito-app/src/ui/`, `crates/dito-app/src/theme.rs`, `crates/dito-app/src/assets.rs`.
