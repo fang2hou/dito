@@ -7,8 +7,8 @@ use dito_core::updater::{
     write_just_updated,
 };
 use dito_platform::updater::{
-    BUSY_STALE_AFTER, SwapError, atomic_swap_app_checked, is_main_app_busy, is_pid_alive, live_running_pids_besides,
-    relaunch_app, request_app_quit, running_pids_for_app, stage_release, unexpected_running_pids, wait_for_pid_exit,
+    BUSY_STALE_AFTER, SwapError, is_main_app_busy, is_own_build, live_running_pids, relaunch_app, request_app_quit,
+    stage_release, swap_app, wait_for_pid_exit,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -142,132 +142,106 @@ pub fn spawn_install(
     tx: mpsc::UnboundedSender<InstallEvent>,
 ) {
     rt.spawn_blocking(move || {
-        // Refuse immediately if another instance of the target bundle is running (for example, the user quit and
-        // reopened Dito after this helper launched) so we never bypass its busy marker or swap under a live process.
-        let unexpected = unexpected_running_pids(&running_pids_for_app(&payload.target_app), payload.main_pid);
-        if !unexpected.is_empty() {
-            tracing::warn!(
-                expected_pid = payload.main_pid,
-                ?unexpected,
-                target = %payload.target_app.display(),
-                "refusing swap: another Dito instance is running"
-            );
-            let _ = tx.send(InstallEvent::Failed {
-                error: UpdateError::SwapFailed(format!(
-                    "another Dito instance is running (pid {:?}); reopen the updater from Dito",
-                    unexpected
-                )),
-                retry_target: RetryTarget::Install { staged_app },
-            });
-            return;
-        }
-
-        // Re-check immediately before requesting main-app quit so a recording that just started is never cut off.
-        if is_main_app_busy(&payload.busy_file, payload.main_pid, BUSY_STALE_AFTER) {
-            let _ = tx.send(InstallEvent::Busy);
-            return;
-        }
-
-        let _ = tx.send(InstallEvent::Step(InstallStep::QuittingMainApp));
-        if is_pid_alive(payload.main_pid) {
-            let _ = request_app_quit(payload.main_pid);
-            if let Err(error) = wait_for_pid_exit(payload.main_pid, QUIT_TIMEOUT) {
-                tracing::warn!(pid = payload.main_pid, "waiting for main app quit failed: {error}");
-                let _ = tx.send(InstallEvent::Failed {
-                    error: error.into(),
-                    retry_target: RetryTarget::Install { staged_app },
-                });
-                return;
-            }
-        }
-
-        // Guard against a fresh Dito launch that started while the original process was exiting.
-        let still_running = live_running_pids_besides(&payload.target_app, payload.main_pid);
-        if !still_running.is_empty() {
-            tracing::warn!(
-                ?still_running,
-                target = %payload.target_app.display(),
-                "refusing swap: target app is still running after main pid exited"
-            );
-            let _ = tx.send(InstallEvent::Failed {
-                error: UpdateError::SwapFailed(format!(
-                    "Dito is still running (pid {:?}); quit Dito and try again",
-                    still_running
-                )),
-                retry_target: RetryTarget::Install { staged_app },
-            });
-            return;
-        }
-
-        let _ = tx.send(InstallEvent::Step(InstallStep::SwappingBundle));
-        let target_for_check = payload.target_app.clone();
-        let main_pid = payload.main_pid;
-        // Re-check running instances strictly after sibling ditto and immediately before the first rename so a launch
-        // from Dock or Finder during staging never gets overwritten mid-flight.
-        let backup = match atomic_swap_app_checked(&staged_app, &payload.target_app, move || {
-            let running = live_running_pids_besides(&target_for_check, main_pid);
-            if running.is_empty() {
-                Ok(())
-            } else {
-                tracing::warn!(
-                    ?running,
-                    target = %target_for_check.display(),
-                    "refusing swap: target app relaunched during sibling staging"
-                );
-                Err(SwapError::Failed(format!(
-                    "Dito relaunched before swap (pid {:?}); quit Dito and try again",
-                    running
-                )))
-            }
-        }) {
-            Ok(backup) => backup,
-            Err(error) => {
-                tracing::error!(target = %payload.target_app.display(), "atomic swap failed: {error}");
-                let _ = tx.send(InstallEvent::Failed {
-                    error: error.into(),
-                    retry_target: RetryTarget::Install { staged_app },
-                });
-                return;
-            }
-        };
-
-        let _ = tx.send(InstallEvent::Step(InstallStep::Relaunching));
-        // Written before the relaunch, which reads it at startup to confirm the update once.
-        let marker = just_updated_path(&work_dir);
-        if let Err(error) = write_just_updated(&marker, &payload.release.version, std::time::SystemTime::now()) {
-            tracing::warn!(path = %marker.display(), "could not record the finished update: {error}");
-        }
-        if let Err(error) = relaunch_app(&payload.target_app) {
-            tracing::error!(target = %payload.target_app.display(), "relaunch failed: {error}");
-            remove_just_updated(&marker);
-            let reported = match backup.rollback(&payload.target_app) {
-                Ok(()) => UpdateError::SwapRolledBack(error.to_string()),
-                Err(rollback_error) => {
-                    tracing::error!(
-                        target = %payload.target_app.display(),
-                        "rollback after relaunch failure also failed: {rollback_error}"
-                    );
-                    UpdateError::SwapFailed(format!("{error}; rollback failed: {rollback_error}"))
-                }
-            };
-            let _ =
-                tx.send(InstallEvent::Failed { error: reported, retry_target: RetryTarget::Install { staged_app } });
-            return;
-        }
-
-        if let Err(error) = backup.remove() {
-            tracing::warn!("could not remove backup bundle after relaunch: {error}");
-        }
-        let _ = std::fs::remove_dir_all(&staged_app);
-        let dmg = dmg_path_in(&work_dir, &payload.release);
-        let _ = std::fs::remove_file(&dmg);
-        tracing::info!(
-            target = %payload.target_app.display(),
-            from = env!("CARGO_PKG_VERSION"),
-            to = %payload.release.version,
-            "swapped and relaunched Dito"
-        );
-        std::thread::sleep(POST_RELAUNCH_PAUSE);
-        let _ = tx.send(InstallEvent::Completed);
+        let event = install(&work_dir, &payload, staged_app, &|step| {
+            let _ = tx.send(InstallEvent::Step(step));
+        });
+        let _ = tx.send(event);
     });
+}
+
+fn install(
+    work_dir: &Path,
+    payload: &UpdaterLaunchPayload,
+    staged_app: PathBuf,
+    enter: &dyn Fn(InstallStep),
+) -> InstallEvent {
+    let target = &payload.target_app;
+    if !std::env::current_exe().is_ok_and(|own_exe| is_own_build(target, &own_exe)) {
+        tracing::warn!(target = %target.display(), "refusing swap: another build was installed since this updater opened");
+        let error = UpdateError::SwapFailed("another build of Dito was installed; open the update from Dito".into());
+        return InstallEvent::Failed { error, retry_target: RetryTarget::Download };
+    }
+    let failed = |error: UpdateError, staged_app: PathBuf| {
+        tracing::error!(target = %target.display(), "the install failed: {error}");
+        InstallEvent::Failed { error, retry_target: RetryTarget::Install { staged_app } }
+    };
+    // Whichever Dito runs now is the one to quit: it may have been restarted since it opened this updater.
+    let running = live_running_pids(target, None);
+    if running.len() > 1 {
+        let error = UpdateError::SwapFailed(format!("more than one Dito is running (pid {running:?})"));
+        return failed(error, staged_app);
+    }
+    // Checked right before the quit request, so a recording that just started is never cut off.
+    if is_main_app_busy(&payload.busy_file, BUSY_STALE_AFTER) {
+        return InstallEvent::Busy;
+    }
+
+    enter(InstallStep::QuittingMainApp);
+    let main_pid = running.first().copied();
+    if let Some(pid) = main_pid {
+        let _ = request_app_quit(pid);
+        if let Err(error) = wait_for_pid_exit(pid, QUIT_TIMEOUT) {
+            return failed(error.into(), staged_app);
+        }
+    }
+    match replace_and_relaunch(work_dir, payload, &staged_app, main_pid, enter) {
+        Ok(()) => InstallEvent::Completed,
+        Err(error) => {
+            if live_running_pids(target, main_pid).is_empty()
+                && let Err(error) = relaunch_app(target)
+            {
+                tracing::error!(target = %target.display(), "could not open Dito again: {error}");
+            }
+            failed(error, staged_app)
+        }
+    }
+}
+
+/// Runs once Dito has quit. After an error the previous app is in place, unless the rollback failed too.
+fn replace_and_relaunch(
+    work_dir: &Path,
+    payload: &UpdaterLaunchPayload,
+    staged_app: &Path,
+    main_pid: Option<u32>,
+    enter: &dyn Fn(InstallStep),
+) -> Result<(), UpdateError> {
+    let target = &payload.target_app;
+    enter(InstallStep::SwappingBundle);
+    // The user can open Dito again at any time, and an app is never replaced while it runs.
+    let backup = swap_app(staged_app, target, || {
+        let running = live_running_pids(target, main_pid);
+        if running.is_empty() {
+            Ok(())
+        } else {
+            Err(SwapError::Failed(format!("Dito is running again (pid {running:?}); quit it and try again")))
+        }
+    })?;
+
+    enter(InstallStep::Relaunching);
+    // Written before the relaunch, which reads it at startup to confirm the update once.
+    let marker = just_updated_path(work_dir);
+    if let Err(error) = write_just_updated(&marker, &payload.release.version, std::time::SystemTime::now()) {
+        tracing::warn!(path = %marker.display(), "could not record the finished update: {error}");
+    }
+    if let Err(error) = relaunch_app(target) {
+        remove_just_updated(&marker);
+        return Err(match backup.rollback(target) {
+            Ok(()) => UpdateError::SwapRolledBack(error.to_string()),
+            Err(rollback_error) => UpdateError::SwapFailed(format!("{error}; rollback failed: {rollback_error}")),
+        });
+    }
+
+    if let Err(error) = backup.remove() {
+        tracing::warn!("could not remove backup bundle after relaunch: {error}");
+    }
+    let _ = std::fs::remove_dir_all(staged_app);
+    let _ = std::fs::remove_file(dmg_path_in(work_dir, &payload.release));
+    tracing::info!(
+        target = %target.display(),
+        from = env!("CARGO_PKG_VERSION"),
+        to = %payload.release.version,
+        "swapped and relaunched Dito"
+    );
+    std::thread::sleep(POST_RELAUNCH_PAUSE);
+    Ok(())
 }

@@ -599,7 +599,7 @@ mod tests {
             })
             .unwrap();
         tokio::time::sleep(Duration::from_millis(15)).await;
-        let first = read_busy_state(&path, pid).expect("busy marker written on recording start");
+        let first = read_busy_state(&path).expect("busy marker written on recording start");
         assert!(first.recording);
 
         // Continuously push transcription revisions faster than the 40 ms heartbeat period.
@@ -621,7 +621,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
 
-        let refreshed = read_busy_state(&path, pid).expect("busy marker stays present");
+        let refreshed = read_busy_state(&path).expect("busy marker stays present");
         assert!(
             refreshed.updated_at_ms > first.updated_at_ms,
             "persistent heartbeat must advance timestamp despite rapid state updates ({} vs {})",

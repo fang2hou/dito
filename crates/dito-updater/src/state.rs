@@ -234,7 +234,7 @@ mod tests {
         assert_eq!(
             follow_offer(&UpdaterState::Available, &shown, DITO, from(200, Some(&shown))),
             OfferFollow::Close,
-            "even the same release, since installing needs the Dito that launched it"
+            "even the same release: the Dito that runs now opens its own updater"
         );
         let quit = Origin { running: false, ..DITO };
         assert_eq!(follow_offer(&UpdaterState::Available, &shown, quit, from(100, Some(&shown))), OfferFollow::Close);
