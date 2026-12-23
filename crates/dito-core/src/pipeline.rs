@@ -339,15 +339,9 @@ async fn polish(
     };
     let plain = prompt_with(None);
     let with_context = context.as_ref().map(|context| prompt_with(Some(context)));
-    let plain_request = text_request(&plain);
-    let first = match (&with_context, &context) {
-        (Some(prompt), Some(context)) => {
-            FirstAttempt { request: text_request(prompt), guard: Some(EchoGuard { transcript: &out.raw, context }) }
-        }
-        _ => FirstAttempt { request: text_request(&plain), guard: None },
-    };
+    let contextual = with_context.as_ref().zip(context.as_ref());
     let resolved = resolve_polish_model(engines, cfg, cancel).await?;
-    let result = attempt_polish(engines, cfg, cancel, resolved, &first, &plain_request).await?;
+    let result = polish_prompt(engines, cfg, cancel, resolved, &out.raw, &plain, contextual).await?;
     match result {
         Ok(Some(text)) => out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish")),
         Ok(None) => {}
@@ -355,6 +349,28 @@ async fn polish(
     }
     out.polish_ms = started.elapsed().as_millis() as u64;
     Ok(())
+}
+
+/// The polish of `transcript` that a dictation and a meeting paragraph share: one retry, a check of the output, and a
+/// guard against an output that copies the context. `contextual` is the prompt with context and that context, sent
+/// first; a second attempt sends `plain`.
+pub(crate) async fn polish_prompt(
+    engines: &dyn Engines,
+    cfg: &Config,
+    cancel: &CancellationToken,
+    resolved: ResolvedModel,
+    transcript: &str,
+    plain: &PolishPrompt,
+    contextual: Option<(&PolishPrompt, &Surrounding)>,
+) -> Result<ProviderResult<Option<String>>, PipelineError> {
+    let retry = text_request(plain);
+    let first = match contextual {
+        Some((prompt, context)) => {
+            FirstAttempt { request: text_request(prompt), guard: Some(EchoGuard { transcript, context }) }
+        }
+        None => FirstAttempt { request: text_request(plain), guard: None },
+    };
+    attempt_polish(engines, cfg, cancel, resolved, &first, &retry).await
 }
 
 fn text_request(prompt: &PolishPrompt) -> TextRequest<'_> {
@@ -417,7 +433,7 @@ impl Recovery {
     }
 }
 
-enum ResolvedModel {
+pub(crate) enum ResolvedModel {
     First(std::sync::Arc<dyn TextModel>),
     Recovered(std::sync::Arc<dyn TextModel>),
     Skipped,
@@ -472,10 +488,10 @@ async fn resolve_polish_model(
     }
 }
 
-/// The first polish request of a dictation, with the cursor context when it has one.
+/// The first polish request, with the context when it has one.
 struct FirstAttempt<'a> {
     request: TextRequest<'a>,
-    /// Set when the request carries cursor context: an output that copies it is rejected like a leaked scaffold.
+    /// Set when the request carries context: an output that copies it is rejected like a leaked scaffold.
     guard: Option<EchoGuard<'a>>,
 }
 
@@ -485,7 +501,7 @@ struct EchoGuard<'a> {
     context: &'a Surrounding,
 }
 
-/// `retry` is what a second attempt sends: the request without cursor context, so an output that leaked the scaffold
+/// `retry` is what a second attempt sends: the request without context, so an output that leaked the scaffold
 /// or copied the context is polished once more without the context that may have caused it.
 async fn attempt_polish(
     engines: &dyn Engines,
@@ -516,7 +532,7 @@ async fn attempt_polish(
         // The recovery was the retry, except for a context the output went wrong with: that is dropped once more.
         let result = match first_result {
             Err(error) if first.guard.is_some() && error.kind == ErrorKind::BadResponse => {
-                trace_log!(%error, "polish output rejected with cursor context, polishing again without it");
+                trace_log!(%error, "polish output rejected with context, polishing again without it");
                 match checked_attempt(cancel, model.as_ref(), retry).await {
                     Ok(result) => result,
                     Err(cancelled) => {
@@ -535,9 +551,9 @@ async fn attempt_polish(
         Err(error) if error.is_retryable() => {
             if first.guard.is_some() {
                 if error.kind == ErrorKind::BadResponse {
-                    trace_log!(%error, "polish output rejected with cursor context, polishing again without it");
+                    trace_log!(%error, "polish output rejected with context, polishing again without it");
                 } else {
-                    trace_log!(%error, "polish request with cursor context failed, retrying without it");
+                    trace_log!(%error, "polish request with context failed, retrying without it");
                 }
             }
             retry_polish(engines, cfg, cancel, model, retry, error).await
@@ -554,8 +570,8 @@ async fn guarded_attempt(
     let result = checked_attempt(cancel, text_model, &first.request).await?;
     Ok(match (result, first.guard) {
         (Ok(text), Some(guard)) if detect_context_echo(guard.transcript, &text, guard.context) => {
-            trace_log!(output_chars = text.chars().count(), "polish output copied the cursor context");
-            Err(ProviderError::retryable(ErrorKind::BadResponse, "polish output copied the cursor context"))
+            trace_log!(output_chars = text.chars().count(), "polish output copied the context");
+            Err(ProviderError::retryable(ErrorKind::BadResponse, "polish output copied the context"))
         }
         (result, _) => result,
     })

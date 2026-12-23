@@ -527,10 +527,10 @@ pub struct PolishPrompt {
 /// A line of its own before and after the transcript. The sections of the system prompt are named `#Section#`, and
 /// reference lists sit in escaped XML tags, so the three kinds of block cannot be taken for one another.
 pub(crate) const FENCE: &str = "===";
-/// Every section header and every tag that opens or closes a reference block, in the dictation scaffold and the command
-/// tools (`command/prompt.rs`), and `<target_language>`, which no prompt uses now. A line of a reply that starts with
-/// one of them repeats the prompt.
-pub(crate) const SCAFFOLD_MARKERS: [&str; 21] = [
+/// Every section header and every tag that opens or closes a reference block, in the dictation scaffold, the command
+/// tools (`command/prompt.rs`) and the meeting paragraphs (`transcription/prompt.rs`), and `<target_language>`, which no
+/// prompt uses now. A line of a reply that starts with one of them repeats the prompt.
+pub(crate) const SCAFFOLD_MARKERS: [&str; 24] = [
     "#Background#",
     "#Purpose#",
     "#Constraints#",
@@ -544,6 +544,9 @@ pub(crate) const SCAFFOLD_MARKERS: [&str; 21] = [
     "</reference_vocabulary>",
     "<surrounding_text>",
     "</surrounding_text>",
+    "<context>",
+    "</context>",
+    "<paragraph",
     "<before>",
     "</before>",
     "<after>",

@@ -15,7 +15,7 @@ use tokio::task::AbortHandle;
 const RELEASE_RETRY: Duration = Duration::from_secs(1);
 
 /// Follows every settings change: releases the models that nothing selects any more, then loads the ones that are new.
-/// A model that a request or a meeting still uses is released after it. A model the user stopped by hand stays
+/// A model that a request still uses is released after it. A model the user stopped by hand stays
 /// stopped: only newly selected ones start.
 pub async fn follow_local_models(local: Arc<LocalEngines>, mut cfg: watch::Receiver<Arc<Config>>) {
     let (mut held, mut started) = (BTreeSet::new(), BTreeSet::new());
@@ -219,7 +219,7 @@ mod tests {
     async fn a_model_in_use_is_released_once_nobody_holds_its_engine() {
         let r = Rig::new();
         r.both_running().await;
-        // Any request holds its engine until it ends, a meeting both of its own.
+        // Any request holds its engine until it ends.
         let speech = r.local.transcriber("speech-a").await.unwrap();
         let text = r.local.router("text-a").await.unwrap();
         r.cfg
