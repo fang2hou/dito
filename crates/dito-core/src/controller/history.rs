@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use tokio_util::task::TaskTracker;
+
 use crate::audio::AudioClip;
 use crate::config::Config;
 use crate::error::{ErrorKind, ProviderError};
@@ -99,18 +101,19 @@ pub async fn polish_again(
 pub(super) struct History {
     store: Arc<Store>,
     audio_dir: Option<PathBuf>,
+    writes: TaskTracker,
 }
 
 impl History {
     pub(super) fn new(store: Arc<Store>, audio_dir: Option<PathBuf>) -> Self {
-        Self { store, audio_dir }
+        Self { store, audio_dir, writes: TaskTracker::new() }
     }
 
     /// `entry.audio_path` is filled in from the saved recording, `audio_name` being its file name.
     pub(super) fn save(&self, clip: Arc<AudioClip>, audio_name: String, mut entry: NewHistory) {
         let store = self.store.clone();
         let audio_dir = self.audio_dir.clone();
-        tokio::task::spawn_blocking(move || {
+        self.writes.spawn_blocking(move || {
             entry.audio_path = audio_dir.and_then(|dir| write_audio(&dir, &audio_name, &clip));
             insert(&store, &entry);
         });
@@ -119,7 +122,13 @@ impl History {
     /// For an entry that has no recording, such as a command.
     pub(super) fn save_entry(&self, entry: NewHistory) {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || insert(&store, &entry));
+        self.writes.spawn_blocking(move || insert(&store, &entry));
+    }
+
+    /// Returns once everything saved so far is written.
+    pub(super) async fn written(&self) {
+        self.writes.close();
+        self.writes.wait().await;
     }
 }
 

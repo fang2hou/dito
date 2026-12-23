@@ -35,7 +35,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
 pub fn launch(st: Arc<AppState>, cx: &mut App) {
     cx.set_global(AppGlobal(st.clone()));
 
-    unload_local_models_on_quit(&st, cx);
+    end_everything_on_quit(&st, cx);
     install_app_menu(&st, cx);
     crate::dock::run(st.clone(), cx);
 
@@ -78,13 +78,20 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
     open_first_window(&st, cx);
 }
 
-fn unload_local_models_on_quit(st: &AppState, cx: &mut App) {
-    let local = st.local.clone();
-    let updater = st.updater.clone();
+/// A quit waits this long for the dictation's history to be written.
+const SHUT_DOWN_WAIT: Duration = Duration::from_secs(1);
+
+/// The dictation is waited for in the hook's body, because GPUI gives the returned futures only 200 ms. It runs every
+/// hook's body before any future, so the exit in the future cuts no other hook off.
+fn end_everything_on_quit(st: &AppState, cx: &mut App) {
+    let (rt, dictation, updater) = (st.rt.clone(), st.dictation.clone(), st.updater.clone());
     cx.on_app_quit(move |_| {
         updater.clear_busy_marker();
-        local.unload_all();
-        async {}
+        let ended = rt.block_on(async { tokio::time::timeout(SHUT_DOWN_WAIT, dictation.shut_down()).await });
+        if ended.is_err() {
+            tracing::warn!("the dictation did not end in time for the quit");
+        }
+        async { dito_platform::system::exit_without_destructors() }
     })
     .detach();
 }

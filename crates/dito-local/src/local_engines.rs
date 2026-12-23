@@ -166,7 +166,8 @@ impl LocalEngines {
         trace_log!(model = id, unload_ms = started.elapsed().as_millis() as u64, "model unloaded");
     }
 
-    /// Call before quitting: llama.cpp's Metal backend asserts at process exit if a model is still resident.
+    /// Call before a process that exits normally ends: llama.cpp's Metal backend asserts in a destructor if a model is
+    /// still resident. Dito itself leaves without destructors.
     pub fn unload_all(&self) {
         trace_log!("every model is unloaded");
         let slots = std::mem::take(&mut *self.slots.lock().expect("engine state mutex poisoned"));
