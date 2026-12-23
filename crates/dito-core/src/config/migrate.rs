@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 23;
+pub const SCHEMA_VERSION: u32 = 24;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -42,6 +42,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     update_checks,
     update_channels,
     hf_endpoint,
+    remove_polish_escalation,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -492,12 +493,18 @@ fn update_channels(table: &mut Table) {
 /// bump lets an older build refuse the file instead of dropping the setting.
 fn hf_endpoint(_table: &mut Table) {}
 
+/// 23 to 24: `polish.escalation` leaves the settings, because tiered polish left the app before any screen could set
+/// it up. The backup keeps a table someone wrote by hand.
+fn remove_polish_escalation(table: &mut Table) {
+    if let Some(polish) = table.get_mut("polish").and_then(Value::as_table_mut) {
+        polish.remove("escalation");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, PolishEscalation, TextModelRef, UpdateChannel,
-    };
+    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, UpdateChannel};
 
     #[test]
     fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
@@ -544,56 +551,27 @@ mod tests {
     }
 
     #[test]
-    fn version_nineteen_gains_tiered_polish_switched_off_and_keeps_its_backup() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let original = "schema_version = 19\nonboarded = true\n[polish]\nenabled = false\n";
-        std::fs::write(&path, original).unwrap();
+    fn version_twenty_three_loses_tiered_polish_and_keeps_its_backup() {
+        let default_table = "[polish]\nenabled = false\n[polish.escalation]\nenabled = false\napp_bundle_ids = []\n";
+        let set_up = "[polish]\nenabled = false\n[polish.escalation]\nenabled = true\nmin_chars = 280\n\
+                      app_bundle_ids = ['com.apple.mail']\n[polish.escalation.target]\ncloud = 'compat'\n";
+        for version in 20..=23 {
+            for polish in [default_table, set_up] {
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("config.toml");
+                let original = format!("schema_version = {version}\nonboarded = true\n{polish}");
+                std::fs::write(&path, &original).unwrap();
 
-        let upgraded = ConfigStore::open(&path).unwrap().get();
-        assert!(upgraded.onboarded);
-        assert!(!upgraded.polish.enabled, "the rest of the table is untouched");
-        assert_eq!(upgraded.polish.escalation, PolishEscalation::default());
-        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v19.bak")).unwrap(), original);
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(written.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")));
-        assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
-    }
-
-    #[test]
-    fn a_tiered_polish_setup_survives_a_save_and_a_reload() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("config.toml");
-        let targets = [TextModelRef::Local("qwen3.5-27b".into()), TextModelRef::Cloud("compat-1a2b".into())];
-        for target in targets {
-            let store = ConfigStore::open(&path).unwrap();
-            let escalation = PolishEscalation {
-                enabled: true,
-                target: Some(target),
-                min_chars: Some(280),
-                app_bundle_ids: vec!["com.tinyspeck.slackmacgap".into(), "com.apple.mail".into()],
-            };
-            store.update(|c| c.polish.escalation = escalation.clone()).unwrap();
-            let reopened = ConfigStore::open(&path).unwrap().get();
-            assert_eq!(reopened.polish.escalation, escalation);
-            assert_eq!(*reopened, *store.get());
+                let upgraded = ConfigStore::open(&path).unwrap().get();
+                assert!(upgraded.onboarded && !upgraded.polish.enabled, "the rest of the file is untouched");
+                let backup = dir.path().join(format!("config.toml.v{version}.bak"));
+                assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+                let written = std::fs::read_to_string(&path).unwrap();
+                assert!(written.starts_with(&format!("schema_version = {SCHEMA_VERSION}\n")), "{written}");
+                assert!(!written.contains("escalation"), "{written}");
+                assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
+            }
         }
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("[polish.escalation]"), "the table is written where a user can find it:\n{text}");
-        assert!(!dir.path().join("config.toml.v21.bak").exists(), "a current file is never backed up");
-    }
-
-    #[test]
-    fn a_hand_written_tiered_polish_table_reads_as_written() {
-        let config: Config = toml::from_str(
-            "schema_version = 20\n[polish.escalation]\nenabled = true\nmin_chars = 0\n\
-             app_bundle_ids = ['com.apple.mail']\n[polish.escalation.target]\ncloud = 'compat'\n",
-        )
-        .unwrap();
-        let escalation = config.polish.escalation;
-        assert!(escalation.enabled && config.polish.enabled);
-        assert_eq!(escalation.target, Some(TextModelRef::Cloud("compat".into())));
-        assert_eq!((escalation.min_chars, escalation.app_bundle_ids.len()), (Some(0), 1));
     }
 
     #[test]

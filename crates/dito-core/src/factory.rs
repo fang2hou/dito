@@ -48,24 +48,13 @@ pub trait Engines: Send + Sync {
     /// Command mode routes with a local chat model whatever the polish source is: the instruction never leaves the Mac.
     async fn router(&self, cfg: &Config) -> ProviderResult<Arc<dyn Router>>;
     /// The configured text model's local status. `None` means the implementation has no local status to inspect.
-    fn text_model_status(&self, cfg: &Config) -> Option<EngineStatus> {
-        self.text_model_status_for(&cfg.text_model)
-    }
-    /// The local status of the text model `engine` selects. `None` means the implementation has no local status to
-    /// inspect.
-    fn text_model_status_for(&self, _engine: &EngineConfig) -> Option<EngineStatus> {
+    fn text_model_status(&self, _cfg: &Config) -> Option<EngineStatus> {
         None
     }
     /// The configured speech engine's local status, read without loading anything. `None` means the implementation
     /// has no local status to inspect.
     fn transcriber_status(&self, _cfg: &Config) -> Option<EngineStatus> {
         None
-    }
-    /// The secondary text model of tiered polish, which `engine` selects ([`Config::escalation_engine`]). For a local
-    /// target the pipeline calls this only after `text_model_status_for` reported it `Running`; the check and the call
-    /// are not atomic, so a model unloaded in between is loaded again by the backend as for any request.
-    async fn escalation_text_model(&self, _engine: &EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
-        Err(ProviderError::new(ErrorKind::Unavailable, "no secondary text model is available"))
     }
     /// Gets the cloud engines `cfg` selects ready for a run that will ask for them shortly: each one is built and its
     /// connection opened, speech and text at the same time. Local engines are left alone, because asking for one loads
@@ -365,9 +354,9 @@ impl Engines for EngineFactory {
         self.require_local()?.router(&cfg.text_model.local_model).await
     }
 
-    fn text_model_status_for(&self, engine: &EngineConfig) -> Option<EngineStatus> {
-        match engine.source {
-            Source::Local => self.local.as_deref().map(|local| local.status(&engine.local_model)),
+    fn text_model_status(&self, cfg: &Config) -> Option<EngineStatus> {
+        match cfg.text_model.source {
+            Source::Local => self.local.as_deref().map(|local| local.status(&cfg.text_model.local_model)),
             Source::Provider => Some(EngineStatus::Remote),
         }
     }
@@ -377,10 +366,6 @@ impl Engines for EngineFactory {
             Source::Local => self.local.as_deref().map(|local| local.status(&cfg.asr.local_model)),
             Source::Provider => Some(EngineStatus::Remote),
         }
-    }
-
-    async fn escalation_text_model(&self, engine: &EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
-        self.text_model_for(engine).await
     }
 
     async fn warm_up(&self, cfg: &Config) {
@@ -402,47 +387,19 @@ impl Engines for EngineFactory {
     }
 
     async fn warm_up_text(&self, cfg: &Config) {
-        if !cfg.polish.enabled {
-            return;
-        }
-        // Whether a dictation escalates is known only once its transcript is in, so a tiered polish target warms up
-        // beside the text model, also when the text model is local.
-        let secondary = async {
-            if let Some(engine) = escalation_to_warm(cfg) {
-                self.warm_up_text_engine("secondary text", &engine).await;
-            }
-        };
-        tokio::join!(self.warm_up_text_engine("text", &cfg.text_model), secondary);
-    }
-}
-
-impl EngineFactory {
-    /// Builds the cloud text engine `engine` selects and opens its connection. A local one is left alone.
-    async fn warm_up_text_engine(&self, stage: &'static str, engine: &EngineConfig) {
-        if engine.source != Source::Provider {
+        if !cfg.polish.enabled || cfg.text_model.source != Source::Provider {
             return;
         }
         let started = Instant::now();
-        let built = match self.text_model_for(engine).await {
+        let built = match self.text_model_for(&cfg.text_model).await {
             Ok(engine) => {
                 engine.preconnect().await;
                 true
             }
             Err(_) => false,
         };
-        trace_warm_up(stage, started, built);
+        trace_warm_up("text", started, built);
     }
-}
-
-/// The tiered polish target a dictation may escalate to, unless it is off or names the text model itself
-/// (`polish_tier::select_tier` keeps such a run on the text model).
-fn escalation_to_warm(cfg: &Config) -> Option<EngineConfig> {
-    let escalation = &cfg.polish.escalation;
-    let target = escalation.target.as_ref().filter(|target| escalation.enabled && target.is_set())?;
-    if cfg.primary_text_model().as_ref() == Some(target) {
-        return None;
-    }
-    cfg.escalation_engine()
 }
 
 /// Names the stage only: an engine's address or model can identify the user's account.

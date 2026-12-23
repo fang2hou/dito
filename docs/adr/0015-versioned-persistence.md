@@ -42,6 +42,7 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 21 | `general` gains `auto_check_updates` (on: check for a newer release on launch and periodically) and an optional `include_prereleases` (absent: a prerelease build is offered prereleases and a stable build is not; `true` or `false` is the user's choice). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choices |
 | 22 | `general.include_prereleases` becomes `general.update_channel` (`stable`, `beta` or `alpha`): `true` becomes `alpha`, `false` becomes `stable`, and an absent value stays absent, so the channel follows the running build (`-alpha` builds Alpha, other prerelease builds Beta, release builds Stable) until the user picks one |
 | 23 | `hf_endpoint`, an optional top-level `https://` base URL that model files are downloaded from before Hugging Face. Absent means Hugging Face only. Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice |
+| 24 | `polish.escalation` is removed, because tiered polish left the app before any screen could set it up. The rest of `polish` keeps its values, and the backup keeps a table written by hand |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
 
