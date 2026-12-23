@@ -12,11 +12,19 @@ use crate::ui;
 use super::{Onboarding, PERMS, Step};
 
 impl Onboarding {
-    pub(super) fn watch_capture(st: &AppState, cx: &mut Context<Self>) {
+    pub(super) fn watch_capture(st: &AppState, window: &mut Window, cx: &mut Context<Self>) {
         ui::observe(st.hotkeys.capture.subscribe(), cx, |t, capture, cx| {
             t.capturing = capture.is_waiting_for(ShortcutTarget::Dictation);
             cx.notify();
         });
+        // A capture swallows every key in every app, so it must not outlast the page that shows it.
+        cx.observe_window_activation(window, |t, window, _| {
+            if !window.is_window_active() {
+                t.st.hotkeys.cancel_capture();
+            }
+        })
+        .detach();
+        cx.on_release(|t, _| t.st.hotkeys.cancel_capture()).detach();
     }
 
     pub(super) fn watch_models(st: &AppState, cx: &mut Context<Self>) {
