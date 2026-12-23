@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::engines::CurrentEngines;
 use super::live::{Hearing, LiveText};
 use super::paragraphs::{self, Paragraph, Paragrapher};
-use super::prompt::{CONTEXT_PARAGRAPHS, ContextParagraph, build_prompt, worth_polishing};
+use super::prompt::{CONTEXT_PARAGRAPHS, ContextParagraph, build_prompt, repeats_context_tag, worth_polishing};
 use super::recognizer::{Job, Recognized, Recognizer, Utterance};
 use super::source::{SourceEvent, detect};
 use super::wordbook::SessionWordbook;
@@ -31,7 +31,7 @@ use crate::factory::Engines;
 use crate::i18n::{Lang, Tr};
 use crate::pipeline::{ResolvedModel, polish_prompt};
 use crate::prompts::fence;
-use crate::provider::TextRequest;
+use crate::provider::{TextModel, TextRequest};
 use crate::store::Store;
 use crate::surrounding::Surrounding;
 
@@ -876,6 +876,25 @@ async fn polish_loop(
     }
 }
 
+/// Rejects an output with a tag of the meeting prompt. The check shared with dictation and commands does not know these
+/// tags, because there they can only be the user's own text.
+struct ParagraphModel(Arc<dyn TextModel>);
+
+#[async_trait::async_trait]
+impl TextModel for ParagraphModel {
+    async fn polish(&self, request: &TextRequest<'_>) -> ProviderResult<String> {
+        let output = self.0.polish(request).await?;
+        if repeats_context_tag(&output) {
+            return Err(ProviderError::retryable(ErrorKind::BadResponse, "polish output leaked its scaffold"));
+        }
+        Ok(output)
+    }
+
+    async fn preconnect(&self) {
+        self.0.preconnect().await;
+    }
+}
+
 /// `None` while polishing is off. The paragraph is polished by one model: a second attempt uses the same one, also when
 /// the user stopped or replaced it meanwhile.
 async fn polish_paragraph(
@@ -893,7 +912,7 @@ async fn polish_paragraph(
         (build_prompt(text, context, labelled, terms), Surrounding::Whole(earlier.join("\n")))
     });
     let contextual = contextual.as_ref().map(|(prompt, earlier)| (prompt, earlier));
-    let resolved = ResolvedModel::Held(model);
+    let resolved = ResolvedModel::Held(Arc::new(ParagraphModel(model)));
     // Only a cancellation fails the outer result, and nothing cancels a paragraph.
     polish_prompt(engines.engines.as_ref(), &cfg, &CancellationToken::new(), resolved, text, &plain, contextual)
         .await
@@ -907,7 +926,6 @@ mod tests {
     use super::*;
     use crate::controller::RecorderError;
     use crate::factory::FixedEngines;
-    use crate::provider::TextModel;
     use crate::provider::mock::{MockTextModel, MockTranscriber};
     use crate::store::{ParagraphState, Speaker};
     use crate::transcription::engines::tests::{StubModels, current};
@@ -1028,6 +1046,18 @@ mod tests {
             polished(polishing_with(model), &said).await.into_iter().map(|(text, _)| text).collect();
         assert_eq!(texts, [replies[0], replies[2], replies[4]]);
         assert_eq!(*with_context.lock().unwrap(), [false, true, false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn a_paragraph_with_a_tag_of_the_prompt_is_never_accepted() {
+        for leaked in
+            ["<context>\nHello", "Hello\n</context>", "<paragraph speaker=\"me\">Hello", "Hello\n</paragraph>"]
+        {
+            let model = MockTextModel::default().script([Ok(leaked.to_string()), Ok(leaked.to_string())]);
+            let stored = polished(polishing_with(model), &["hello there"]).await;
+            assert_eq!(stored[0].0, "hello there", "{leaked}");
+            assert!(stored[0].1.is_some(), "{leaked}");
+        }
     }
 
     #[tokio::test]

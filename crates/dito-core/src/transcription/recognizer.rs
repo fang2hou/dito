@@ -63,7 +63,8 @@ pub(super) struct Recognizer {
     pub wordbook: Arc<SessionWordbook>,
 }
 
-/// The longest a second attempt, the wait for its model included, holds up the speech after it.
+/// The longest a second recognition holds up the speech after it. The load of its model does not count, because that
+/// speech waits for the same load.
 const RETRY_LIMIT: Duration = Duration::from_secs(60);
 
 type Heard = Option<(String, Option<Lang>)>;
@@ -161,10 +162,9 @@ impl Recognizer {
             result => return result,
         };
         tracing::warn!("recognizing an utterance again after: {error}");
-        let again = async {
-            let (cfg, asr) = self.engines.transcriber().await;
-            self.transcribe(asr?.as_ref(), &cfg, clip).await
-        };
+        let (cfg, asr) = self.engines.transcriber().await;
+        let asr = asr?;
+        let again = self.transcribe(asr.as_ref(), &cfg, clip);
         tokio::time::timeout(RETRY_LIMIT, again).await.unwrap_or(Err(error))
     }
 
@@ -309,7 +309,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_retry_that_ran_out_of_time_leaves_its_load_running() {
+    async fn the_time_limit_of_a_retry_starts_after_its_model_was_loaded() {
         struct Crashing(std::sync::Weak<StubModels>, Arc<Scripted>);
         #[async_trait::async_trait]
         impl Transcriber for Crashing {
@@ -329,8 +329,8 @@ mod tests {
         });
         models.set("speech-a", EngineStatus::Running);
         let (finals, _) = recognize_with(models.clone(), 2).await;
-        assert_eq!(finals, [(1, None), (2, Some("2".into()))]);
-        assert_eq!((models.loads().len(), models.abandoned.load(Ordering::SeqCst)), (1, 0));
+        assert_eq!(finals, [(1, Some("1".into())), (2, Some("2".into()))]);
+        assert_eq!(models.loads().len(), 1);
     }
 
     #[tokio::test(start_paused = true)]
