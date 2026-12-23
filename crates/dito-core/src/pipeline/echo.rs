@@ -1,5 +1,5 @@
-//! Whether a polished dictation copied text from the cursor context it was given as reference (ADR-0012: detect the
-//! known failure shape, then run again without the trigger).
+//! Whether a polished text copied from the context it was given as reference, the text around the cursor of a dictation
+//! or the earlier paragraphs of a meeting (ADR-0012: detect the known failure shape, then run again without the trigger).
 //!
 //! The texts are compared as units: one per Chinese, Japanese or Korean character, one per Latin word or number, case
 //! folded, with spaces and punctuation dropped. A pair of neighboring units of the polished text is copied when it

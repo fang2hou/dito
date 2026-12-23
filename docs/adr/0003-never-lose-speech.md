@@ -13,6 +13,7 @@ Once speech is transcribed, it reaches the user one way or another.
 
 - A polish failure inserts the transcript and records the error in History.
 - A polish attempt that fails safely before a response, cannot use a local engine, or returns objectively broken scaffold output is retried once with the same transcript and prompt. The retry stays inside the pipeline before delivery, and if it also fails, the original transcript and final error are delivered exactly as for a single failure.
+- A meeting utterance whose recognition fails, for any reason but silence, runs once more with the same samples, in its place in the order. The second recognition ends after 60 seconds, not counting the load of its model, which later speech waits for as well, and after an utterance failed twice the following ones get one attempt each until one succeeds, so an outage never holds up later speech for long. Meeting paragraphs share the retry and the output check of dictation polish; the retry uses the model the paragraph already has and never loads one (2026-12-23).
 - With nowhere to type, the text goes to the clipboard and the HUD says Copied.
 - The 5-minute limit finishes and processes the recording; it never discards it.
 - Every result is kept in History with its audio; cancelled recordings that contain speech are kept as Cancelled; errors keep the clip so Retry can run it again.
@@ -47,4 +48,4 @@ Storage use becomes a problem for users; a retention setting is designed.
 
 ## Code
 
-`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`, the recognition while recording in `stream.rs`), `crates/dito-core/src/store/`, `crates/dito-core/src/audio.rs` (the silence gate), `crates/dito-audio/src/capture.rs` (the Bluetooth tail and lead-in).
+`crates/dito-core/src/pipeline.rs` (`run`), `crates/dito-core/src/controller/` (`MAX_RECORDING_DURATION` and the actor in `actor.rs`, the recognition while recording in `stream.rs`), `crates/dito-core/src/store/`, `crates/dito-core/src/audio.rs` (the silence gate), `crates/dito-core/src/transcription/recognizer.rs` (the meeting retry), `crates/dito-audio/src/capture.rs` (the Bluetooth tail and lead-in).

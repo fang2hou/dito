@@ -40,6 +40,14 @@ const EXAMPLES: &[Example] = &[
     },
 ];
 
+/// The tags around the earlier paragraphs in [`build_prompt`].
+const CONTEXT_TAGS: [&str; 4] = ["<context>", "</context>", "<paragraph", "</paragraph>"];
+
+/// Whether a line of an edited paragraph starts with a tag of the prompt.
+pub(super) fn repeats_context_tag(output: &str) -> bool {
+    output.lines().any(|line| CONTEXT_TAGS.iter().any(|tag| line.trim_start().starts_with(tag)))
+}
+
 /// A lone filler gives the model nothing to edit and invites commentary about the input instead.
 const MIN_POLISH_LETTERS: usize = 4;
 

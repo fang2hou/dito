@@ -68,6 +68,8 @@ pub struct LocalEngines {
     loader: Arc<dyn RuntimeLoader>,
     slots: Arc<Mutex<HashMap<String, Slot>>>,
     load_lock: tokio::sync::Mutex<()>,
+    /// A token per model, cloned by every request until it has its engine.
+    requests: Mutex<HashMap<String, Arc<()>>>,
     usage: Mutex<HashMap<String, Arc<Usage>>>,
 }
 
@@ -78,12 +80,17 @@ impl LocalEngines {
             loader,
             slots: Arc::default(),
             load_lock: tokio::sync::Mutex::new(()),
+            requests: Mutex::default(),
             usage: Mutex::default(),
         })
     }
 
     pub fn manager(&self) -> &ModelManager {
         &self.manager
+    }
+
+    fn request_token(&self, id: &str) -> Arc<()> {
+        self.requests.lock().expect("engine state mutex poisoned").entry(id.to_string()).or_default().clone()
     }
 
     fn usage_for(&self, id: &str) -> Arc<Usage> {
@@ -143,8 +150,13 @@ impl LocalEngines {
     }
 
     /// Unloads a model that is no longer wanted once nobody uses it. Returns `false`, and leaves it as it is, while it
-    /// loads or a request holds its engine; the caller asks again later.
+    /// loads, a request waits to load it behind another model, or a request holds its engine; the caller asks again
+    /// later.
     pub fn release(&self, id: &str) -> bool {
+        // The map and this call hold one token each.
+        if Arc::strong_count(&self.request_token(id)) > 2 {
+            return false;
+        }
         self.unload_if(id, |slot| match slot {
             Slot::Loading(_) => false,
             Slot::Asr(runtime) => Arc::strong_count(runtime) == 1,
@@ -259,6 +271,7 @@ impl LocalEngines {
         if !self.manager.is_installed(id) {
             return Err(ProviderError::new(ErrorKind::Unavailable, format!("{} is not downloaded", spec.name)));
         }
+        let _request = self.request_token(id);
         // The load lock is held for a whole load, so a loaded model must not wait behind another model's load.
         if let Some(slot) = Self::loaded(self.slots.lock().expect("engine state mutex poisoned").get(id).cloned()) {
             return Ok(slot);

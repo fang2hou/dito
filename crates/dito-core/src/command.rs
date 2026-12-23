@@ -357,4 +357,12 @@ mod tests {
             assert_eq!(run(tool, "  shorter\n").await, Ok("shorter".into()), "{}", tool.name());
         }
     }
+
+    #[tokio::test]
+    async fn tool_output_may_hold_the_tags_that_only_the_meeting_prompt_uses() {
+        let output = "<context>\n<paragraph>shorter\n</paragraph>\n</context>";
+        for tool in every_tool("shorter", "the text") {
+            assert_eq!(run(&tool, output).await, Ok(output.into()), "{}", tool.name());
+        }
+    }
 }
