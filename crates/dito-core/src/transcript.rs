@@ -1,28 +1,31 @@
 //! Text of one recording that was recognized in pieces: the engines that cut a long clip at its pauses, the pipeline
-//! that joins the spans recognized while recording with the tail, and any other caller that transcribes parts of a
-//! recording on their own, join the pieces' text back into one transcript here.
+//! that joins the spans recognized while recording with the tail, a meeting whose utterances form a paragraph, and any
+//! other caller that transcribes parts of a recording on their own, join the pieces' text back into one transcript here.
 
-/// Joins the text of consecutive pieces of one recording. Each piece is trimmed and an empty one is skipped. A seam
-/// gets one space where the script spaces its words: between two words, after sentence or closing punctuation
-/// (`Hello.` and `World` read `Hello. World`) and before an opening bracket or quote (`Done (again)`). Japanese,
-/// Chinese and the other scripts written without spaces join directly, also across a seam with a spaced script, so a
-/// seam adds nothing the speaker did not say.
+/// Joins the text of consecutive pieces of one recording with [`push_chunk`].
 pub fn join_chunks<S: AsRef<str>>(texts: impl IntoIterator<Item = S>) -> String {
     let mut out = String::new();
     for text in texts {
-        let text = text.as_ref().trim();
-        if text.is_empty() {
-            continue;
-        }
-        let spaced = out.chars().next_back().is_some_and(|last| {
-            (is_spaced_word_char(last) || SPACED_AFTER.contains(&last)) && starts_spaced_word(text)
-        });
-        if spaced {
-            out.push(' ');
-        }
-        out.push_str(text);
+        push_chunk(&mut out, text.as_ref());
     }
     out
+}
+
+/// Appends the text of the next piece. The piece is trimmed and an empty one is skipped. A seam gets one space where
+/// the script spaces its words: between two words, after sentence or closing punctuation (`Hello.` and `World` read
+/// `Hello. World`) and before an opening bracket or quote (`Done (again)`). Japanese, Chinese and the other scripts
+/// written without spaces join directly, also across a seam with a spaced script, so a seam adds nothing the speaker
+/// did not say.
+pub(crate) fn push_chunk(out: &mut String, next: &str) {
+    let next = next.trim();
+    let spaced = out
+        .chars()
+        .next_back()
+        .is_some_and(|last| (is_spaced_word_char(last) || SPACED_AFTER.contains(&last)) && starts_spaced_word(next));
+    if spaced {
+        out.push(' ');
+    }
+    out.push_str(next);
 }
 
 /// Whether `text` starts with a word of a spaced script, or with an opening bracket or quote before one.

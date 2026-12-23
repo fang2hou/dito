@@ -2,6 +2,7 @@
 
 use super::Speaker;
 use crate::i18n::Lang;
+use crate::transcript::push_chunk;
 
 /// A pause at least this long between utterances ends the paragraph.
 pub const PARAGRAPH_GAP_MS: u64 = 2_000;
@@ -47,7 +48,7 @@ impl Paragrapher {
                     && u.start_ms < p.end_ms + PARAGRAPH_GAP_MS
                     && p.text.chars().count() < PARAGRAPH_MAX_CHARS =>
             {
-                join(&mut p.text, &u.text);
+                push_chunk(&mut p.text, &u.text);
                 p.end_ms = p.end_ms.max(u.end_ms);
                 p.lang = u.lang;
             }
@@ -132,15 +133,6 @@ fn sentence_cut(text: &str) -> Option<usize> {
     None
 }
 
-/// Japanese and Chinese run together; a space separates two words of a spaced language.
-pub(super) fn join(text: &mut String, next: &str) {
-    let spaced = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ',' | '!' | '?'));
-    if spaced(text.chars().last()) && next.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) {
-        text.push(' ');
-    }
-    text.push_str(next);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,12 +193,20 @@ mod tests {
     }
 
     #[test]
-    fn spaced_languages_get_a_space_between_utterances() {
-        let mut text = String::from("We ship on Thursday.");
-        join(&mut text, "Tests are done");
-        assert_eq!(text, "We ship on Thursday. Tests are done");
-        let mut ja = String::from("木曜です。");
-        join(&mut ja, "テストは");
-        assert_eq!(ja, "木曜です。テストは");
+    fn utterances_of_a_paragraph_are_spaced_as_their_script_is() {
+        for (first, next, joined) in [
+            ("We ship on Thursday.", "Tests are done", "We ship on Thursday. Tests are done"),
+            ("Сайн", "байна", "Сайн байна"),
+            ("내일", "만나요", "내일 만나요"),
+            ("On ira", "à l'école", "On ira à l'école"),
+            ("un café", "été", "un café été"),
+            ("木曜です。", "テストは", "木曜です。テストは"),
+            ("我们周四", "发布", "我们周四发布"),
+        ] {
+            let mut p = Paragrapher::default();
+            p.push(u(Speaker::Others, 0, 1_000, first));
+            p.push(u(Speaker::Others, 1_500, 2_500, next));
+            assert_eq!(p.open().unwrap().text, joined);
+        }
     }
 }
