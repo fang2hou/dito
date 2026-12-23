@@ -132,15 +132,32 @@ impl LocalEngines {
         })
     }
 
-    /// The runtime is reloaded on next use.
+    /// Unloads at once, also under a running request, which then fails. The runtime is reloaded on next use.
     pub fn unload(&self, id: &str) {
+        self.unload_if(id, |_| true);
+    }
+
+    /// Unloads a model that is no longer wanted once nobody uses it. Returns `false`, and leaves it as it is, while it
+    /// loads or a request holds its engine; the caller asks again later.
+    pub fn release(&self, id: &str) -> bool {
+        self.unload_if(id, |slot| match slot {
+            Slot::Loading(_) => false,
+            Slot::Asr(runtime) => Arc::strong_count(runtime) == 1,
+            Slot::Llm(runtime) => Arc::strong_count(runtime) == 1,
+            Slot::Stopping(_) | Slot::Failed(_) => true,
+        })
+    }
+
+    /// Engines are handed out under the slot lock, so nobody can take one between `may_unload` and the unload.
+    fn unload_if(&self, id: &str, may_unload: impl Fn(&Slot) -> bool) -> bool {
         let old = {
             let mut slots = self.slots.lock().expect("engine state mutex poisoned");
-            if matches!(slots.get(id), None | Some(Slot::Stopping(_))) {
-                return;
+            let Some(slot) = slots.get(id).filter(|slot| !matches!(slot, Slot::Stopping(_))) else { return true };
+            if !may_unload(slot) {
+                return false;
             }
-            let token = match slots.get(id) {
-                Some(Slot::Loading(stop)) => stop.clone(),
+            let token = match slot {
+                Slot::Loading(stop) => stop.clone(),
                 _ => Arc::new(AtomicBool::new(true)),
             };
             slots.insert(id.to_string(), Slot::Stopping(token))
@@ -149,7 +166,7 @@ impl LocalEngines {
             stop.store(true, Ordering::Relaxed);
             // The loader completes the stop after releasing any runtime it produced.
             trace_log!(model = id, "model unload requested while it loads, the loader finishes the stop");
-            return;
+            return true;
         }
         // Runtime destruction may wait for Metal. Keep status reads and the UI responsive.
         let started = Instant::now();
@@ -164,9 +181,11 @@ impl LocalEngines {
             slots.remove(id);
         }
         trace_log!(model = id, unload_ms = started.elapsed().as_millis() as u64, "model unloaded");
+        true
     }
 
-    /// Call before quitting: llama.cpp's Metal backend asserts at process exit if a model is still resident.
+    /// Call before a process that exits normally ends: llama.cpp's Metal backend asserts in a destructor if a model is
+    /// still resident. Dito itself leaves without destructors.
     pub fn unload_all(&self) {
         trace_log!("every model is unloaded");
         let slots = std::mem::take(&mut *self.slots.lock().expect("engine state mutex poisoned"));

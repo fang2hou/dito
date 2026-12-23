@@ -58,8 +58,6 @@ pub struct NotesModel {
     pub thinking_off: bool,
     /// The output limit the model's settings name, which a model that thinks keeps when it is the larger one.
     pub max_tokens: Option<u32>,
-    /// Held while the request runs, so the model stays loaded under it.
-    pub hold: Option<Box<dyn Send + Sync>>,
 }
 
 /// What asking for the model returns.

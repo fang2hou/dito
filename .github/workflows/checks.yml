@@ -37,8 +37,30 @@ jobs:
       - name: Check the design references
         run: mise run check:design-refs
 
+  changes:
+    name: Find changed Rust inputs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+    steps:
+      - name: Check out the commit and its parent
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - name: Compare with the target branch
+        id: diff
+        run: |
+          inputs=(crates pages design/asr-templates assets/icon Cargo.toml Cargo.lock rustfmt.toml .cargo
+            scripts/check.sh scripts/setup-macos.sh mise.toml .github/workflows/checks.yml)
+          if git diff --quiet HEAD^1 HEAD -- "${inputs[@]}"; then rust=false; else rust=true; fi
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+
   rust:
     name: Rust checks
+    needs: changes
+    # A skipped job satisfies the required check, so skip only on a clear "false", never when the comparison failed.
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:

@@ -48,6 +48,12 @@ impl Settings {
         cx.subscribe(&this.models, |_, _, _: &models::ModalChanged, cx| cx.notify()).detach();
         cx.subscribe(&this.wordbook, |_, _, _: &wordbook::ModalChanged, cx| cx.notify()).detach();
         cx.observe(&this.prompts, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_activation(window, |this: &mut Self, window, cx| {
+            if this.page == Page::General && !window.is_window_active() {
+                this.general.read(cx).end_capture();
+            }
+        })
+        .detach();
         this.activate(page, cx);
         this
     }
@@ -68,6 +74,7 @@ impl Settings {
 
     fn deactivate(&self, page: Page, cx: &mut Context<Self>) {
         match page {
+            Page::General => self.general.read(cx).end_capture(),
             Page::History => self.history.update(cx, |h, cx| h.set_active(false, cx)),
             Page::Stats => self.stats.update(cx, |s, cx| s.set_active(false, cx)),
             Page::Wordbook => self.wordbook.update(cx, |d, cx| d.set_active(false, cx)),

@@ -1602,7 +1602,6 @@ mod tests {
                         local: true,
                         thinking_off: true,
                         max_tokens: None,
-                        hold: None,
                     })
                 })
             }

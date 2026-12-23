@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::config::{Config, ConfigStore, DEFAULT_ASR_LOCAL, DEFAULT_TEXT_LOCAL, InsertMethod, Source};
 use crate::controller::{
-    CapturedSelection, Env, FocusWarmer, Frontmost, MusicMute, Recorder, RecorderError, ResultWrite, SampleTap,
-    SelectionSource, Sink,
+    CapturedSelection, Env, FocusWarmer, Frontmost, MusicMute, MuteSession, Recorder, RecorderError, ResultWrite,
+    SampleTap, SelectionSource, Sink,
 };
 use crate::error::{ProviderError, ProviderResult};
 use crate::factory::{Engines, FixedEngines};
@@ -27,6 +27,8 @@ struct FakeRecorder {
     /// Leading samples of the live buffer a stopped recording drops, as Bluetooth digital zeros are trimmed.
     lead_trimmed: usize,
     aborts: Arc<AtomicUsize>,
+    /// Held by a test to keep `abort` waiting, as a microphone that is still opening does.
+    opening: Arc<Mutex<()>>,
 }
 impl Recorder for FakeRecorder {
     fn start(&self) -> Result<(), RecorderError> {
@@ -48,6 +50,7 @@ impl Recorder for FakeRecorder {
     }
     fn abort(&self) -> AudioClip {
         self.aborts.fetch_add(1, Ordering::SeqCst);
+        let _opened = self.opening.lock().unwrap();
         match &self.live {
             Some(live) => AudioClip::new(live.lock().unwrap().clone()),
             None => self.clip.clone(),
@@ -510,6 +513,7 @@ struct Rig {
     captures: Arc<AtomicUsize>,
     /// How often a recording was stopped without waiting for its last audio.
     aborts: Arc<AtomicUsize>,
+    opening: Arc<Mutex<()>>,
     cursor_reads: Arc<AtomicUsize>,
     gate: Option<GateControl>,
     /// The live buffer of a recorder built with `tap`.
@@ -570,6 +574,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     let (recordings, captures) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let cursor_reads = Arc::new(AtomicUsize::new(0));
     let aborts = Arc::new(AtomicUsize::new(0));
+    let opening = Arc::new(Mutex::new(()));
     let speech: Arc<dyn Transcriber> = match &options.speech {
         Some(speech) => speech.clone(),
         None => asr.clone(),
@@ -588,6 +593,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 live: options.tap.then(|| live.clone()),
                 lead_trimmed: options.lead_trimmed,
                 aborts: aborts.clone(),
+                opening: opening.clone(),
             }),
             sink: sink.clone(),
             frontmost: Arc::new(options.frontmost),
@@ -626,6 +632,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         mute: music_mute,
         recordings,
         aborts,
+        opening,
         captures,
         cursor_reads,
         gate: gate_control,
@@ -1130,6 +1137,88 @@ async fn auto_mode_restores_music_when_listening_is_cancelled() {
     r.h.send(Command::Cancel);
     wait_for(&r.h, |s| *s == HudState::Hidden).await;
     assert_eq!(r.mute.log(), ["mute", "unmute"], "cancel must not leave the music muted");
+}
+
+#[tokio::test]
+async fn quitting_while_listening_restores_music_and_keeps_the_recording() {
+    let r = rig(
+        MockTranscriber::new("x"),
+        MockTextModel::default(),
+        RigOptions { music_mute: MusicMuteMode::Auto, ..Default::default() },
+    );
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    r.h.shut_down().await;
+    assert_eq!(r.mute.log(), ["mute", "unmute"], "the process ends next, so nothing else would unmute");
+    let rows = r.store.list_history(&HistoryFilter::default()).unwrap();
+    assert_eq!(rows.len(), 1, "the row is written before the shutdown returns");
+    assert_eq!(rows[0].kind, HistoryKind::Cancelled);
+    assert!(std::path::Path::new(rows[0].audio_path.as_ref().unwrap()).exists());
+
+    r.h.send(Command::KeyDown);
+    settle().await;
+    assert_eq!(r.recordings.load(Ordering::SeqCst), 1, "a press during the quit starts nothing");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn quitting_restores_music_while_the_microphone_is_still_opening() {
+    let r = rig(
+        MockTranscriber::new("x"),
+        MockTextModel::default(),
+        RigOptions { music_mute: MusicMuteMode::Auto, ..Default::default() },
+    );
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    let opening = r.opening.clone();
+    let (held, holding) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let microphone = std::thread::spawn(move || {
+        let _opening = opening.lock().unwrap();
+        held.send(()).unwrap();
+        let _ = released.recv();
+    });
+    holding.recv().unwrap();
+
+    // A cancel right before the quit already keeps the actor waiting, so it never reaches the quit in time.
+    r.h.send(Command::Cancel);
+    let ended = tokio::time::timeout(Duration::from_millis(100), r.h.shut_down()).await;
+    assert!(ended.is_err(), "the actor waits for the microphone");
+    assert_eq!(r.mute.log(), ["mute", "unmute"]);
+
+    drop(release);
+    microphone.join().unwrap();
+}
+
+#[tokio::test]
+async fn quitting_while_a_command_result_is_typed_keeps_it_in_the_history() {
+    let mut r = rig(
+        MockTranscriber::new("translate this"),
+        MockTextModel::default().script([Ok("hallo".to_string())]),
+        RigOptions { router: routes_to(Intent::Translate, 0.99), gated_delivery: true, ..Default::default() },
+    );
+    speak_command(&r).await;
+    wait_for(&r.h, |s| *s == HudState::NeedsText).await;
+    r.h.send(Command::SubmitText("hello".into()));
+    r.delivery_started().await;
+    r.h.shut_down().await;
+    let rows = r.store.list_history(&HistoryFilter::default()).unwrap();
+    assert_eq!(rows.len(), 1, "the row is written before the shutdown returns");
+    assert_eq!(rows[0].polished.as_deref(), Some("hallo"));
+    assert_eq!(rows[0].command.as_ref().unwrap().outcome, CommandOutcome::Cancelled);
+}
+
+#[tokio::test]
+async fn quitting_while_processing_keeps_the_recording_as_cancelled() {
+    let asr = MockTranscriber::new("x").with_delay(Duration::from_secs(30));
+    let r = rig(asr, MockTextModel::default(), RigOptions::default());
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Transcribing).await;
+    r.h.shut_down().await;
+    let rows = r.store.list_history(&HistoryFilter::default()).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, HistoryKind::Cancelled);
+    assert_eq!(rows[0].engines, default_labels());
 }
 
 #[tokio::test]

@@ -113,14 +113,7 @@ impl NotesModelSource for Source {
         Box::pin(async {
             let (limits, thinking_off) = if self.local { (Limits::local(None), true) } else { (Limits::CLOUD, false) };
             let max_tokens = (!self.local).then_some(CLOUD_CONFIGURED);
-            Ok(NotesModel {
-                model: self.model.clone(),
-                limits,
-                local: self.local,
-                thinking_off,
-                max_tokens,
-                hold: None,
-            })
+            Ok(NotesModel { model: self.model.clone(), limits, local: self.local, thinking_off, max_tokens })
         })
     }
 }
@@ -482,7 +475,6 @@ async fn dropping_the_handle_ends_the_work_even_mid_request() {
                     local: true,
                     thinking_off: true,
                     max_tokens: None,
-                    hold: None,
                 })
             })
         }
@@ -701,7 +693,6 @@ async fn each_kind_has_its_own_timeout_wherever_the_model_runs() {
             local,
             thinking_off: false,
             max_tokens: None,
-            hold: None,
         };
         let cancel = ChatCancel::default();
         let began = Instant::now();

@@ -83,10 +83,12 @@ impl ModelsPage {
         }]
     }
 
-    /// Also makes `id` the model `role` uses. A selection that cannot be saved starts nothing.
+    /// Also makes `id` the model `role` uses. A selection that cannot be saved starts nothing. The follower of the
+    /// settings may be loading the model already, so this joins its load instead of restarting it.
     fn start_model(&mut self, role: Role, id: &str, cx: &mut Context<Self>) {
         if self.select_local_model(role, id) {
-            restart_engine(&self.st, id);
+            let (local, id) = (self.st.local.clone(), id.to_owned());
+            self.st.rt.spawn(async move { local.warm(&id).await });
         }
         cx.notify();
     }

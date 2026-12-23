@@ -1,9 +1,6 @@
-use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dito_core::factory::LocalBackend;
-use dito_core::health::EngineStatus;
 use dito_core::i18n::{Lang, Tr};
 use dito_platform::hotkey::dictation_shortcut;
 use dito_platform::{HotkeyService, Permission, Status, permissions};
@@ -35,7 +32,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
 pub fn launch(st: Arc<AppState>, cx: &mut App) {
     cx.set_global(AppGlobal(st.clone()));
 
-    unload_local_models_on_quit(&st, cx);
+    end_everything_on_quit(&st, cx);
     install_app_menu(&st, cx);
     crate::dock::run(st.clone(), cx);
 
@@ -64,7 +61,7 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
         st.hotkeys.set_service(None);
     }
     retry_hotkeys_when_allowed(st.clone(), cx);
-    autostart_local_models(&st);
+    st.rt.spawn(crate::services::follow_local_models(st.local.clone(), st.cfg.subscribe()));
     crate::services::follow_chat_model(&st);
     follow_shortcuts(&st);
     open_tools_on_press(&st, cx);
@@ -78,13 +75,20 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
     open_first_window(&st, cx);
 }
 
-fn unload_local_models_on_quit(st: &AppState, cx: &mut App) {
-    let local = st.local.clone();
-    let updater = st.updater.clone();
+/// A quit waits this long for the dictation's history to be written.
+const SHUT_DOWN_WAIT: Duration = Duration::from_secs(1);
+
+/// The dictation is waited for in the hook's body, because GPUI gives the returned futures only 200 ms. It runs every
+/// hook's body before any future, so the exit in the future cuts no other hook off.
+fn end_everything_on_quit(st: &AppState, cx: &mut App) {
+    let (rt, dictation, updater) = (st.rt.clone(), st.dictation.clone(), st.updater.clone());
     cx.on_app_quit(move |_| {
         updater.clear_busy_marker();
-        local.unload_all();
-        async {}
+        let ended = rt.block_on(async { tokio::time::timeout(SHUT_DOWN_WAIT, dictation.shut_down()).await });
+        if ended.is_err() {
+            tracing::warn!("the dictation did not end in time for the quit");
+        }
+        async { dito_platform::system::exit_without_destructors() }
     })
     .detach();
 }
@@ -242,27 +246,6 @@ fn open_tools_on_press(st: &Arc<AppState>, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// A model the user stopped by hand stays stopped: only newly selected ones start.
-fn autostart_local_models(st: &Arc<AppState>) {
-    let (local, mut cfg) = (st.local.clone(), st.cfg.subscribe());
-    st.rt.spawn(async move {
-        let mut started = BTreeSet::new();
-        loop {
-            let wanted = cfg.borrow_and_update().local_models_in_use();
-            for id in wanted.difference(&started) {
-                if local.status(id) == EngineStatus::Stopped {
-                    let (local, id) = (local.clone(), id.clone());
-                    tokio::spawn(async move { local.warm(&id).await });
-                }
-            }
-            started = wanted;
-            if cfg.changed().await.is_err() {
-                break;
-            }
-        }
-    });
 }
 
 /// The event tap cannot be created until the user grants permission in System Settings, while the app runs. Nothing

@@ -645,7 +645,7 @@ impl Actor {
     }
 
     /// Queues the history row of the run.
-    fn finish_run(&self, run: CommandRun, outcome: CommandOutcome, error: Option<String>) {
+    pub(super) fn finish_run(&self, run: CommandRun, outcome: CommandOutcome, error: Option<String>) {
         let CommandRun { selection, target: style, instruction, record, .. } = run;
         let source = record.source.or_else(|| {
             selection
