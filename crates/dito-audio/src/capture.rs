@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -9,6 +10,7 @@ use cpal::traits::{DeviceTrait, HostTrait};
 use dito_core::audio::{AudioClip, SAMPLE_RATE};
 use dito_core::controller::{Recorder, RecorderError, SampleTap};
 
+use crate::delivery::{Blocks, Delivery, OPENING, Watch};
 use crate::resample::Resampler;
 use crate::stream::{Ended, OPEN_TIMEOUT, Pace, StreamThread, device_error, keep_current, open_stream};
 use crate::transport;
@@ -63,11 +65,17 @@ impl InputDevice {
 /// One enumeration pass. Reads device properties only; opens nothing.
 fn connected_inputs() -> Vec<(Device, String)> {
     let Ok(devices) = cpal::default_host().input_devices() else { return Vec::new() };
-    devices.filter_map(|d| device_name(&d).map(|name| (d, name))).collect()
+    let is_alive = |device: &Device| device.id().map_or(true, |id| transport::is_alive(id.id()));
+    devices.filter(is_alive).filter_map(|d| device_name(&d).map(|name| (d, name))).collect()
 }
 
 fn transport_of(device: &Device) -> Option<u32> {
     device.id().ok().and_then(|id| transport::transport_of(id.id()))
+}
+
+fn is_muted(device: &Device) -> bool {
+    let channels = device.default_input_config().map_or(0, |config| config.channels());
+    device.id().is_ok_and(|id| transport::is_muted(id.id(), channels))
 }
 
 fn input_device(device: &Device, name: &str) -> InputDevice {
@@ -177,7 +185,7 @@ fn probe_one(device: &Device, window: Duration, recording: &Recording) -> f32 {
     }
     let peak = Arc::new(Mutex::new(0f32));
     let heard = peak.clone();
-    let on_mono = move |mono: &[f32]| {
+    let on_mono = move |mono: &[f32], _| {
         let mut peak = heard.lock().expect("audio state lock");
         *peak = peak.max(rms(mono));
     };
@@ -299,13 +307,48 @@ struct Pick {
 
 /// A microphone that adds to the buffer of a recording.
 struct OpenMicrophone {
+    device: Device,
     ended: Ended,
+    blocks: Arc<Blocks>,
+    watch: RefCell<Watch>,
+    zeros_mean_dead: bool,
     _stream: cpal::Stream,
 }
 
 impl OpenMicrophone {
-    fn is_live(&self) -> bool {
-        self.ended.lock().is_ok_and(|ended| ended.is_none())
+    fn state(&self) -> MicrophoneState {
+        if self.ended.lock().map_or(true, |ended| ended.is_some()) {
+            return MicrophoneState::Ended;
+        }
+        let muted = || is_muted(&self.device);
+        let delivery = self.watch.borrow_mut().look(Instant::now(), &self.blocks, self.zeros_mean_dead, muted);
+        MicrophoneState::Open(delivery)
+    }
+}
+
+enum MicrophoneState {
+    /// Core Audio stopped it; it may be opened again at once, as after a change of its sample rate.
+    Ended,
+    Open(Delivery),
+}
+
+/// How a recording looks for another microphone.
+struct Search {
+    /// The microphone it records with, or had last.
+    name: String,
+    /// The ones found dead since a microphone last delivered sound. They are skipped while others are left.
+    dead: Vec<String>,
+    /// How long the next one may take to deliver sound.
+    opening: Duration,
+    /// None opened at the last try.
+    waiting: bool,
+    /// The user has not been told about `name` yet. That waits for its sound, so a row of dead ones shows nothing.
+    unannounced: bool,
+}
+
+impl Search {
+    fn new(name: String) -> Self {
+        Self { name, dead: Vec::new(), opening: OPENING, waiting: false, unannounced: false }
     }
 }
 
@@ -339,23 +382,34 @@ impl Inner {
         samples: Arc<Mutex<Vec<f32>>>,
         recording: Arc<Recording>,
     ) -> Result<Running, RecorderError> {
-        self.level.store(0, Ordering::Relaxed);
-        let on_bluetooth = transport::is_bluetooth(transport_of(device));
-        let bluetooth = Arc::new(AtomicBool::new(on_bluetooth));
         let open = {
             let (device, samples, level) = (device.clone(), samples.clone(), self.level.clone());
-            move || open_microphone(&device, samples, level)
+            move || open_microphone(&device, samples, level, OPENING).map(Some)
         };
+        self.spawn_recording(name, transport::is_bluetooth(transport_of(device)), samples, recording, open)
+    }
+
+    /// Keeps a recording going with the microphone `open` returns, or looks for one at once when it returns none.
+    fn spawn_recording(
+        self: &Arc<Self>,
+        name: &str,
+        on_bluetooth: bool,
+        samples: Arc<Mutex<Vec<f32>>>,
+        recording: Arc<Recording>,
+        open: impl FnOnce() -> Result<Option<OpenMicrophone>, RecorderError> + Send + 'static,
+    ) -> Result<Running, RecorderError> {
+        self.level.store(0, Ordering::Relaxed);
+        let bluetooth = Arc::new(AtomicBool::new(on_bluetooth));
         let keep = {
             let (inner, name, samples, bluetooth) =
                 (self.clone(), name.to_string(), samples.clone(), bluetooth.clone());
             move |microphone, stop: &mpsc::Receiver<()>| {
-                let replace = || {
-                    let Pick { device, name, .. } = inner.pick()?;
-                    let microphone = open_microphone(&device, samples.clone(), inner.level.clone())?;
+                let replace = |dead: &[String], opening| {
+                    let Pick { device, name, .. } = inner.pick(dead)?;
+                    let microphone = open_microphone(&device, samples.clone(), inner.level.clone(), opening)?;
                     Ok((microphone, name, transport::is_bluetooth(transport_of(&device))))
                 };
-                inner.keep_recording(name, &bluetooth, stop, microphone, OpenMicrophone::is_live, replace);
+                inner.keep_recording(name, &bluetooth, stop, microphone, OpenMicrophone::state, replace);
             }
         };
         let stream = StreamThread::open("dito-audio", OPEN_TIMEOUT, open, keep)?;
@@ -363,45 +417,70 @@ impl Inner {
     }
 
     /// Goes on with what `replace` opens, its name and whether it is a Bluetooth device, whenever the microphone of a
-    /// recording is lost, until `stop` disconnects. The level stays at 0 until one opens.
+    /// recording is lost or found dead, until `stop` disconnects. `replace` gets the names to skip and how long the new
+    /// one may take to deliver sound. The level stays at 0 until one opens.
     fn keep_recording<S>(
         &self,
-        mut name: String,
+        name: String,
         bluetooth: &AtomicBool,
         stop: &mpsc::Receiver<()>,
-        microphone: S,
-        is_live: impl Fn(&S) -> bool,
-        replace: impl Fn() -> Result<(S, String, bool), RecorderError>,
+        microphone: Option<S>,
+        state: impl Fn(&S) -> MicrophoneState,
+        replace: impl Fn(&[String], Duration) -> Result<(S, String, bool), RecorderError>,
     ) {
-        let mut waiting = false;
+        let search = RefCell::new(Search::new(name));
+        let is_live = |microphone: &S| {
+            let mut search = search.borrow_mut();
+            match state(microphone) {
+                MicrophoneState::Ended => false,
+                MicrophoneState::Open(Delivery::Pending) => true,
+                MicrophoneState::Open(Delivery::Sounding) => {
+                    if std::mem::take(&mut search.unannounced) {
+                        self.set_notice(&search.name);
+                    }
+                    search.dead.clear();
+                    search.opening = OPENING;
+                    true
+                }
+                MicrophoneState::Open(Delivery::Dead(silence)) => {
+                    tracing::warn!("{} is open but delivers nothing ({silence:?})", search.name);
+                    let name = search.name.clone();
+                    search.dead.push(name);
+                    false
+                }
+            }
+        };
         let open = || {
             self.level.store(0, Ordering::Relaxed);
             bluetooth.store(false, Ordering::Relaxed);
-            let (microphone, opened, on_bluetooth) = replace().inspect_err(|error| {
-                if !std::mem::replace(&mut waiting, true) {
-                    tracing::warn!("the recording lost {name} and no microphone opens yet: {error}");
+            let mut search = search.borrow_mut();
+            let (microphone, opened, on_bluetooth) = replace(&search.dead, search.opening).inspect_err(|error| {
+                if !std::mem::replace(&mut search.waiting, true) {
+                    tracing::warn!("the recording lost {} and no microphone opens yet: {error}", search.name);
+                }
+                if !search.dead.is_empty() {
+                    // Each one left has had its turn: they all get another, with more time for a slow link.
+                    search.dead.clear();
+                    search.opening = OPEN_TIMEOUT;
                 }
             })?;
             bluetooth.store(on_bluetooth, Ordering::Relaxed);
-            tracing::info!("the recording lost {name} and goes on with {opened}");
+            tracing::info!("the recording lost {} and goes on with {opened}", search.name);
             // A device that only changed its sample rate comes back at once under its own name.
-            let notable = std::mem::take(&mut waiting) || opened != name;
-            // The recording may have ended while this one opened.
-            if notable && stop.try_recv() != Err(mpsc::TryRecvError::Disconnected) {
-                self.set_notice(&opened);
-            }
-            name = opened;
+            search.unannounced |= std::mem::take(&mut search.waiting) || opened != search.name;
+            search.name = opened;
             Ok(microphone)
         };
         keep_current(stop, &MICROPHONE_PACE, microphone, is_live, open);
     }
 
     /// Enumerates the devices once: every pass costs many Core Audio property reads while the user is already
-    /// speaking.
-    fn pick(&self) -> Result<Pick, RecorderError> {
+    /// speaking. The devices named in `skip` count as not connected, which also ends an automatic pick of one.
+    fn pick(&self, skip: &[String]) -> Result<Pick, RecorderError> {
         let (configured, overrides) = (self.microphone)();
         let auto = configured.trim().is_empty();
-        let inputs = connected_inputs();
+        let mut inputs = connected_inputs();
+        inputs.retain(|(_, name)| !skip.contains(name));
         let sticky = {
             let mut s = self.sticky.lock().expect("audio state lock");
             if let Some(n) = s.as_deref() {
@@ -434,7 +513,7 @@ impl Inner {
             return Ok(None);
         }
         *self.salvage.lock().expect("audio state lock") = None;
-        let Pick { device, name, default_name, chosen, probe } = self.pick()?;
+        let Pick { device, name, default_name, chosen, probe } = self.pick(&[])?;
         let recording = Arc::new(Recording::default());
         *running = Some(self.spawn_stream(&device, &name, Arc::default(), recording.clone())?);
         if !chosen {
@@ -461,6 +540,10 @@ impl Inner {
         let levels: Vec<(&str, f32)> = probes.iter().map(|((_, name), level)| (name.as_str(), *level)).collect();
         tracing::debug!("auto mic: current peak {current_peak:.4}, probes {levels:?}");
         let Some((winner, name)) = pick_switch(current_peak, &probes) else { return };
+        if is_muted(&current) {
+            tracing::info!("auto mic: {current_name} is muted, {name} is not used instead");
+            return;
+        }
 
         let mut running = self.running.lock().expect("audio state lock");
         // Strict switch: stop the old stream, then start the winner appending into the same
@@ -476,8 +559,8 @@ impl Inner {
                 self.set_notice_if_notable(name, default_input_name().as_deref());
                 *running = Some(Running { opened_on_bluetooth, ..r });
             }
-            Err(_) => match self.spawn_stream(&current, &current_name, samples.clone(), recording) {
-                // The winner refused to open; fall back to re-opening the current device.
+            // The winner refused to open: the recording has no microphone now and looks for one.
+            Err(_) => match self.spawn_recording(&current_name, false, samples.clone(), recording, || Ok(None)) {
                 Ok(r) => *running = Some(Running { opened_on_bluetooth, ..r }),
                 Err(_) => *self.salvage.lock().expect("audio state lock") = Some(samples),
             },
@@ -561,16 +644,20 @@ impl Recorder for Capture {
     }
 }
 
-/// Appends what `device` hears to `samples` and keeps `level` up to date.
+/// Appends what `device` hears to `samples` and keeps `level` up to date. `opening`: how long the first sound may take.
 fn open_microphone(
     device: &Device,
     samples: Arc<Mutex<Vec<f32>>>,
     level: Arc<AtomicU32>,
+    opening: Duration,
 ) -> Result<OpenMicrophone, RecorderError> {
     let config = device.default_input_config().map_err(device_error)?;
     let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
     let mut out = Vec::new();
-    let on_mono = move |mono: &[f32]| {
+    let blocks = Arc::new(Blocks::default());
+    let counted = blocks.clone();
+    let on_mono = move |mono: &[f32], sounding| {
+        counted.count(sounding);
         out.clear();
         resampler.push(mono, &mut out);
         let rms = rms(mono);
@@ -585,7 +672,11 @@ fn open_microphone(
     };
     let ended = Ended::default();
     let stream = open_stream(device, config, on_mono, ended.clone())?;
-    Ok(OpenMicrophone { ended, _stream: stream })
+    let (transport, maker) = (transport_of(device), device.id().ok().and_then(|id| transport::maker_of(id.id())));
+    let zeros_mean_dead = transport::zeros_mean_dead(transport, maker.as_deref());
+    tracing::debug!(?maker, zeros_mean_dead, "microphone opened");
+    let watch = RefCell::new(Watch::new(Instant::now(), opening));
+    Ok(OpenMicrophone { device: device.clone(), ended, blocks, watch, zeros_mean_dead, _stream: stream })
 }
 
 #[cfg(test)]
@@ -685,13 +776,14 @@ mod tests {
         let bluetooth = AtomicBool::new(true);
         let (stop, stopped) = mpsc::channel::<()>();
         let (stop, failed) = (RefCell::new(Some(stop)), Cell::new(0));
-        let is_live = |microphone: &u32| {
-            if *microphone == LIVE {
-                stop.take();
+        let state = |microphone: &u32| {
+            if *microphone == LOST {
+                return MicrophoneState::Ended;
             }
-            *microphone == LIVE
+            stop.take();
+            MicrophoneState::Open(Delivery::Sounding)
         };
-        let replace = || {
+        let replace = |_: &[String], _| {
             if failed.get() < failures {
                 failed.set(failed.get() + 1);
                 return Err(RecorderError::NoInputDevice);
@@ -701,7 +793,7 @@ mod tests {
             }
             Ok((LIVE, replacement.to_string(), false))
         };
-        capture.0.keep_recording("AirPods".into(), &bluetooth, &stopped, LOST, is_live, replace);
+        capture.0.keep_recording("AirPods".into(), &bluetooth, &stopped, Some(LOST), state, replace);
         let notice = capture.device_notice().map(|(name, _)| name);
         (capture.level(), bluetooth.load(Ordering::Relaxed), notice)
     }
@@ -719,17 +811,101 @@ mod tests {
         assert_eq!(lose_airpods("AirPods", 6, false), (0.0, false, Some("AirPods".to_string())));
     }
 
+    const BUILT_IN: &str = "MacBook Pro Microphone";
+
+    /// Records with the chosen AirPods, or with no microphone at first, next to a built-in one that is allowed and an
+    /// iPhone that is not. `sounds` says whether a microphone delivers sound the nth time it is open; one that does not
+    /// is dead, and the recording ends with the first that does. Returns what was opened after the start, with the
+    /// time each got to deliver sound, and the name in the notice.
+    fn record_with_dead(
+        start: Option<&str>,
+        listed: &[&str],
+        sounds: impl Fn(&str, usize) -> bool,
+    ) -> (Vec<(String, Duration)>, Option<String>) {
+        let capture = Capture::new(Default::default);
+        let (stop, stopped) = mpsc::channel::<()>();
+        let (stop, opened) = (RefCell::new(Some(stop)), RefCell::new(Vec::new()));
+        let times_open = RefCell::new(BTreeMap::<String, usize>::new());
+        let open = |name: &str| {
+            let mut times = times_open.borrow_mut();
+            let nth = times.entry(name.to_string()).or_default();
+            *nth += 1;
+            sounds(name, *nth)
+        };
+        let state = |sounding: &bool| {
+            assert_eq!(capture.device_notice(), None, "a dead microphone is not announced");
+            MicrophoneState::Open(if *sounding {
+                stop.take();
+                Delivery::Sounding
+            } else {
+                Delivery::Dead(crate::delivery::Silence::ExactZeros)
+            })
+        };
+        let replace = |dead: &[String], opening| {
+            let left: Vec<InputDevice> = listed
+                .iter()
+                .filter(|name| !dead.iter().any(|dead| dead == *name))
+                .map(|name| device(name, *name == BUILT_IN))
+                .collect();
+            let name =
+                pick_input("AirPods", None, &left, &AutoOverrides::new()).ok_or(RecorderError::NoAutoInputDevice)?;
+            assert!(opened.borrow().len() < 8, "it goes round in circles");
+            opened.borrow_mut().push((name.clone(), opening));
+            Ok((open(&name), name, false))
+        };
+        let microphone = start.map(open);
+        capture.0.keep_recording("AirPods".into(), &AtomicBool::new(true), &stopped, microphone, state, replace);
+        let notice = capture.device_notice().map(|(name, _)| name);
+        (opened.into_inner(), notice)
+    }
+
+    fn opened(names: &[(&str, Duration)]) -> Vec<(String, Duration)> {
+        names.iter().map(|(name, opening)| (name.to_string(), *opening)).collect()
+    }
+
+    #[test]
+    fn a_dead_microphone_that_is_still_listed_gives_way_to_another_allowed_one() {
+        let (after, notice) =
+            record_with_dead(Some("AirPods"), &["AirPods", "iPhone", BUILT_IN], |name, _| name == BUILT_IN);
+        assert_eq!(after, opened(&[(BUILT_IN, OPENING)]), "neither the dead one again nor the iPhone");
+        assert_eq!(notice.as_deref(), Some(BUILT_IN));
+    }
+
+    #[test]
+    fn two_dead_microphones_take_turns_unannounced_until_one_comes_back() {
+        let (after, notice) =
+            record_with_dead(Some("AirPods"), &["AirPods", BUILT_IN], |name, nth| name == "AirPods" && nth == 3);
+        let expected =
+            [(BUILT_IN, OPENING), ("AirPods", OPEN_TIMEOUT), (BUILT_IN, OPEN_TIMEOUT), ("AirPods", OPEN_TIMEOUT)];
+        assert_eq!(after, opened(&expected), "after a round without sound each one gets more time");
+        assert_eq!(notice.as_deref(), Some("AirPods"));
+    }
+
+    #[test]
+    fn the_only_microphone_is_tried_again_and_a_disallowed_one_never() {
+        let (after, notice) = record_with_dead(Some("AirPods"), &["AirPods", "iPhone"], |_, nth| nth == 2);
+        assert_eq!(after, opened(&[("AirPods", OPEN_TIMEOUT)]));
+        assert_eq!(notice.as_deref(), Some("AirPods"));
+    }
+
+    #[test]
+    fn a_recording_left_without_a_microphone_looks_for_one() {
+        let (after, _) = record_with_dead(None, &["AirPods", BUILT_IN], |_, _| true);
+        assert_eq!(after, opened(&[("AirPods", OPENING)]));
+    }
+
     #[test]
     fn ending_a_recording_while_no_microphone_opens_returns_the_words_so_far() {
         let capture = Capture::new(Default::default);
         let (tried, is_trying) = mpsc::channel();
         let inner = capture.0.clone();
         let keep = move |microphone, stop: &mpsc::Receiver<()>| {
-            let replace = || {
+            let replace = |_: &[String], _| {
                 let _ = tried.send(());
                 Err(RecorderError::NoInputDevice)
             };
-            inner.keep_recording("C922".into(), &AtomicBool::new(false), stop, microphone, |()| false, replace);
+            let ended = |_: &()| MicrophoneState::Ended;
+            inner.keep_recording("C922".into(), &AtomicBool::new(false), stop, Some(microphone), ended, replace);
         };
         *capture.0.running.lock().expect("audio state lock") = Some(Running {
             stream: StreamThread::open("test", OPEN_TIMEOUT, || Ok(()), keep).unwrap(),

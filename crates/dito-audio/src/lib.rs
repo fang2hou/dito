@@ -1,6 +1,7 @@
 //! Microphone and system audio capture to 16 kHz mono f32.
 
 mod capture;
+mod delivery;
 mod live;
 mod resample;
 mod stream;

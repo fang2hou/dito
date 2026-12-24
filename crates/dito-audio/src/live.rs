@@ -66,7 +66,7 @@ fn open_into(
     let sink = sink.clone();
     let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
     let mut out = Vec::new();
-    let on_mono = move |mono: &[f32]| {
+    let on_mono = move |mono: &[f32], _| {
         out.clear();
         resampler.push(mono, &mut out);
         if !out.is_empty()
@@ -134,7 +134,7 @@ impl LiveAudio for LiveCapture {
                         tracing::info!("the system audio stream was opened again on the current output");
                         Ok(tap)
                     };
-                    if let Some(error) = keep_current(stop, &OUTPUT_PACE, tap, OutputTap::is_current, open)
+                    if let Some(error) = keep_current(stop, &OUTPUT_PACE, Some(tap), OutputTap::is_current, open)
                         && let Ok(mut lost) = report.lock()
                     {
                         *lost = Some(error.to_string());
@@ -171,7 +171,7 @@ mod tests {
                 let _ = open_done.recv();
                 Ok(1)
             };
-            kept.send(keep_current(stop, &PACE, stream, |_| false, open).is_none()).unwrap();
+            kept.send(keep_current(stop, &PACE, Some(stream), |_| false, open).is_none()).unwrap();
         };
         let thread = StreamThread::open("test", OPEN_TIMEOUT, || Ok(0), keep).unwrap();
         let live = LiveStream { _sink: SinkOwner(sink), _thread: thread, lost: Ended::default() };

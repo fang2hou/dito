@@ -73,41 +73,43 @@ pub(crate) fn hold<S>(_stream: S, stop: &mpsc::Receiver<()>) {
     let _ = stop.recv();
 }
 
-/// Opens `stream` again whenever it is no longer current, until `stop` closes. Returns why it gave up, if it did.
+/// Opens `stream` again whenever it is no longer current, and at once when there is none, until `stop` closes. Returns
+/// why it gave up, if it did.
 pub(crate) fn keep_current<S>(
     stop: &mpsc::Receiver<()>,
     pace: &Pace,
-    stream: S,
+    mut stream: Option<S>,
     is_current: impl Fn(&S) -> bool,
     mut open: impl FnMut() -> Result<S, RecorderError>,
 ) -> Option<RecorderError> {
-    let (mut stream, mut failures) = (Some(stream), 0);
-    while let Err(mpsc::RecvTimeoutError::Timeout) =
-        stop.recv_timeout(if stream.is_some() { pace.check } else { pace.retry })
-    {
+    let mut failures = 0;
+    let mut wait = if stream.is_some() { pace.check } else { Duration::ZERO };
+    while let Err(mpsc::RecvTimeoutError::Timeout) = stop.recv_timeout(wait) {
         if stream.as_ref().is_some_and(&is_current) {
             continue;
         }
         drop(stream.take());
         match open() {
-            Ok(opened) => (stream, failures) = (Some(opened), 0),
+            Ok(opened) => (stream, failures, wait) = (Some(opened), 0, pace.check),
             Err(error) => {
                 failures += 1;
                 if Some(failures) == pace.tries {
                     return Some(error);
                 }
+                wait = pace.retry;
             }
         }
     }
     None
 }
 
-/// Starts an input stream in `config` that hands over mono samples. For an output device, Core Audio records what it
+/// Starts an input stream in `config` that hands over mono samples, and whether any sample of the device was not
+/// exactly zero, which the mono mix of opposite channels no longer tells. For an output device, Core Audio records what it
 /// plays through a process tap.
 pub(crate) fn open_stream(
     device: &Device,
     config: cpal::SupportedStreamConfig,
-    on_mono: impl FnMut(&[f32]) + Send + 'static,
+    on_mono: impl FnMut(&[f32], bool) + Send + 'static,
     ended: Ended,
 ) -> Result<cpal::Stream, RecorderError> {
     let stream = match config.sample_format() {
@@ -123,7 +125,7 @@ pub(crate) fn open_stream(
 fn build_stream<T>(
     device: &Device,
     config: cpal::SupportedStreamConfig,
-    mut on_mono: impl FnMut(&[f32]) + Send + 'static,
+    mut on_mono: impl FnMut(&[f32], bool) + Send + 'static,
     ended: Ended,
 ) -> Result<cpal::Stream, RecorderError>
 where
@@ -137,7 +139,7 @@ where
             config.into(),
             move |data: &[T], _: &_| {
                 downmix_into(data, channels, &mut mono);
-                on_mono(&mono);
+                on_mono(&mono, is_sounding(data));
             },
             move |error: cpal::Error| {
                 tracing::warn!("audio stream error: {error}");
@@ -150,6 +152,10 @@ where
             None,
         )
         .map_err(device_error)
+}
+
+fn is_sounding<T: Sample>(data: &[T]) -> bool {
+    data.iter().any(|sample| *sample != T::EQUILIBRIUM)
 }
 
 /// Whether the error ended the stream: Core Audio pauses it when its device goes away or changes, while an overload
@@ -195,7 +201,7 @@ mod tests {
             let next = opens.borrow_mut().next().expect("no further open is expected");
             next.ok_or(RecorderError::NoInputDevice)
         };
-        let lost = keep_current(&stopped, &Pace { check: EVERY, retry: EVERY, tries }, 0, is_current, open);
+        let lost = keep_current(&stopped, &Pace { check: EVERY, retry: EVERY, tries }, Some(0), is_current, open);
         assert_eq!(opens.borrow().len(), 0, "an expected open did not happen");
         lost.map(|error| error.to_string())
     }
@@ -211,6 +217,14 @@ mod tests {
         let second_try = vec![None, None, None, None, Some(1), None, None, None, None, Some(2)];
         assert_eq!(keep(Some(5), |stream| *stream == 2, second_try), None);
         assert_eq!(keep(Some(5), |_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
+    }
+
+    #[test]
+    fn only_exact_zeros_are_silent_and_opposite_channels_are_not() {
+        assert!(!is_sounding(&[0.0f32, -0.0]));
+        assert!(!is_sounding(&[0i16; 4]));
+        assert!(is_sounding(&[0.0f32, 1e-9]), "far quieter than any room");
+        assert!(is_sounding(&[0.5f32, -0.5]), "their mix is zero");
     }
 
     /// Its drop says that the stream was closed.
