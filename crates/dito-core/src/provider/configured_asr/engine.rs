@@ -10,13 +10,11 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Client, Method, RequestBuilder, Url};
 use serde_json::Value;
 
-use super::{reason, template, validate};
+use super::{template, validate};
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
-use crate::provider::{self, AsrRequest, Transcriber, Transcript};
+use crate::provider::{self, AsrRequest, Transcriber, Transcript, reason};
 
 const AUDIO_FILE_PLACEHOLDER: &str = "{{audio.file}}";
-/// The status already says that the request failed, so its reason is not worth the rest of the limit.
-const REASON_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct ConfiguredAsr {
     config: Value,
@@ -105,9 +103,7 @@ impl Transcriber for ConfiguredAsr {
         let response = request.send().await.map_err(transport_error)?;
         let status = response.status();
         if !status.is_success() {
-            let body = tokio::time::timeout(REASON_TIMEOUT, response.text()).await;
-            let body = body.ok().and_then(Result::ok).unwrap_or_default();
-            let reason = reason::reason(&body, &self.key);
+            let reason = reason::without_key_and_audio(&reason::read(response).await, &self.key);
             let reason = if reason.trim().is_empty() { "ASR request failed" } else { &reason };
             return Err(ProviderError::from_status(status.as_u16(), reason));
         }
