@@ -37,6 +37,20 @@ board = "22"
 layer = "Onboarding"
 page = true
 
+[onboarding.engine]
+board = "22.05"
+item = "22.05.1"
+layer = ""
+
+[onboarding.cloud]
+board = "22.06"
+layer = "Cloud"
+
+[onboarding.cloud.text-model]
+board = "22.06"
+item = "22.06.3"
+layer = "Text model"
+
 [foundations.color]
 board = "10"
 layer = "Color"
@@ -170,6 +184,11 @@ layer = "Find words with another AI"
 board = "20.02"
 item = "20.02.10"
 layer = "Spoken forms"
+
+[settings.wordbook.suggestions]
+board = "20.02"
+item = "20.02.11"
+layer = "Suggestions from corrections"
 
 [settings.local-models]
 board = "20.04"
