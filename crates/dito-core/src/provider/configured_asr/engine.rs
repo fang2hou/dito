@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
@@ -9,7 +10,7 @@ use reqwest::multipart::{Form, Part};
 use reqwest::{Client, Method, RequestBuilder, Url};
 use serde_json::Value;
 
-use super::{template, validate};
+use super::{reason, template, validate};
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::provider::{self, AsrRequest, Transcriber, Transcript};
 
@@ -26,23 +27,25 @@ impl ConfiguredAsr {
         validate::validate(&config)?;
         let client = Client::builder()
             .retry(provider::dropped_connection::resend_once(validate::string(&config, "/connection/base_url")?))
-            .timeout(provider::default_timeout())
+            .connect_timeout(provider::CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(transport_error)?;
         Ok(Self { config, key, client })
     }
 
-    async fn build_request(&self, wav: &[u8], language: Option<&str>) -> ProviderResult<RequestBuilder> {
+    /// The upload and the answer share one limit, and both take longer for a longer clip.
+    async fn build_request(&self, req: &AsrRequest<'_>) -> ProviderResult<RequestBuilder> {
         let c = &self.config;
-        let audio = STANDARD.encode(wav);
+        let wav = req.clip.to_wav();
+        let audio = STANDARD.encode(&wav);
         let vars = BTreeMap::from([
             ("model", validate::string(c, "/connection/model")?.to_owned()),
             ("api_key", self.key.clone()),
             ("audio.data_uri", format!("data:audio/wav;base64,{audio}")),
             ("audio.base64", audio),
         ]);
-        let language = template::mapped_language(c, language);
+        let language = template::mapped_language(c, req.language);
         let r =
             template::expand(&c["request"], &vars, language.as_deref()).ok_or_else(|| validate::invalid("request"))?;
 
@@ -58,7 +61,8 @@ impl ConfiguredAsr {
         let method = Method::from_bytes(validate::string(c, "/request/method")?.as_bytes())
             .map_err(|_| validate::invalid("method"))?;
 
-        let mut request = self.client.request(method, url);
+        let limit = provider::default_timeout() + Duration::from_millis(req.clip.duration_ms());
+        let mut request = self.client.request(method, url).timeout(limit);
         for (k, v) in r["headers"].as_object().into_iter().flatten() {
             if k.eq_ignore_ascii_case("content-type") {
                 continue;
@@ -66,7 +70,7 @@ impl ConfiguredAsr {
             request = request.header(k, v.as_str().ok_or_else(|| validate::invalid("request.headers"))?);
         }
         if r["encoding"] == "multipart" {
-            in_one_piece(request, multipart_form(&r["fields"], wav)?).await
+            in_one_piece(request, multipart_form(&r["fields"], &wav)?).await
         } else {
             Ok(request.json(&r["body"]))
         }
@@ -95,10 +99,14 @@ impl ConfiguredAsr {
 #[async_trait]
 impl Transcriber for ConfiguredAsr {
     async fn transcribe(&self, req: &AsrRequest<'_>) -> ProviderResult<Transcript> {
-        let request = self.build_request(&req.clip.to_wav(), req.language).await?;
+        let request = self.build_request(req).await?;
         let response = request.send().await.map_err(transport_error)?;
-        if !response.status().is_success() {
-            return Err(ProviderError::from_status(response.status().as_u16(), "ASR request failed"));
+        let status = response.status();
+        if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
+            let reason = reason::reason(&body, &self.key);
+            let reason = if reason.trim().is_empty() { "ASR request failed" } else { &reason };
+            return Err(ProviderError::from_status(status.as_u16(), reason));
         }
         let body: Value = response.json().await.map_err(transport_error)?;
         self.parse_response(&body)
@@ -143,4 +151,24 @@ fn multipart_form(fields: &Value, wav: &[u8]) -> ProviderResult<Form> {
         };
     }
     Ok(form)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::AudioClip;
+    use crate::provider::configured_asr::CloudAsrConfigurations;
+
+    #[tokio::test]
+    async fn a_longer_clip_has_longer_to_upload() {
+        let mut config = CloudAsrConfigurations::default().items[0].config.clone();
+        config["connection"]["model"] = "my-model".into();
+        let engine = ConfiguredAsr::new(config, "secret".into()).unwrap();
+        for secs in [1, 300] {
+            let clip = AudioClip::silence(secs as f32);
+            let request = engine.build_request(&AsrRequest { clip: &clip, language: None, hotwords: &[] }).await;
+            let limit = request.unwrap().build().unwrap().timeout().copied();
+            assert_eq!(limit, Some(Duration::from_secs(30 + secs)));
+        }
+    }
 }

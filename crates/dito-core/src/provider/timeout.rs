@@ -3,6 +3,9 @@ use std::time::Duration;
 use super::ChatCancel;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 
+/// A host that is down is reported after this long, not after the time a request may take.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 pub(crate) fn default_timeout() -> Duration {
     Duration::from_secs(30)
 }

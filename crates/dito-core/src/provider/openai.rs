@@ -9,8 +9,8 @@ use futures_util::{Stream, StreamExt, stream};
 use serde_json::{Number, Value, json};
 
 use super::{
-    ChatCancel, ChatDelta, ChatMessage, ChatRequest, ChatRole, TextModel, TextRequest, Thinking, default_timeout,
-    next_stream_item, preconnect, redirects_except_for_preconnect,
+    CONNECT_TIMEOUT, ChatCancel, ChatDelta, ChatMessage, ChatRequest, ChatRole, TextModel, TextRequest, Thinking,
+    default_timeout, next_stream_item, preconnect, redirects_except_for_preconnect,
 };
 use crate::config::CloudTextParams;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
@@ -92,7 +92,7 @@ impl OpenAiEngine {
         }
         let client = reqwest::Client::builder()
             .retry(super::dropped_connection::resend_once(value.0))
-            .connect_timeout(std::time::Duration::from_secs(10))
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(default_timeout())
             .redirect(redirects_except_for_preconnect())
             .build()

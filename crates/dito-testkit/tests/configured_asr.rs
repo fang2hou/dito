@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     routing::post,
 };
 use dito_core::{
@@ -100,5 +100,25 @@ async fn custom_multipart_sends_binary_audio_and_encoded_query() {
     assert!(raw.contains("audio.wav"));
     assert!(!raw.contains("name=\"language\""));
     assert!(r[0].2.windows(4).any(|x| x == b"RIFF"));
+    task.abort();
+}
+#[tokio::test]
+async fn a_refused_request_passes_the_reason_on_without_the_key_or_the_audio() {
+    let app = Router::new().fallback(post(async |headers: HeaderMap, body: String| {
+        let key = headers["authorization"].to_str().unwrap().to_owned();
+        (StatusCode::UNPROCESSABLE_ENTITY, format!("model my-model is unknown, {key}, got {body}"))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut v = CloudAsrConfigurations::default().items[0].config.clone();
+    v["connection"]["base_url"] = url.into();
+    v["connection"]["model"] = "my-model".into();
+    let engine = ConfiguredAsr::new(v, "sk-secret".into()).unwrap();
+    let clip = AudioClip::silence(0.1);
+    let error =
+        engine.transcribe(&AsrRequest { clip: &clip, language: None, hotwords: &[] }).await.unwrap_err().to_string();
+    assert!(error.starts_with("Other: HTTP 422: model my-model is unknown, Bearer {{api_key}}, got"), "{error}");
+    assert!(!error.contains("sk-secret") && !error.contains("UklGR"), "{error}");
     task.abort();
 }
