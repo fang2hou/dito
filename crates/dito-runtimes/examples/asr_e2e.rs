@@ -39,7 +39,7 @@ async fn main() {
                 let state = updates.borrow_and_update().get(&model).cloned();
                 match state {
                     Some(ModelState::Installed) => break,
-                    Some(ModelState::Failed { message, .. }) => panic!("download: {message}"),
+                    Some(ModelState::Failed { error, .. }) => panic!("download: {error}"),
                     _ => {
                         updates.changed().await.expect("download updates");
                     }

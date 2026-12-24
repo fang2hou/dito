@@ -103,7 +103,7 @@ impl ModelsPage {
             ModelState::Downloading { done, total, fell_back, custom_host, .. } => {
                 let transferred = amount(*done, *total);
                 let mut progress = match state.eta_secs() {
-                    Some(secs) => format!("{transferred}（{}）", ui::fmt_eta(c.lang, secs)),
+                    Some(secs) => fmt::text_with_detail(c.lang, &transferred, &ui::fmt_eta(c.lang, secs)),
                     None => transferred,
                 };
                 let host = if *fell_back { Some(HUGGING_FACE) } else { custom_host.as_deref() };
@@ -115,7 +115,7 @@ impl ModelsPage {
                 (progress.into(), p.model_meta, vec![pause, cancel()])
             }
             ModelState::Verifying { done, total, .. } => (
-                format!("{}（{}）", c.t(Tr::ModelsVerifying), amount(*done, *total)).into(),
+                fmt::text_with_detail(c.lang, &c.t(Tr::ModelsVerifying), &amount(*done, *total)).into(),
                 p.model_meta,
                 // "Cancel" during verification keeps the completed bytes (pause
                 // semantics): a restart skips the download and re-verifies, instead
@@ -123,12 +123,12 @@ impl ModelsPage {
                 vec![RowAction { run: ModelManager::pause, ..cancel() }],
             ),
             ModelState::Paused { done, total } => (
-                format!("{}（{}）", c.t(Tr::ModelsPaused), amount(*done, *total)).into(),
+                fmt::text_with_detail(c.lang, &c.t(Tr::ModelsPaused), &amount(*done, *total)).into(),
                 p.model_meta,
                 vec![action("resume", Tr::MenubarResume, BtnKind::Secondary, Ic::Play, start_download), cancel()],
             ),
-            ModelState::Failed { message, done, total } => (
-                format!("{message}（{}）", amount(*done, *total)).into(),
+            ModelState::Failed { error, done, total } => (
+                fmt::text_with_detail(c.lang, &ui::download_error(c.lang, error), &amount(*done, *total)).into(),
                 p.model_error_text,
                 vec![action("retry", Tr::HistoryRetry, BtnKind::Secondary, Ic::Refresh, start_download), cancel()],
             ),

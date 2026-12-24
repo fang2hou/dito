@@ -38,7 +38,7 @@ async fn main() {
                 println!("download: {state:?}");
                 match state {
                     Some(ModelState::Installed) => break,
-                    Some(ModelState::Failed { message, .. }) => panic!("download failed: {message}"),
+                    Some(ModelState::Failed { error, .. }) => panic!("download failed: {error}"),
                     _ => {
                         updates.changed().await.unwrap();
                     }
