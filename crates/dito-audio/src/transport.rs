@@ -33,9 +33,9 @@ pub(crate) fn is_bluetooth(transport: Option<u32>) -> bool {
     transport.is_some_and(|t| [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(&t))
 }
 
-/// Whether exact zeros from the microphone can only mean that it is dead. A built-in one and an Apple headset have no
-/// mute of their own that the system does not report: the press on AirPods that mutes a call leaves the muting to the
-/// app, and only if it asked for it. A USB microphone or another headset may have a mute switch nobody is told about,
+/// Whether exact zeros from the microphone mean that it is dead. The Mac's own microphone has no mute switch, and an
+/// analog one of a headset on the audio jack leaves the noise of the converter. The press on AirPods that mutes a call
+/// leaves the muting to the app, and only if it asked for it. A USB microphone or another headset may have a mute switch nobody is told about,
 /// and a virtual device is silent whenever nothing plays into it.
 pub(crate) fn zeros_mean_dead(transport: Option<u32>, maker: Option<&str>) -> bool {
     transport == Some(kAudioDeviceTransportTypeBuiltIn)
