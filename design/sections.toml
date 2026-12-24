@@ -94,6 +94,15 @@ board = "20.05"
 item = "20.05.13"
 layer = "Scrolling and reordering"
 
+[hud.states]
+board = "21.01"
+layer = "States"
+
+[hud.states.not-polished]
+board = "21.01"
+item = "21.01.12"
+layer = "Not polished"
+
 [hud.listening-ocean]
 board = "21.02"
 item = "21.02.3"
@@ -136,6 +145,11 @@ layer = "General"
 board = "20.01"
 item = "20.01.8"
 layer = "Multiple shortcuts"
+
+[settings.general.cursor-text]
+board = "20.01"
+item = "20.01.10"
+layer = "Text near the cursor"
 
 [settings.wordbook.failure-banner]
 board = "20.02"
@@ -180,6 +194,15 @@ layer = "Speech detection"
 board = "20.04"
 item = "20.04.9"
 layer = "Download source"
+
+[settings.history]
+board = "20.06"
+layer = "History"
+
+[settings.history.not-polished]
+board = "20.06"
+item = "20.06.6"
+layer = "Not polished"
 
 [settings.compare-models]
 board = "20.11"
@@ -272,6 +295,11 @@ layer = "Live meeting notes"
 [tools.detail]
 board = "23.03"
 layer = "Transcript detail"
+
+[tools.detail.meeting-notes]
+board = "23.03"
+item = "23.03.4"
+layer = "Meeting notes after the meeting"
 
 [tools.rail-labels]
 board = "23.04"
