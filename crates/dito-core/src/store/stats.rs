@@ -95,6 +95,9 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
     use super::super::activity::week_start;
     use super::super::history::tests::{command_entry, entry};
     use super::*;
@@ -140,7 +143,7 @@ mod tests {
     #[test]
     fn timezone_offset_shifts_the_day_bucket() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Store::open(dir.path().join("h.db"), 9 * 3600).unwrap();
+        let s = Store::open(dir.path().join("h.db"), || 9 * 3600).unwrap();
         // 1970-01-01 20:00 UTC is already 01-02 in JST.
         s.add_history(&entry(20 * 3600, "A", "ja", "x", None)).unwrap();
         assert_eq!(s.first_day().unwrap(), Some(1));
@@ -154,11 +157,24 @@ mod tests {
     }
 
     #[test]
+    fn a_row_gets_the_day_of_the_time_zone_it_is_recorded_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let offset = Arc::new(AtomicI32::new(0));
+        let current = offset.clone();
+        let s = Store::open(dir.path().join("h.db"), move || current.load(Ordering::Relaxed)).unwrap();
+        let evening = 20 * 3600;
+        s.add_history(&entry(evening, "A", "ja", "x", None)).unwrap();
+        offset.store(9 * 3600, Ordering::Relaxed);
+        s.add_history(&entry(evening, "A", "ja", "xx", None)).unwrap();
+        assert_eq!(s.chars_per_day(0, 1).unwrap(), [1, 2]);
+    }
+
+    #[test]
     fn daily_queries_match_a_table_scan_across_offsets_and_day_boundaries() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("h.db");
         let (hour, day) = (3600, 86_400);
-        let open = |offset_hours: i32| Store::open(&path, offset_hours * 3600).unwrap();
+        let open = |offset_hours: i32| Store::open(&path, move || offset_hours * 3600).unwrap();
         let other_kinds = [HistoryKind::Failed, HistoryKind::Cancelled, HistoryKind::Command];
         // Recorded under offsets that moved both ways, as after travel, so no single offset maps `ts` to `day`.
         for (i, offset_hours) in [14, -12, 0, 9, -11, 13].into_iter().enumerate() {

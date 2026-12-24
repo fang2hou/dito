@@ -202,8 +202,16 @@ mod tests {
         assert_eq!(ids("会議メモ"), [id], "the raw words stay searchable");
         index_matches_history(&s);
 
-        s.complete_history(id, "新しい认识结果", Some("项目进度更新"), "zh", &Default::default(), &Default::default())
-            .unwrap();
+        s.complete_history(
+            id,
+            "新しい认识结果",
+            Some("项目进度更新"),
+            "zh",
+            &Default::default(),
+            &Default::default(),
+            None,
+        )
+        .unwrap();
         assert_eq!(ids("会議メモ"), Vec::<i64>::new(), "replaced words are gone from the index");
         assert_eq!(ids("bedrock polished"), Vec::<i64>::new());
         assert_eq!(ids("项目进度"), [id]);
