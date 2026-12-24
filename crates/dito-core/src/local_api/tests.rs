@@ -1,7 +1,6 @@
 //! The service end to end: a real listener on a free loopback port, driven with `reqwest`.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -56,9 +55,30 @@ impl TextModel for Streaming {
     }
 }
 
-/// Generates until it is cancelled and reports that it saw the cancellation.
+/// Generates until it is cancelled and leaves its cancel flag to look at.
+#[derive(Default)]
 struct Endless {
-    cancelled: Arc<AtomicBool>,
+    cancel: Mutex<Option<ChatCancel>>,
+}
+
+impl Endless {
+    async fn until(&self, reached: impl Fn(&ChatCancel) -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !self.cancel.lock().unwrap().as_ref().is_some_and(&reached) {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the model gets there");
+    }
+
+    async fn started(&self) {
+        self.until(|_| true).await;
+    }
+
+    async fn cancelled(&self) {
+        self.until(ChatCancel::is_cancelled).await;
+    }
 }
 
 #[async_trait]
@@ -68,11 +88,11 @@ impl TextModel for Endless {
     }
 
     async fn chat(&self, _: &ChatRequest, on_delta: ChatDelta<'_>, cancel: &ChatCancel) -> ProviderResult<String> {
+        *self.cancel.lock().unwrap() = Some(cancel.clone());
         while !cancel.is_cancelled() {
             on_delta("tick ");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        self.cancelled.store(true, Ordering::SeqCst);
         Ok(String::new())
     }
 }
@@ -237,8 +257,8 @@ async fn a_streamed_completion_sends_chunks_in_order_and_ends_with_done() {
 
 #[tokio::test]
 async fn closing_the_connection_cancels_a_streaming_reply() {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    let f = fixture(Arc::new(Endless { cancelled: cancelled.clone() }), Arc::new(MockTranscriber::new(""))).await;
+    let model = Arc::new(Endless::default());
+    let f = fixture(model.clone(), Arc::new(MockTranscriber::new(""))).await;
     let mut response = f
         .post("/v1/chat/completions")
         .json(&json!({ "messages": [{ "role": "user", "content": "go" }], "stream": true }))
@@ -247,13 +267,7 @@ async fn closing_the_connection_cancels_a_streaming_reply() {
         .unwrap();
     assert!(response.chunk().await.unwrap().is_some(), "the stream is live");
     drop(response);
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !cancelled.load(Ordering::SeqCst) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("the model saw the cancellation");
+    model.cancelled().await;
 }
 
 #[tokio::test]
@@ -390,18 +404,37 @@ fn mcp_call(f: &Fixture, session: Option<&str>, body: Value) -> reqwest::Request
     }
 }
 
+async fn mcp_session(f: &Fixture) -> String {
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+        "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } });
+    let response = mcp_call(f, None, init).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    let session = response.headers()["mcp-session-id"].to_str().unwrap().to_owned();
+    assert!(response.text().await.unwrap().contains("serverInfo"));
+    let ready = mcp_call(f, Some(&session), json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    assert_eq!(ready.send().await.unwrap().status(), 202);
+    session
+}
+
+#[tokio::test]
+async fn a_cancelled_mcp_call_cancels_the_reply() {
+    let model = Arc::new(Endless::default());
+    let f = fixture(model.clone(), Arc::new(MockTranscriber::new(""))).await;
+    let session = mcp_session(&f).await;
+    let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": { "name": "generate_text", "arguments": { "prompt": "go" } } });
+    let _open = mcp_call(&f, Some(&session), call).send().await.unwrap();
+    model.started().await;
+    let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } });
+    assert_eq!(mcp_call(&f, Some(&session), cancel).send().await.unwrap().status(), 202);
+    model.cancelled().await;
+}
+
 #[tokio::test]
 async fn mcp_lists_its_tools_and_resource_and_runs_them() {
     let model = Arc::new(Streaming { seen: Mutex::default(), pieces: vec!["generated"] });
     let f = fixture(model, Arc::new(MockTranscriber::new(""))).await;
-    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } });
-    let response = mcp_call(&f, None, init).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    let session = response.headers()["mcp-session-id"].to_str().unwrap().to_owned();
-    assert!(response.text().await.unwrap().contains("serverInfo"));
-    let ready = mcp_call(&f, Some(&session), json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-    assert_eq!(ready.send().await.unwrap().status(), 202);
+    let session = mcp_session(&f).await;
 
     let call = |id: u32, method: &str, params: Value| {
         mcp_call(&f, Some(&session), json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))

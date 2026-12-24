@@ -216,11 +216,11 @@ impl TranscriptionPage {
         self.notes.meeting = None;
     }
 
-    /// A changed chat model brings the notes of an open panel that could not start back to life.
+    /// A changed or newly downloaded chat model brings the notes of an open panel that could not start back to life.
     fn watch_chat_model(&mut self, cx: &mut Context<Self>) {
-        let mut cfg = self.st.cfg.subscribe();
+        let mut model = services::ChatModelWatch::new(self.st.cfg.subscribe(), self.st.models.subscribe());
         self.notes._config = Some(cx.spawn(async move |this, cx| {
-            while cfg.changed().await.is_ok() {
+            while model.changed().await {
                 let restart = this.update(cx, |page, cx| {
                     if page.notes.unavailable().is_some() {
                         let id = page.notes.meeting;

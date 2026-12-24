@@ -179,18 +179,18 @@ fn send_or_stop(page: &ChatPage, c: &Ctx, cx: &mut Context<ChatPage>) -> impl In
         })))
         .into_any_element();
     }
-    let empty = page.composer.read(cx).value().trim().is_empty() && page.pending.is_empty();
+    let can_send = page.can_send(cx);
     let label = c.t(Tr::ChatSend);
     let appearance = CircleAppearance {
         background: Some(p.input_bg),
         foreground: p.text,
         border: Some(p.border_strong),
-        hover: (!empty).then_some(p.seg),
+        hover: can_send.then_some(p.seg),
     };
     let button = ui::circle_control_with_glyph("chat-send", Ic::Send, CircleSize::Small, 16., appearance)
         .role(Role::Button)
         .aria_label(label);
-    if empty {
+    if !can_send {
         return button.opacity(0.45).into_any_element();
     }
     button
