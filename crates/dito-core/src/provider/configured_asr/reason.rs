@@ -5,6 +5,11 @@ const LONGEST_WORD: usize = 100;
 /// How every WAV file starts in Base64.
 const WAV_HEAD: &str = "UklGR";
 
+/// A server can quote a whole recording. Only the start of its answer is looked at, and less of it is shown.
+const SEARCHED: usize = 32 * 1024;
+/// How many bytes one byte of the key takes at most, as JSON inside JSON inside JSON.
+const LONGEST_ESCAPE: usize = 16;
+
 /// The reason with the key and the audio replaced by the placeholders the request has for them. A body that quotes
 /// the WAV file as it is gives none.
 pub(super) fn reason(body: &str, key: &str) -> String {
@@ -15,22 +20,35 @@ pub(super) fn reason(body: &str, key: &str) -> String {
 }
 
 fn without_key(text: &str, key: &str) -> String {
-    let mut key: Vec<char> = key.chars().collect();
-    key.dedup_by(|a, b| *a == '\\' && *b == '\\');
+    let searched = &text[..text.floor_char_boundary(SEARCHED)];
     if key.is_empty() {
-        return text.to_owned();
+        return searched.to_owned();
     }
-    let (mut kept, mut rest, mut previous) = (String::new(), text, None);
+    let mut plain: Vec<char> = key.chars().collect();
+    plain.dedup_by(|a, b| *a == '\\' && *b == '\\');
+    let quoted = |text| {
+        // A `%` of the key also starts its own URL form, so that form has a try of its own.
+        plain
+            .iter()
+            .try_fold(text, |rest, c| after(rest, *c))
+            .or_else(|| key.chars().try_fold(text, after_url_escape_first))
+    };
+    let (mut kept, mut rest, mut previous) = (String::new(), searched, None);
     while let Some(next) = rest.chars().next() {
         // Only the first of several backslashes can start the key, or a long row of them would be read over and over.
-        let quoted = if previous == Some('\\') { None } else { key.iter().try_fold(rest, |rest, c| after(rest, *c)) };
-        if let Some(behind) = quoted {
+        let behind = if previous == Some('\\') { None } else { quoted(rest) };
+        if let Some(behind) = behind {
             kept.push_str("{{api_key}}");
             (rest, previous) = (behind, None);
         } else {
             kept.push(next);
             (rest, previous) = (&rest[next.len_utf8()..], Some(next));
         }
+    }
+    if searched.len() < text.len() {
+        // The end may be the start of a key that the cut went through.
+        let whole = kept.len().saturating_sub(key.len() * LONGEST_ESCAPE);
+        kept.truncate(kept.floor_char_boundary(whole));
     }
     kept
 }
@@ -43,6 +61,11 @@ fn after(text: &str, c: char) -> Option<&str> {
         .or_else(|| (c == '\\' && bare.len() < text.len()).then_some(bare))
         .or_else(|| bare.strip_prefix(c))
         .or_else(|| after_url_escape(bare, c))
+}
+
+fn after_url_escape_first(text: &str, c: char) -> Option<&str> {
+    let bare = text.trim_start_matches('\\');
+    after_url_escape(bare, c).or_else(|| bare.strip_prefix(c))
 }
 
 fn after_json_escape(text: &str, c: char) -> Option<&str> {
@@ -119,6 +142,29 @@ mod tests {
             assert_eq!(reason(&cut, key), r#"{"error":"no route for {{api_key}}"#, "{quoted}");
         }
         assert_eq!(reason(r"sk\/a+c=", key), r"sk\/a+c=", "another value stays");
+    }
+
+    #[test]
+    fn a_key_with_a_percent_sign_or_two_backslashes_is_replaced_in_a_url_too() {
+        assert_eq!(reason("no route /asr?key=ab%25cd", "ab%cd"), "no route /asr?key={{api_key}}");
+        assert_eq!(reason("bad key ab%cd", "ab%cd"), "bad key {{api_key}}");
+        assert_eq!(reason("no route /asr?key=a%5C%5Cb", r"a\\b"), "no route /asr?key={{api_key}}");
+    }
+
+    #[test]
+    fn a_key_at_the_end_of_what_is_searched_leaves_no_part_of_itself() {
+        let key = "sk-1/2%3";
+        for quoted in
+            ["sk-1/2%3", r"sk-1\/2%3", "sk-1%2F2%253", r"\\u0073\\u006b\\u002d\\u0031\\u002f\\u0032\\u0025\\u0033"]
+        {
+            for before in 0..=quoted.len() + 3 {
+                let filler = "\u{3042}".repeat(SEARCHED / 3);
+                let filler = &filler[..filler.floor_char_boundary(SEARCHED - before)];
+                let reason = reason(&format!("{filler}{quoted} and more"), key);
+                assert!(reason.len() > SEARCHED / 2);
+                assert_eq!(reason.replace("{{api_key}}", "").trim_matches('\u{3042}'), "", "{quoted}, {before}");
+            }
+        }
     }
 
     #[test]
