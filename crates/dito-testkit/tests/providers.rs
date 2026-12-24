@@ -17,6 +17,7 @@ use dito_core::provider::{
     test_transcriber,
 };
 use dito_core::secrets::{MemorySecrets, SecretStore, text_account};
+use dito_core::surrounding::Surrounding;
 use dito_testkit::{Cut, CutProxy, MockServer, mock_cloud_asr_config};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -383,6 +384,28 @@ async fn full_pipeline_over_http_with_polish_outage_still_delivers_raw_text() {
     .unwrap();
     assert_eq!(out.text(), "えーと 明日の3時に会議があります");
     assert!(out.polish_error.is_some());
+}
+
+#[tokio::test]
+async fn a_cloud_polish_request_holds_the_text_around_the_cursor_only_when_it_is_allowed() {
+    let srv = MockServer::start().await.unwrap();
+    let clip = tone();
+    for allowed in [false, true] {
+        let mut cfg = mock_cfg(&srv.url);
+        cfg.general.cursor_text_to_cloud = allowed;
+        let sent = srv.requests().len();
+        // As after a switch from a local model: the text is there, and the request decides.
+        let context = Surrounding::Around { before: "Dear Tanaka, ".into(), after: " Best regards".into() };
+        let job =
+            PipelineJob { clip: &clip, target: AppTarget::General, wordbook: &[], pre: None, context: Some(context) };
+        pipeline::run(&factory(None), &cfg, &job, &|_| {}, &CancellationToken::new()).await.unwrap();
+        let bodies: Vec<String> =
+            srv.requests().split_off(sent).into_iter().filter_map(|r| Some(r.body?.to_string())).collect();
+        assert!(!bodies.is_empty());
+        for part in ["Dear Tanaka", "Best regards"] {
+            assert_eq!(bodies.iter().any(|body| body.contains(part)), allowed, "{bodies:?}");
+        }
+    }
 }
 
 fn question(text: &str) -> ChatRequest {

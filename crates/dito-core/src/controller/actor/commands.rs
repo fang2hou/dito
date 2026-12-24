@@ -206,7 +206,8 @@ async fn tool_step(
             prompts: &env.cfg.prompts,
             target: style,
             wordbook: pipeline::polish_wordbook(&env.cfg, &words),
-            surrounding: surrounding.as_ref(),
+            // Read for a local model, the text must not follow a switch to a cloud one made during the command.
+            surrounding: surrounding.as_ref().filter(|_| env.cfg.uses_surrounding_text()),
         };
         let text = tool.run(text_model.as_ref(), ctx).await?;
         // An empty result would erase the selection it replaces.
@@ -250,7 +251,7 @@ impl Actor {
     /// The command shortcut completed the press that started this dictation: the recording, its run and its HUD go on
     /// as a command, and the selection is read now, a moment after the press.
     pub(super) fn convert_to_command(&mut self) {
-        let selection = self.deps.env.selection.capture();
+        let selection = self.capture_selection();
         let State::Listening { meta, command, pre, cursor_context, .. } = &mut self.state else { return };
         trace_log!("the dictation became a command");
         // A command's instruction is recognized whole; a dictation turned back from a command is too.
@@ -278,7 +279,7 @@ impl Actor {
     /// second reading replaces the first, even when it finds nothing selected: the user deselected. It is dropped when
     /// it fails (nothing readable, or an error), because then the first is all there is.
     fn reread_selection(&self, run: &mut CommandRun) {
-        self.apply_reread_selection(run, self.deps.env.selection.capture());
+        self.apply_reread_selection(run, self.capture_selection());
     }
 
     fn apply_reread_selection(&self, run: &mut CommandRun, selection: Option<Arc<dyn CapturedSelection>>) {
@@ -336,12 +337,19 @@ impl Actor {
         }
     }
 
+    /// The text around the selection is read only for a model that may get it.
+    pub(super) fn capture_selection(&self) -> Option<Arc<dyn CapturedSelection>> {
+        self.deps.env.selection.capture(self.deps.config.get().uses_surrounding_text())
+    }
+
     fn capture_selection_in_background(&self) {
+        let surrounding = self.deps.config.get().uses_surrounding_text();
         let (selection, tx, epoch, span) =
             (self.deps.env.selection.clone(), self.tx.clone(), self.epoch, self.span.clone());
         tokio::task::spawn_blocking(move || {
-            let captured =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| span.in_scope(|| selection.capture())));
+            let captured = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                span.in_scope(|| selection.capture(surrounding))
+            }));
             let captured = captured.unwrap_or_else(|_| {
                 tracing::warn!(operation = "capture selection", "selection task failed");
                 None

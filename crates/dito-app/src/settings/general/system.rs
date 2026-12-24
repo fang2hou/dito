@@ -218,17 +218,31 @@ impl GeneralPage {
         let hud_height = self.hud_height.clone();
         let height_title = c.t(Tr::GeneralHudHeight);
         let height_hint = c.t(Tr::GeneralHudHeightHint);
-        let target = if self.st.cfg.get().general.hud_position == HudPosition::Centered { 1. } else { 0. };
-        let duration = if system::reduce_motion() { 1 } else { 180 };
-        div().w_full().child(ui::tweened(ElementId::from("hud-height-row"), target, duration, move |v| {
-            let row = div().relative().w_full().h(px(64. * v)).overflow_hidden();
-            if v > 0.001 {
-                // Fade the finished control against its surface, not each overlapping primitive.
-                row.child(ui::row_described(&p, height_title.clone(), height_hint.clone(), hud_height.clone(), false))
-                    .child(div().absolute().inset_0().bg(p.card.opacity(1. - v)))
-            } else {
-                row
-            }
-        }))
+        let shown = self.st.cfg.get().general.hud_position == HudPosition::Centered;
+        folding_row(p, "hud-height-row", shown, 64., move || {
+            ui::row_described(&p, height_title.clone(), height_hint.clone(), hud_height.clone(), false)
+        })
     }
+}
+
+/// A row that folds away while `shown` is false. It moves over `height`, the height of the row on one line per text;
+/// at rest the row keeps its own height, so one whose texts wrap in a narrow window is not cut.
+pub(super) fn folding_row(
+    p: Palette,
+    id: &'static str,
+    shown: bool,
+    height: f32,
+    build: impl Fn() -> Div + 'static,
+) -> Div {
+    let duration = if system::reduce_motion() { 1 } else { 180 };
+    div().w_full().child(ui::tweened(ElementId::from(id), f32::from(shown), duration, move |v| {
+        let row = div().relative().w_full().overflow_hidden();
+        let row = if v < 1. { row.h(px(height * v)) } else { row };
+        if v > 0.001 {
+            // Fade the finished control against its surface, not each overlapping primitive.
+            row.child(build()).child(div().absolute().inset_0().bg(p.card.opacity(1. - v)))
+        } else {
+            row
+        }
+    }))
 }

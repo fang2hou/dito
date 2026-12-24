@@ -9,6 +9,7 @@ use super::ax::AxElement;
 use super::copy::{CopiedSelection, copy_selection};
 use super::deliver::{deliver_over_selection, terminal_clipboard};
 use super::focus::{EDITABLE_ROLES, focused_foreign_element, focused_pid, frontmost_foreign_pid, is_trusted, own_pid};
+use super::terminals::may_read_surrounding;
 use crate::with_autorelease_pool;
 
 const SELECTED_TEXT: &str = "AXSelectedText";
@@ -25,9 +26,10 @@ const VERIFY_POLL: Duration = Duration::from_millis(40);
 /// The selection of the focused element of the app that was in front when it was captured, and the text of that element.
 #[derive(Debug)]
 pub struct Selection {
-    /// Empty when nothing is selected and only the field's text was read.
+    /// Empty when nothing is selected in an element that holds text.
     pub text: String,
-    /// `None` for an app without Accessibility text: only the selection itself could be copied.
+    /// `None` when it was not asked for, for a field that is never read ([`may_read_surrounding`]), and for an app
+    /// without Accessibility text: only the selection itself could be copied.
     pub field: Option<FieldText>,
     /// Whether the text can be written over: a text input, or a copied selection the app lets its Cut command remove.
     /// A preview, a web page or a read-only view is not.
@@ -64,11 +66,13 @@ const _: fn() = || {
 ///
 /// A focused element that supports text answers for itself, an empty selection included. Only when there is no such
 /// element (the app draws its own text, as Zed does) is the selection copied with the app's Copy command.
-pub fn capture_selection() -> Option<Selection> {
-    with_autorelease_pool(read_selection)
+///
+/// Without `surrounding` the text of the field is not read, only the selection in it.
+pub fn capture_selection(surrounding: bool) -> Option<Selection> {
+    with_autorelease_pool(|| read_selection(surrounding))
 }
 
-fn read_selection() -> Option<Selection> {
+fn read_selection(surrounding: bool) -> Option<Selection> {
     if !is_trusted() {
         return None;
     }
@@ -78,9 +82,13 @@ fn read_selection() -> Option<Selection> {
         return capture_by_copy(Some(element));
     }
     let text = selected.unwrap_or_default();
-    let field = read_field(&element);
+    let reads_field = surrounding && may_read_surrounding(&element);
+    let field = reads_field.then(|| read_field(&element)).flatten();
     let editable = is_editable(&element);
-    if text.is_empty() && field.is_none() {
+    // An empty selection counts as an answer where there is text to select. A field whose text is not read is judged
+    // by what it is; a password field never answers.
+    let holds_text = if reads_field { field.is_some() } else { is_text_input(&element) && !is_secure(&element) };
+    if text.is_empty() && !holds_text {
         dito_core::trace_log!(path = "accessibility", "the focused element has no selection and no text");
         return None;
     }
@@ -96,9 +104,7 @@ fn read_selection() -> Option<Selection> {
 
 /// Whether the element is a text element: it answers `AXSelectedText` or `AXSelectedTextRange`, or it is an input.
 fn exposes_text(element: &AxElement, answers_selected_text: bool) -> bool {
-    answers_selected_text
-        || element.selection().is_some()
-        || element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()))
+    answers_selected_text || is_text_input(element)
 }
 
 /// Whether the element takes text: an input, an element whose selection or value can be set, or a descendant of an
@@ -124,16 +130,17 @@ pub(super) fn is_secure(element: &AxElement) -> bool {
     [ROLE, SUBROLE].into_iter().any(|attribute| element.string(attribute).as_deref() == Some(SECURE_TEXT_FIELD))
 }
 
-/// The text of a text input, for context only. A password field is never read.
+fn is_text_input(element: &AxElement) -> bool {
+    element.selection().is_some() || element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()))
+}
+
+/// The text of a text input, for context only.
 fn read_field(element: &AxElement) -> Option<FieldText> {
-    if is_secure(element) {
+    if !is_text_input(element) {
         return None;
     }
-    let selection = element.selection();
-    let is_input =
-        selection.is_some() || element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()));
-    let value = element.string(VALUE).filter(|value| is_input && !value.trim().is_empty())?;
-    Some(FieldText { value, range: selection.and_then(|selection| selection.range()) })
+    let value = element.string(VALUE).filter(|value| !value.trim().is_empty())?;
+    Some(FieldText { value, range: element.selection().and_then(|selection| selection.range()) })
 }
 
 impl Selection {

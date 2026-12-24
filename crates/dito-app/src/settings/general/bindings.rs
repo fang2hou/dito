@@ -49,7 +49,11 @@ pub(super) struct Flag {
 }
 
 impl Flag {
-    fn on_toggle(&'static self, st: &Arc<AppState>) -> ToggleCb {
+    pub(super) fn is_on(&self, cfg: &Config) -> bool {
+        (self.get)(cfg)
+    }
+
+    pub(super) fn on_toggle(&'static self, st: &Arc<AppState>) -> ToggleCb {
         let st = st.clone();
         Rc::new(move |on, _, _| services::save_config(&st, |cfg| (self.set)(cfg, on)))
     }
@@ -96,6 +100,9 @@ pub(super) static PREFERRED_LANGUAGE: Choice<PreferredLanguage> = Choice {
 
 pub(super) static POLISH_ENABLED: Flag = Flag { get: |cfg| cfg.polish.enabled, set: |cfg, on| cfg.polish.enabled = on };
 
+pub(super) static CURSOR_TEXT_TO_CLOUD: Flag =
+    Flag { get: |cfg| cfg.general.cursor_text_to_cloud, set: |cfg, on| cfg.general.cursor_text_to_cloud = on };
+
 pub(super) static CONFIRM_BEFORE_REPLACE: Flag =
     Flag { get: |cfg| cfg.general.confirm_before_replace, set: |cfg, on| cfg.general.confirm_before_replace = on };
 
@@ -134,7 +141,7 @@ impl GeneralPage {
     }
 
     pub(super) fn bound_switch(&self, p: &Palette, id: &'static str, flag: &'static Flag) -> Stateful<Div> {
-        ui::switch(id, p, (flag.get)(&self.st.cfg.get()), flag.on_toggle(&self.st))
+        ui::switch(id, p, flag.is_on(&self.st.cfg.get()), flag.on_toggle(&self.st))
     }
 }
 
@@ -145,8 +152,8 @@ mod tests {
     use dito_core::config::Config;
 
     use super::{
-        APPEARANCE, CONFIRM_BEFORE_REPLACE, Choice, DISPLAY_LANGUAGE, Flag, HUD_POSITION, INSERT_METHOD, MUSIC_MUTE,
-        POLISH_ENABLED, PREFERRED_LANGUAGE, RECORD_MODE, SHOW_DOCK_ICON,
+        APPEARANCE, CONFIRM_BEFORE_REPLACE, CURSOR_TEXT_TO_CLOUD, Choice, DISPLAY_LANGUAGE, Flag, HUD_POSITION,
+        INSERT_METHOD, MUSIC_MUTE, POLISH_ENABLED, PREFERRED_LANGUAGE, RECORD_MODE, SHOW_DOCK_ICON,
     };
 
     fn choice_round_trips<T: Copy + PartialEq + Debug>(choice: &Choice<T>) {
@@ -176,6 +183,7 @@ mod tests {
         choice_round_trips(&DISPLAY_LANGUAGE);
         choice_round_trips(&PREFERRED_LANGUAGE);
         flag_round_trips(&POLISH_ENABLED);
+        flag_round_trips(&CURSOR_TEXT_TO_CLOUD);
         flag_round_trips(&CONFIRM_BEFORE_REPLACE);
         flag_round_trips(&SHOW_DOCK_ICON);
     }
