@@ -6,7 +6,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
@@ -18,6 +19,7 @@ use super::prompt::{
 use super::saved;
 use super::schedule::{self, Job, Outcome, Poll, Scheduler};
 use crate::chat::Limits;
+use crate::controller::HudState;
 use crate::error::ProviderError;
 use crate::i18n::Lang;
 use crate::provider::{ChatCancel, ChatRequest, TextModel};
@@ -52,8 +54,9 @@ pub enum Unavailable {
 pub struct NotesModel {
     pub model: Arc<dyn TextModel>,
     pub limits: Limits,
-    /// Runs on this Mac, so the notes choose its temperature; a cloud model keeps the one its configuration names.
-    pub local: bool,
+    /// The cloud model this is, as [`NotesModelSource::cloud`] names it; `None` for a model on this Mac. The notes
+    /// choose a local model's temperature; a cloud model keeps the one its configuration names.
+    pub cloud: Option<String>,
     /// The model can switch its reasoning off, which a summary has no use for.
     pub thinking_off: bool,
     /// The output limit the model's settings name, which a model that thinks keeps when it is the larger one.
@@ -70,12 +73,18 @@ pub trait NotesModelSource: Send + Sync {
         false
     }
 
+    /// Identifies the cloud model in use, so another configuration never passes for it. `None` for a local model.
+    fn cloud(&self) -> Option<String>;
+
     fn model(&self) -> ModelFuture<'_>;
 }
 
+#[derive(Clone)]
 pub struct NotesDeps {
     pub store: Arc<Store>,
     pub status: watch::Receiver<TranscriptionStatus>,
+    /// What a dictation is doing. After a meeting the notes leave a local model to it.
+    pub dictation: watch::Receiver<HudState>,
     pub source: Arc<dyn NotesModelSource>,
     /// The speakers' names in the interface language, for a meeting whose language has no name.
     pub me: String,
@@ -108,6 +117,31 @@ pub struct Stale {
     pub memo: bool,
 }
 
+/// What the saved memo of an ended meeting leaves out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Left {
+    /// The meeting is being recorded, read or written.
+    #[default]
+    Unread,
+    Nothing,
+    /// Speech after the memo, or all of it when there is no memo.
+    Speech,
+    /// Nobody said anything.
+    NoSpeech,
+}
+
+impl Left {
+    fn of(context: &MeetingContext, memo: &Memo) -> Self {
+        if context.utterances.is_empty() {
+            Self::NoSpeech
+        } else if memo.is_empty() || context.covered_ms() > memo.covered_ms {
+            Self::Speech
+        } else {
+            Self::Nothing
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotesView {
     pub phase: NotesPhase,
@@ -116,13 +150,27 @@ pub struct NotesView {
     pub stale: Stale,
     /// The recording has ended and only the final memo may still be running.
     pub ended: bool,
+    pub left: Left,
     /// Counts publications, so a view redraws only for news.
     pub seq: u64,
 }
 
-/// The running notes. Dropping it ends the work.
-pub struct NotesHandle {
+/// What a run is there for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Purpose {
+    /// The panel is open on the meeting being recorded: topics, memos, and one last memo after the end.
+    Live,
+    /// Shows what is saved with an ended meeting. No model is asked.
+    Read,
+    /// Writes what the memo of an ended meeting leaves out. The transcript goes to a model on this Mac or to `cloud`,
+    /// the model the user agreed to, and to no other.
+    Finish { cloud: Option<String> },
+}
+
+/// A run and what it shows. Dropping it ends the work.
+pub(super) struct NotesHandle {
     view: watch::Receiver<NotesView>,
+    task: JoinHandle<()>,
     _end: DropGuard,
 }
 
@@ -134,19 +182,35 @@ impl NotesHandle {
     pub fn subscribe(&self) -> watch::Receiver<NotesView> {
         self.view.clone()
     }
+
+    pub fn is_over(&self) -> bool {
+        self.task.is_finished()
+    }
 }
 
-/// Needs a Tokio runtime. `seed` is the notes an earlier panel of the same meeting left, so the memo is not written
+/// Needs a Tokio runtime. `seed` is the notes an earlier run of the same meeting left, so the memo is not written
 /// again and the meeting keeps its language. Without one, the memo saved with the meeting is read first and shown.
-/// Every memo chunk that succeeds is saved with the meeting; the topic hints are not.
-pub fn spawn(deps: NotesDeps, meeting: i64, seed: Option<Notes>) -> NotesHandle {
+/// Every memo chunk that succeeds is saved with the meeting; the topic hints are not. Runs that share `turn` ask a
+/// local model one at a time.
+pub(super) fn spawn(
+    deps: NotesDeps,
+    meeting: i64,
+    purpose: Purpose,
+    seed: Option<Notes>,
+    turn: Arc<Mutex<()>>,
+) -> NotesHandle {
     let ended = deps.status.borrow().state.transcript_id() != Some(meeting);
-    let phase = if seed.is_some() { NotesPhase::Ready } else { NotesPhase::Waiting };
-    let initial = NotesView { phase, notes: seed.clone(), stale: Stale::default(), ended, seq: 0 };
+    let phase = match purpose {
+        Purpose::Finish { .. } => NotesPhase::Working { loading_model: deps.source.loading() },
+        _ if seed.is_some() => NotesPhase::Ready,
+        _ => NotesPhase::Waiting,
+    };
+    let initial =
+        NotesView { phase, notes: seed.clone(), stale: Stale::default(), ended, left: Left::default(), seq: 0 };
     let (tx, rx) = watch::channel(initial);
     let cancel = CancellationToken::new();
-    tokio::spawn(actor(deps, meeting, seed, tx, cancel.clone()));
-    NotesHandle { view: rx, _end: cancel.drop_guard() }
+    let task = tokio::spawn(actor(deps, meeting, purpose, seed, turn, tx, cancel.clone()));
+    NotesHandle { view: rx, task, _end: cancel.drop_guard() }
 }
 
 fn publish(tx: &watch::Sender<NotesView>, update: impl FnOnce(&mut NotesView)) {
@@ -159,7 +223,9 @@ fn publish(tx: &watch::Sender<NotesView>, update: impl FnOnce(&mut NotesView)) {
 async fn actor(
     deps: NotesDeps,
     meeting: i64,
+    purpose: Purpose,
     seed: Option<Notes>,
+    turn: Arc<Mutex<()>>,
     view: watch::Sender<NotesView>,
     cancel: CancellationToken,
 ) {
@@ -172,7 +238,9 @@ async fn actor(
             };
             if let Some(notes) = &loaded {
                 publish(&view, |v| {
-                    v.phase = NotesPhase::Ready;
+                    if v.phase == NotesPhase::Waiting {
+                        v.phase = NotesPhase::Ready;
+                    }
                     v.notes = Some(notes.clone());
                 });
             }
@@ -180,15 +248,27 @@ async fn actor(
         }
     };
     let begun = Instant::now();
-    let mut run = Run::new(seed, deps.cadence);
+    let reading = purpose == Purpose::Read;
+    let mut run = Run::new(seed, deps.cadence, purpose, turn);
     let mut status = deps.status.clone();
+    let mut dictation = deps.dictation.clone();
 
     loop {
         let current = status.borrow_and_update().clone();
         let active = ActiveRecording::of(&current).filter(|a| a.id == meeting);
         let ending = active.is_none();
-        if ending && !view.borrow().ended {
+        let ended = view.borrow().ended;
+        if ending && !ended {
             publish(&view, |v| v.ended = true);
+        }
+        if ending && run.purpose == Purpose::Live {
+            run.purpose = Purpose::Finish { cloud: deps.source.cloud() };
+            // The last memo is worth one more try with a model that could not start earlier.
+            run.unavailable = false;
+        }
+        if ended && !ending {
+            // Recorded again: only an open panel writes notes of a recording, in a run of its own.
+            return;
         }
         if run.unavailable && ending {
             return;
@@ -203,6 +283,13 @@ async fn actor(
                     Ok(Ok(Some(context))) => Some(context),
                     Ok(Err(error)) => {
                         tracing::warn!("meeting notes could not read the meeting: {error}");
+                        if ending {
+                            publish(&view, |v| {
+                                v.phase = NotesPhase::Ready;
+                                v.stale.memo = true;
+                            });
+                            return;
+                        }
                         None
                     }
                     Ok(Ok(None)) | Err(_) => return,
@@ -214,6 +301,10 @@ async fn actor(
                 if latest != active {
                     continue;
                 }
+                if reading {
+                    publish(&view, |v| v.left = Left::of(&context, &run.notes.memo));
+                    return;
+                }
                 let covered_ms = context.covered_ms();
                 let window = hint_window(&context.utterances, covered_ms);
                 let fingerprint = hint_fingerprint(&window);
@@ -222,17 +313,37 @@ async fn actor(
                 if let Some(job) = run.scheduler.next(&poll) {
                     run.start(job, &poll, &context);
                     publish(&view, |v| v.phase = NotesPhase::Working { loading_model: deps.source.loading() });
-                    let chat_cancel = ChatCancel::default();
                     let input = JobInput { job, context: &context, window: &window };
-                    let result = tokio::select! {
-                        biased;
-                        () = async {
-                            cancel.cancelled().await;
-                            chat_cancel.cancel();
-                        } => return,
-                        result = run.write(input, &deps, &view, &chat_cancel) => result,
-                        () = mark_ended(&mut status, meeting, &view) => unreachable!("the status watcher never completes"),
+                    let gives_way = ending && deps.source.cloud().is_none();
+                    let result = loop {
+                        if gives_way {
+                            tokio::select! {
+                                () = dictation_over(&mut dictation) => {}
+                                () = cancel.cancelled() => return,
+                            }
+                        }
+                        let chat_cancel = ChatCancel::default();
+                        tokio::select! {
+                            biased;
+                            () = async {
+                                cancel.cancelled().await;
+                                chat_cancel.cancel();
+                            } => return,
+                            result = run.write(&input, &deps, &view, &chat_cancel) => break result,
+                            () = async {
+                                dictation_begun(&mut dictation).await;
+                                chat_cancel.cancel();
+                            }, if gives_way => {}
+                            () = mark_ended(&mut status, meeting, &view) => unreachable!("the status watcher never completes"),
+                        }
                     };
+                    if matches!(result, Err(Failure::OtherModel)) {
+                        publish(&view, |v| {
+                            v.phase = NotesPhase::Ready;
+                            v.left = Left::of(&context, &run.notes.memo);
+                        });
+                        return;
+                    }
                     let memo_written = matches!(job, Job::Memo { .. }) && result.is_ok();
                     run.finish(job, begun.elapsed(), fingerprint, result, &view);
                     if memo_written {
@@ -241,6 +352,12 @@ async fn actor(
                     continue;
                 }
                 if ending && !run.scheduler.final_pending(&poll) {
+                    publish(&view, |v| {
+                        if matches!(v.phase, NotesPhase::Working { .. }) {
+                            v.phase = NotesPhase::Ready;
+                        }
+                        v.left = Left::of(&context, &run.notes.memo);
+                    });
                     return;
                 }
             }
@@ -254,7 +371,19 @@ async fn actor(
     }
 }
 
+async fn dictation_over(dictation: &mut watch::Receiver<HudState>) {
+    let _ = dictation.wait_for(|hud| !hud.is_busy()).await;
+}
+
+async fn dictation_begun(dictation: &mut watch::Receiver<HudState>) {
+    if dictation.wait_for(HudState::is_busy).await.is_err() {
+        std::future::pending().await
+    }
+}
+
 struct Run {
+    purpose: Purpose,
+    turn: Arc<Mutex<()>>,
     scheduler: Scheduler,
     notes: Notes,
     seeded_coverage: Option<u64>,
@@ -264,7 +393,7 @@ struct Run {
 }
 
 impl Run {
-    fn new(seed: Option<Notes>, cadence: Cadence) -> Self {
+    fn new(seed: Option<Notes>, cadence: Cadence, purpose: Purpose, turn: Arc<Mutex<()>>) -> Self {
         let seeded_coverage = seed.as_ref().map(Notes::covered_ms);
         let notes = seed.unwrap_or_default();
         let scheduler = Scheduler::new(
@@ -273,7 +402,7 @@ impl Run {
             notes.now.is_some(),
             notes.memo.span_ms.map(|(_, until)| until),
         );
-        Self { scheduler, notes, seeded_coverage, last_hint: None, batch: None, unavailable: false }
+        Self { purpose, turn, scheduler, notes, seeded_coverage, last_hint: None, batch: None, unavailable: false }
     }
 
     fn poll(
@@ -324,7 +453,13 @@ impl Run {
                 if job == Job::Hint {
                     self.last_hint = Some(fingerprint);
                 }
-                (Outcome::Succeeded { more: self.batch.is_some() }, NotesPhase::Ready, Some(self.notes.clone()))
+                let more = self.batch.is_some();
+                let phase = if more && job == (Job::Memo { last: true }) {
+                    NotesPhase::Working { loading_model: false }
+                } else {
+                    NotesPhase::Ready
+                };
+                (Outcome::Succeeded { more }, phase, Some(self.notes.clone()))
             }
             Err(error) => {
                 match job {
@@ -376,9 +511,11 @@ enum Failure {
     Unavailable(Unavailable),
     #[error(transparent)]
     Provider(#[from] ProviderError),
+    #[error("the chat model was replaced after the meeting")]
+    OtherModel,
     #[error("reply rejected: {0:?}")]
     Reply(ReplyError),
-    #[error("reply dropped all memo entries")]
+    #[error("reply has no memo entries")]
     EmptyMemo,
     #[error("request timed out after {0:?}")]
     Timeout(Duration),
@@ -435,13 +572,22 @@ struct JobInput<'a> {
 impl Run {
     async fn write(
         &mut self,
-        input: JobInput<'_>,
+        input: &JobInput<'_>,
         deps: &NotesDeps,
         view: &watch::Sender<NotesView>,
         cancel: &ChatCancel,
     ) -> Result<(), Failure> {
-        let JobInput { job, context, window } = input;
+        let JobInput { job, context, window } = *input;
         let ready = deps.source.model().await.map_err(Failure::Unavailable)?;
+        if !self.may_send_to(&ready) {
+            return Err(Failure::OtherModel);
+        }
+        // Waiting for the model is not part of a request's time limit.
+        let turn = self.turn.clone();
+        let _turn = match &ready.cloud {
+            None => Some(turn.lock().await),
+            Some(_) => None,
+        };
         if matches!(view.borrow().phase, NotesPhase::Working { loading_model: true }) {
             publish(view, |v| v.phase = NotesPhase::Working { loading_model: false });
         }
@@ -467,7 +613,7 @@ impl Run {
             Job::Hint => hint_request(&frame, utterances, notes.now.as_ref(), budget),
             Job::Memo { .. } => memo_request(&frame, utterances, &notes.memo, budget),
         };
-        if !ready.local {
+        if ready.cloud.is_some() {
             // A cloud model keeps the temperature its configuration names, as the chat does: reasoning models
             // refuse any other.
             request.temperature = None;
@@ -480,7 +626,9 @@ impl Run {
             }
             Job::Memo { .. } => {
                 let memo = read_memo(&reply)?;
-                if memo.is_empty() && !notes.memo.is_empty() {
+                let written = utterances.len();
+                let completes = self.batch.as_ref().is_some_and(|b| b.consumed + written == b.utterances.len());
+                if memo.is_empty() && (!notes.memo.is_empty() || job == (Job::Memo { last: true }) && completes) {
                     return Err(Failure::EmptyMemo);
                 }
                 let (from, until) = utterances
@@ -488,11 +636,10 @@ impl Run {
                     .fold((u64::MAX, 0), |(from, until), u| (from.min(u.start_ms), until.max(u.end_ms)));
                 apply_memo(notes, memo, from, until);
 
-                let written = utterances.len();
                 let batch = self.batch.as_mut().expect("a memo job has a batch");
                 batch.consumed += written;
                 batch.written += 1;
-                if batch.consumed == batch.utterances.len() {
+                if completes {
                     self.batch = None;
                 }
             }
@@ -500,6 +647,15 @@ impl Run {
         notes.started_ts = context.started_ts;
         notes.lang = lang.settled;
         Ok(())
+    }
+
+    /// After the meeting the transcript goes to the cloud only as agreed: another model chosen later waits until the
+    /// user asks for the rest.
+    fn may_send_to(&self, ready: &NotesModel) -> bool {
+        match &self.purpose {
+            Purpose::Finish { cloud } => ready.cloud.is_none() || ready.cloud == *cloud,
+            _ => true,
+        }
     }
 }
 
@@ -556,4 +712,4 @@ async fn ask(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

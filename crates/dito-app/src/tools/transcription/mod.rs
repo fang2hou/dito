@@ -110,7 +110,7 @@ pub struct TranscriptionPage {
     browse: list::Browse,
     /// The gear's settings dialog and its prompt editor.
     module: settings::ModuleSettings,
-    /// The live meeting notes beside the open transcript, and the questions asked from them.
+    /// The meeting notes beside the open transcript, and the questions asked from them.
     notes: notes::NotesPane,
     /// The bottom panel's size and where its move stands.
     dock: dock::DockAnim,
@@ -244,7 +244,8 @@ impl TranscriptionPage {
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         let was = self.active;
         self.active = active;
-        // Notes are written only while the page is the one on screen; the panel and what it held wait for the return.
+        // Notes of a recording are written only while the page is the one on screen; the panel and what it held wait for
+        // the return.
         self.sync_notes(cx);
         if active {
             if !was {
@@ -605,6 +606,7 @@ impl TranscriptionPage {
             tracing::warn!("could not delete transcript {id}: {e}");
             return;
         }
+        self.st.meeting_notes.forget(id);
         self.open = None;
         self.close_detail(cx);
     }

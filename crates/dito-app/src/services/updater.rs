@@ -465,23 +465,12 @@ fn locate_helper(app_bundle: Option<&Path>, current_exe: Option<&Path>, dev_bin_
     dev_helper.is_file().then_some(dev_helper)
 }
 
-fn is_dictation_busy(state: &HudState) -> bool {
-    matches!(
-        state,
-        HudState::Listening { .. }
-            | HudState::Transcribing
-            | HudState::Polishing
-            | HudState::Thinking
-            | HudState::Working
-    )
-}
-
 fn is_transcription_busy(state: &SessionState) -> bool {
     matches!(state, SessionState::Starting | SessionState::Recording { .. } | SessionState::Finishing { .. })
 }
 
 fn is_busy(hud: &HudState, session: &SessionState) -> bool {
-    is_dictation_busy(hud) || is_transcription_busy(session)
+    hud.is_busy() || is_transcription_busy(session)
 }
 
 #[cfg(test)]

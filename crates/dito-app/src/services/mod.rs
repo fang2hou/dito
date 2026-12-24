@@ -18,7 +18,7 @@ mod watch_config;
 
 pub use chat_model::{
     ChatModelKeeper, ModelFacts, chat_left, chat_model_facts, chat_model_is_local, chat_model_label, chat_opened,
-    chat_thinking_choice, follow_chat_model, meeting_notes_started, meeting_notes_stopped,
+    chat_thinking_choice, follow_chat_model, warm_on_demand,
 };
 pub use compare_asr::{Heard, compare_transcribe};
 pub use connection::{test_asr_draft, test_connection, try_polish};
@@ -26,7 +26,7 @@ pub use find_words::{WordSearchError, find_words};
 pub use history::{delete_history_entry, history_entry, polish_again, transcribe_again};
 pub use local_api::InstalledCatalog;
 pub use local_models::follow_local_models;
-pub use meeting_notes::{ChatModelWatch, notes_model_source};
+pub use meeting_notes::{ChatModelWatch, cloud_chat_model, follow_meeting_notes, meeting_notes_deps};
 pub use own_window_sink::{OwnWindowInserts, own_window_sink, serve_own_window_inserts};
 pub use queries::{
     StatsSnapshot, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot, wordbook_words,
