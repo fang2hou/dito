@@ -262,7 +262,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("h.db");
         let (chat, reply) = {
-            let s = Store::open(&path, 0).unwrap();
+            let s = Store::open(&path, || 0).unwrap();
             let chat = s.create_chat("c", 1).unwrap();
             let reply = s
                 .add_chat_message(
@@ -279,7 +279,7 @@ mod tests {
                 .unwrap();
             (chat, reply)
         };
-        let s = Store::open(&path, 0).unwrap();
+        let s = Store::open(&path, || 0).unwrap();
         let message = &s.get_chat(chat).unwrap().unwrap().messages[0];
         assert_eq!((message.id, message.state, message.content.as_str()), (reply, MessageState::Stopped, "partial"));
     }

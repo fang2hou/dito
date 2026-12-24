@@ -216,7 +216,7 @@ fn mock_local_chat() -> bool {
 }
 
 fn open_store(opts: &Opts, data_dir: &std::path::Path) -> Result<Arc<Store>> {
-    let store = Arc::new(Store::open(data_dir.join(DB_FILE), dito_platform::local_utc_offset_secs())?);
+    let store = Arc::new(Store::open(data_dir.join(DB_FILE), dito_platform::local_utc_offset_secs)?);
     #[cfg(feature = "mock")]
     if opts.mock {
         seed::demo(&store, crate::timefmt::now())?;

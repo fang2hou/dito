@@ -241,7 +241,7 @@ mod tests {
                 assert_eq!(user_version(&old).unwrap(), applied);
             }
 
-            let s = Store::open(&path, 0).unwrap();
+            let s = Store::open(&path, || 0).unwrap();
             assert_eq!(user_version(&s.conn()).unwrap(), SCHEMA_VERSION, "upgrading from version {applied}");
             assert_eq!(s.words(None).unwrap(), ["Acme"]);
             let rows = s.list_history(&HistoryFilter::default()).unwrap();
@@ -251,7 +251,7 @@ mod tests {
             assert_eq!((rows[0].source.as_deref(), rows[0].command.as_ref()), (None, None));
             drop(s);
 
-            let reopened = Store::open(&path, 0).unwrap();
+            let reopened = Store::open(&path, || 0).unwrap();
             assert_eq!(user_version(&reopened.conn()).unwrap(), SCHEMA_VERSION, "a current database opens unchanged");
             assert_eq!(reopened.list_history(&HistoryFilter::default()).unwrap().len(), 1);
         }
@@ -270,7 +270,7 @@ mod tests {
             old.pragma_update(None, "user_version", 6).unwrap();
         }
 
-        let s = Store::open(&path, 0).unwrap();
+        let s = Store::open(&path, || 0).unwrap();
         assert_eq!(user_version(&s.conn()).unwrap(), SCHEMA_VERSION);
         assert_eq!(s.list_transcripts().unwrap()[0].title, "weekly");
         assert!(s.list_chats().unwrap().is_empty());
@@ -291,7 +291,7 @@ mod tests {
             old.pragma_update(None, "user_version", 7).unwrap();
         }
 
-        let s = Store::open(&path, 0).unwrap();
+        let s = Store::open(&path, || 0).unwrap();
         assert_eq!(user_version(&s.conn()).unwrap(), SCHEMA_VERSION);
         assert_eq!(s.wordbook_entries(None).unwrap(), [WordbookEntry::plain("1on1"), WordbookEntry::plain("Acme")]);
         let forms = ["meeting".to_string(), "ミーティング".to_string()];
@@ -304,7 +304,7 @@ mod tests {
         assert_eq!(s.wordbook_entries(None).unwrap(), added);
         drop(s);
 
-        let reopened = Store::open(&path, 0).unwrap();
+        let reopened = Store::open(&path, || 0).unwrap();
         assert_eq!(reopened.wordbook_entries(None).unwrap(), added);
         assert_eq!(reopened.words(None).unwrap(), ["MTG", "1on1", "Acme"]);
     }
@@ -330,7 +330,7 @@ mod tests {
             old.pragma_update(None, "user_version", 8).unwrap();
         }
 
-        let s = Store::open(&path, 0).unwrap();
+        let s = Store::open(&path, || 0).unwrap();
         assert_eq!(user_version(&s.conn()).unwrap(), SCHEMA_VERSION);
         let find = |q: &str| {
             let rows = s.list_history(&HistoryFilter { query: Some(q.into()), ..Default::default() }).unwrap();
@@ -359,7 +359,7 @@ mod tests {
             future.pragma_update(None, "user_version", newer).unwrap();
         }
 
-        let err = Store::open(&path, 0).err().expect("a newer database is refused");
+        let err = Store::open(&path, || 0).err().expect("a newer database is refused");
         let StoreError::SchemaTooNew { found, supported } = err else { panic!("unexpected error: {err}") };
         assert_eq!((found, supported), (newer, SCHEMA_VERSION));
 

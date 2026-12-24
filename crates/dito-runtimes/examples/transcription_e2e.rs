@@ -152,7 +152,7 @@ async fn main() {
     assert!(models.is_installed(SILERO_VAD), "download {SILERO_VAD} from the Transcription page first");
     let local = LocalEngines::new(models.clone(), Arc::new(Runtimes));
     let engines = Arc::new(EngineFactory::new(Arc::new(MemorySecrets::default())).with_local(local));
-    let store = Arc::new(Store::open(dir.join("e2e.db"), 0).unwrap());
+    let store = Arc::new(Store::open(dir.join("e2e.db"), || 0).unwrap());
     let audio: Arc<dyn LiveAudio> = match file {
         Some(path) => Arc::new(WavAudio(read_wav(&path))),
         None => Arc::new(LiveCapture::new(Default::default)),

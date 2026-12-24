@@ -53,9 +53,10 @@ pub async fn transcribe_again(
     .await?;
     let timings = StepMillis { asr: Some(out.asr_ms), polish: out.polished.is_some().then_some(out.polish_ms) };
     let labels = cfg.engine_labels();
+    let polish_error = out.polish_error.as_ref().map(ToString::to_string);
     let (id, raw, polished, lang) = (entry.id, out.raw, out.polished, out.lang.code().to_string());
     tokio::task::spawn_blocking(move || {
-        store.complete_history(id, &raw, polished.as_deref(), &lang, &labels, &timings)
+        store.complete_history(id, &raw, polished.as_deref(), &lang, &labels, &timings, polish_error.as_deref())
     })
     .await??;
     Ok(())
@@ -249,6 +250,48 @@ mod tests {
 
         let after = store.get_history(before.id).unwrap().unwrap();
         assert_eq!(after.polished.as_deref(), Some("The MTG and the PR are at three."));
+    }
+
+    #[tokio::test]
+    async fn a_failed_polish_of_a_retry_is_recorded_until_a_polish_succeeds() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let before = entry(&store, Some(recording(&dir)), "old raw", Some("old polished"));
+        let engines = FixedEngines::new(
+            Arc::new(MockTranscriber::new("new raw")),
+            Arc::new(MockTextModel::default().script([Err(ErrorKind::Auth), Ok("new polished".into())])),
+        );
+
+        transcribe_again(&engines, store.clone(), &Config::default(), before.clone()).await.unwrap();
+
+        let unpolished = store.get_history(before.id).unwrap().unwrap();
+        assert_eq!((unpolished.raw.as_str(), unpolished.polished.as_deref()), ("new raw", None));
+        assert!(matches!(ErrorKind::decode(unpolished.error.as_deref().unwrap()), Some((ErrorKind::Auth, _))));
+
+        polish_again(&engines, store.clone(), &Config::default(), unpolished).await.unwrap();
+
+        let polished = store.get_history(before.id).unwrap().unwrap();
+        assert_eq!((polished.polished.as_deref(), polished.error), (Some("new polished"), None));
+    }
+
+    #[tokio::test]
+    async fn polish_again_keeps_the_row_when_the_output_leaks_the_prompt() {
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let before = entry(&store, None, "keep this raw", Some("keep this too"));
+        for broken in ["===\nkeep this raw\n===", "<think>hm</think>keep", "  "] {
+            let engines = FixedEngines::new(
+                Arc::new(MockTranscriber::new("unused")),
+                Arc::new(MockTextModel::default().script([Ok(broken.into())])),
+            );
+
+            let result = polish_again(&engines, store.clone(), &Config::default(), before.clone()).await;
+
+            assert!(
+                matches!(result, Err(HistoryRerunError::Provider(ProviderError { kind: ErrorKind::BadResponse, .. }))),
+                "{broken:?}"
+            );
+            assert_eq!(store.get_history(before.id).unwrap().unwrap(), before);
+        }
     }
 
     #[tokio::test]
