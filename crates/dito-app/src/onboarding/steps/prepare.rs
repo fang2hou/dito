@@ -1,4 +1,4 @@
-use dito_core::i18n::Tr;
+use dito_core::i18n::{Tr, fmt};
 use dito_local::{ModelState, Snapshot};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -81,7 +81,9 @@ fn model_progress(w: &Onboarding, c: &Ctx, role: &str, id: &str, snap: &Snapshot
         | ModelState::Paused { done, total } => {
             (*done as f32 / (*total).max(1) as f32, format!("{} / {}", ui::fmt_bytes(*done), ui::fmt_bytes(*total)))
         }
-        ModelState::Failed { message, .. } => (0.0, format!("{}: {message}", c.t(Tr::ModelsFailed))),
+        ModelState::Failed { error, .. } => {
+            (0.0, fmt::label_with_detail(c.lang, &c.t(Tr::ModelsFailed), &ui::download_error(c.lang, error)))
+        }
         ModelState::NotInstalled => (0.0, c.t(Tr::OnboardingWaiting).to_string()),
     };
     div()
@@ -115,7 +117,7 @@ fn prepare_footer(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>, phase: 
                 (c.t(Tr::OnboardingStartPreparing), Ic::Download)
             };
             (
-                dito_core::i18n::fmt::downloads_model(
+                fmt::downloads_model(
                     c.lang,
                     &ui::fmt_bytes(w.models_bytes(&[&cfg.asr.local_model, &cfg.text_model.local_model])),
                 ),

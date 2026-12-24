@@ -171,9 +171,16 @@ fn start(b: &mut Builder, tag: Tag<'_>) {
         Tag::Emphasis => b.style.italic = true,
         Tag::Strong => b.style.bold = true,
         Tag::Strikethrough => b.style.strike = true,
-        Tag::Link { dest_url, .. } => b.style.link = Some(dest_url.into_string()),
+        Tag::Link { dest_url, .. } => b.style.link = opens(&dest_url).then(|| dest_url.into_string()),
         _ => {}
     }
+}
+
+/// A reply is steered by files and by what others said in a meeting, and its label can hide where a link leads, so
+/// only a web page or a mail opens. Any other link stays as its label.
+fn opens(url: &str) -> bool {
+    let scheme = url.split_once(':').map_or("", |(scheme, _)| scheme);
+    ["http", "https", "mailto"].iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed))
 }
 
 fn finish(b: &mut Builder, end: TagEnd) {
@@ -462,6 +469,22 @@ mod tests {
         assert!(
             spans.iter().any(|s| s.style.link.as_deref() == Some("https://x.test") && s.text == "\u{624b}\u{9806}")
         );
+    }
+
+    #[test]
+    fn only_web_and_mail_links_open_and_any_other_keeps_its_label() {
+        let link = |url: &str| {
+            let blocks = parse(&format!("[label]({url})"));
+            let [Block::Paragraph(spans)] = blocks.as_slice() else { panic!("one paragraph: {blocks:?}") };
+            assert_eq!(plain(spans), "label");
+            spans[0].style.link.clone()
+        };
+        for url in ["https://x.test", "HTTP://x.test", "mailto:a@x.test"] {
+            assert_eq!(link(url).as_deref(), Some(url));
+        }
+        for url in ["file:///Applications/X.app", "javascript:alert(1)", "x-app://run", "/etc/hosts", "https"] {
+            assert_eq!(link(url), None, "{url}");
+        }
     }
 
     #[test]

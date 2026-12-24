@@ -207,7 +207,7 @@ mod tests {
             old.pragma_update(None, "user_version", 8).unwrap();
         }
 
-        let s = Store::open(&path, 0).unwrap();
+        let s = Store::open(&path, || 0).unwrap();
         assert_eq!(user_version(&s.conn()).unwrap(), 10);
         let search_index: i64 = s
             .conn()
@@ -219,7 +219,7 @@ mod tests {
         s.save_meeting_notes(id, &notes("after the upgrade", 3_000)).unwrap();
         drop(s);
 
-        let reopened = Store::open(&path, 0).unwrap();
+        let reopened = Store::open(&path, || 0).unwrap();
         assert_eq!(reopened.load_meeting_notes(id).unwrap().unwrap().covered_ms, 3_000);
         reopened.delete_transcript(id).unwrap();
         assert_eq!(reopened.load_meeting_notes(id).unwrap(), None, "a reopened database keeps the cascade on");

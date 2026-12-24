@@ -48,7 +48,8 @@ impl Store {
     }
 
     /// `engines` and `timings` are the retry's and replace the earlier attempt's, so a polish label the retry lacks is
-    /// cleared.
+    /// cleared. `polish_error` is why the retry's text is not polished, as [`NewHistory::error`] of a dictation.
+    #[allow(clippy::too_many_arguments)]
     pub fn complete_history(
         &self,
         id: i64,
@@ -57,11 +58,12 @@ impl Store {
         lang: &str,
         engines: &EngineLabels,
         timings: &StepMillis,
+        polish_error: Option<&str>,
     ) -> Result<()> {
         self.conn().execute(
             "UPDATE history
-             SET kind='dictation', raw=?2, polished=?3, lang=?4, asr_engine=?5, polish_engine=?6, error=NULL,
-                 asr_ms=?7, polish_ms=?8
+             SET kind='dictation', raw=?2, polished=?3, lang=?4, asr_engine=?5, polish_engine=?6, asr_ms=?7,
+                 polish_ms=?8, error=?9
              WHERE id=?1",
             params![
                 id,
@@ -71,16 +73,18 @@ impl Store {
                 engines.asr,
                 engines.polish,
                 timings.asr.map(|ms| ms as i64),
-                timings.polish.map(|ms| ms as i64)
+                timings.polish.map(|ms| ms as i64),
+                polish_error
             ],
         )?;
         Ok(())
     }
 
-    /// The transcript is unchanged, so its engine label and recognition time are left alone.
+    /// The transcript is unchanged, so its engine label and recognition time are left alone. The error of an earlier
+    /// polish is cleared.
     pub fn set_polished(&self, id: i64, polished: &str, polish_engine: &str, polish_ms: u64) -> Result<()> {
         self.conn().execute(
-            "UPDATE history SET polished=?2, polish_engine=?3, polish_ms=?4 WHERE id=?1",
+            "UPDATE history SET polished=?2, polish_engine=?3, polish_ms=?4, error=NULL WHERE id=?1",
             params![id, polished, polish_engine, polish_ms as i64],
         )?;
         Ok(())
@@ -451,7 +455,7 @@ pub(super) mod tests {
         let id = s.add_history(&c).unwrap();
         let retry = labels("local:new-asr", Some("local:new-polish"));
         let timings = StepMillis { asr: Some(400), polish: Some(700) };
-        s.complete_history(id, "こんにちは", Some("こんにちは。"), "ja", &retry, &timings).unwrap();
+        s.complete_history(id, "こんにちは", Some("こんにちは。"), "ja", &retry, &timings, None).unwrap();
         let e = s.get_history(id).unwrap().unwrap();
         assert_eq!(e.kind, HistoryKind::Dictation);
         assert_eq!(e.timings, timings);

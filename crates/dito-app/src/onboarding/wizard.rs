@@ -56,7 +56,6 @@ pub struct Onboarding {
     pub(super) try_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(super) focus_try: bool,
     pub(super) tried_ok: bool,
-    pub(super) prepare_started: bool,
     /// Also covers the welcome page opening into the first step.
     pub(super) slide: Option<Slide>,
     /// Its controls' transient state is renewed on every step change.
@@ -121,7 +120,6 @@ impl Onboarding {
             try_bounds: Rc::default(),
             focus_try: false,
             tried_ok: false,
-            prepare_started: false,
             slide: None,
             motion: ui::MotionScope::new(),
             leaving_motion: ui::MotionScope::new(),
@@ -186,11 +184,6 @@ impl Onboarding {
             self.seen = [false; 3];
             self.tried_ok = false;
             self.focus_try = true;
-        }
-        if step == Step::Prepare {
-            // Nothing is downloaded until the user asks; a download that is already running (they stepped back and
-            // forth) just keeps showing as running.
-            self.prepare_started = self.local_ids().iter().any(|id| self.st.models.state(id).is_active());
         }
         cx.notify();
     }

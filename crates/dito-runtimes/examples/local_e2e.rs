@@ -32,7 +32,7 @@ async fn ensure(mgr: &ModelManager, id: &str) {
     loop {
         match rx.borrow_and_update().get(id).cloned().unwrap_or(ModelState::NotInstalled) {
             ModelState::Installed => return,
-            ModelState::Failed { message, .. } => panic!("download of {id} failed: {message}"),
+            ModelState::Failed { error, .. } => panic!("download of {id} failed: {error}"),
             ModelState::Downloading { done, total, bytes_per_sec, .. }
                 if last_report.elapsed() > Duration::from_secs(5) =>
             {

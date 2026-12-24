@@ -680,17 +680,12 @@ pub fn polish_wordbook<'a>(cfg: &Config, words: &'a [String]) -> &'a [String] {
     if cfg.wordbook_for_polish { words } else { &[] }
 }
 
-/// The one place that builds the system prompt and calls the model; dictation, polishing a history entry again and the
-/// Prompts page preview all use it.
+/// One polish without a retry, for polishing a history entry again, the command tool and the Prompts page preview. The
+/// output is checked like a dictation's.
 pub async fn polish_text(text_model: &dyn TextModel, job: PolishJob<'_>) -> ProviderResult<String> {
     let PolishJob { prompts, target: style, text, wordbook, lang } = job;
     let prompt = build_prompt(&PromptInput { prompts, target: style, lang, text, wordbook, context: None });
-    call_text_model(
-        text_model,
-        "polish",
-        &TextRequest { system: &prompt.system, examples: prompt.examples, text: &prompt.user },
-    )
-    .await
+    checked_polish(text_model, &text_request(&prompt)).await
 }
 
 /// Every model call that rewrites text goes through here, so the debug log holds the full system prompt and user message

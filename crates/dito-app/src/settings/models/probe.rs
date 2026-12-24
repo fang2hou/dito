@@ -38,7 +38,7 @@ impl ModelsPage {
                     custom_host: None,
                 },
                 dito_local::ModelState::Failed {
-                    message: dito_core::i18n::Lang::Ja.tr(dito_core::i18n::Tr::ModelsConnectionLost).to_string(),
+                    error: dito_local::download::DlError::Network(String::new()),
                     done: 120_000_000,
                     total: 240_000_000,
                 },

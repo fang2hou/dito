@@ -80,7 +80,7 @@ pub(crate) struct ChatPage {
     composer_lang: Lang,
     pending: Vec<Attachment>,
     /// Meetings attached while they were being recorded. They stay with the conversation after a send and are read
-    /// again on the next one, so each message carries what was said up to then.
+    /// again on the next one, so each message carries what was said up to then. Another chat does not inherit them.
     linked: Vec<i64>,
     /// The meeting a session is writing now: it gives the way back, and the live dot of an attached meeting.
     recording: Option<ActiveRecording>,
@@ -232,6 +232,7 @@ impl ChatPage {
         if active {
             if !was {
                 self.reload_sessions();
+                self.reload_messages(cx);
             }
         } else {
             self.menu = None;
@@ -344,18 +345,38 @@ impl ChatPage {
         self.rows.clear();
         self.docs = Docs::default();
         let Some(id) = chat else { return };
-        match self.st.store.get_chat(id) {
-            Ok(Some(chat)) => {
-                for row in &chat.messages {
-                    self.docs.add(row);
-                }
-                self.rows = chat.messages;
-            }
-            Ok(None) => self.current = None,
-            Err(e) => {
-                tracing::warn!("could not read chat {id}: {e}");
-                self.current = None;
-            }
+        match self.read_messages(id) {
+            Some(rows) => self.show_messages(rows),
+            None => self.current = None,
+        }
+    }
+
+    fn read_messages(&self, id: i64) -> Option<Vec<ChatMessageRow>> {
+        let chat = self.st.store.get_chat(id).unwrap_or_else(|e| {
+            tracing::warn!("could not read chat {id}: {e}");
+            None
+        });
+        chat.map(|chat| chat.messages)
+    }
+
+    fn show_messages(&mut self, rows: Vec<ChatMessageRow>) {
+        self.docs = Docs::default();
+        for row in &rows {
+            self.docs.add(row);
+        }
+        self.rows = rows;
+    }
+
+    /// Reads the chat on screen again: the meeting notes may have gone on with it while another page was shown.
+    fn reload_messages(&mut self, cx: &mut Context<Self>) {
+        let Some(rows) = self.current.and_then(|id| self.read_messages(id)) else { return };
+        if rows.len() != self.rows.len() {
+            self.scroll.scroll_to_bottom();
+        }
+        self.show_messages(rows);
+        if let Some(generation) = &mut self.generation {
+            generation.rewind();
+            self.poll_generation(cx);
         }
     }
 
@@ -370,6 +391,7 @@ impl ChatPage {
         }
         self.generation = None;
         self.ticker = None;
+        unlink_sent(&self.rows, &mut self.pending, &mut self.linked);
         let reduced = ui::Motion::system().is_reduced();
         let now_at = Instant::now();
         let (old_rows, old_docs, from) = match self.switching.take() {
@@ -443,20 +465,17 @@ impl ChatPage {
         cx.notify();
     }
 
+    fn can_send(&self, cx: &App) -> bool {
+        !self.generating() && says_something(&self.composer.read(cx).value(), &self.pending, &self.linked)
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.generating() {
+        if !self.can_send(cx) {
             return;
         }
         let text = self.composer.read(cx).value().to_string();
-        if text.trim().is_empty() && self.pending.is_empty() {
-            return;
-        }
         // A meeting that stays linked says what was said up to this message.
         self.refresh_linked();
-        let fresh = self.pending.iter().any(|a| !is_linked(&self.linked, a));
-        if text.trim().is_empty() && !fresh {
-            return;
-        }
         let attachments = self.pending.clone();
         let ts = now();
         let chat_id = match self.current {
@@ -746,7 +765,8 @@ impl ChatPage {
         if !self.linked.contains(&handoff.meeting_id) {
             self.linked.push(handoff.meeting_id);
         }
-        if let Some(generation) = handoff.generation.borrow_mut().take() {
+        if let Some(mut generation) = handoff.generation.borrow_mut().take() {
+            generation.rewind();
             self.generation = Some(generation);
             self.watch_generation(cx);
         }
@@ -956,6 +976,19 @@ fn is_linked(linked: &[i64], attachment: &Attachment) -> bool {
     matches!(attachment, Attachment::Meeting { transcript_id, .. } if linked.contains(transcript_id))
 }
 
+/// Whether a message would carry anything new. A linked meeting comes along with a message and is none by itself.
+fn says_something(text: &str, pending: &[Attachment], linked: &[i64]) -> bool {
+    !text.trim().is_empty() || pending.iter().any(|a| !is_linked(linked, a))
+}
+
+/// Takes the linked meetings that a message in `rows` carries out of the composer. What was never sent stays.
+fn unlink_sent(rows: &[ChatMessageRow], pending: &mut Vec<Attachment>, linked: &mut Vec<i64>) {
+    let (sent, unsent): (Vec<i64>, Vec<i64>) =
+        linked.iter().partition(|id| rows.iter().flat_map(|row| &row.attachments).any(|a| is_linked(&[**id], a)));
+    pending.retain(|a| !is_linked(&sent, a));
+    *linked = unsent;
+}
+
 fn selected_text(window: &mut Window, cx: &mut App) -> String {
     gpui_kit::base::TextSelection::selected_text(window, cx).trim().to_owned()
 }
@@ -967,4 +1000,56 @@ fn copy_selection(window: &mut Window, cx: &mut App) -> bool {
     }
     cx.write_to_clipboard(ClipboardItem::new_string(text));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use dito_core::store::{Attachment, Author, ChatMessageRow, MessageState};
+
+    use super::{says_something, unlink_sent};
+
+    fn meeting(transcript_id: i64) -> Attachment {
+        Attachment::Meeting {
+            transcript_id,
+            title: String::new(),
+            started_ts: 0,
+            duration_ms: None,
+            text: String::new(),
+        }
+    }
+
+    fn file() -> Attachment {
+        Attachment::File { name: "a.md".into(), bytes: 1, text: "a".into() }
+    }
+
+    fn sent(attachments: Vec<Attachment>) -> ChatMessageRow {
+        ChatMessageRow {
+            id: 1,
+            author: Author::User,
+            content: String::new(),
+            state: MessageState::Done,
+            error: None,
+            attachments,
+            model: None,
+            ts: 0,
+        }
+    }
+
+    #[test]
+    fn leaving_a_chat_drops_its_linked_meeting_and_keeps_what_was_never_sent() {
+        let mut pending = vec![meeting(1), file(), meeting(2), meeting(3)];
+        let mut linked = vec![1, 2];
+        unlink_sent(&[sent(vec![meeting(1), meeting(3)])], &mut pending, &mut linked);
+        assert_eq!(pending, [file(), meeting(2), meeting(3)], "3 was attached again and is not linked");
+        assert_eq!(linked, [2]);
+    }
+
+    #[test]
+    fn a_linked_meeting_alone_is_nothing_to_send() {
+        assert!(!says_something(" \n", &[], &[]));
+        assert!(!says_something("", &[meeting(1)], &[1]));
+        assert!(says_something("", &[meeting(1)], &[]));
+        assert!(says_something("", &[meeting(1), file()], &[1]));
+        assert!(says_something("hi", &[meeting(1)], &[1]));
+    }
 }

@@ -10,4 +10,6 @@ pub mod seed;
 pub mod shots;
 #[cfg(feature = "mock")]
 pub mod synthetic_recorder;
+#[cfg(all(test, feature = "screenshots"))]
+pub mod test_app;
 pub mod wav_recorder;

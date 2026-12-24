@@ -3,7 +3,7 @@ use dito_core::secrets::{Role, asr_account};
 use gpui_kit::*;
 
 use crate::services;
-use crate::settings::saved_key;
+use crate::settings::{asr_editor, saved_key};
 use crate::ui::TestState;
 
 use super::Onboarding;
@@ -157,7 +157,10 @@ impl Onboarding {
         self.apply_cloud_asr(cx);
         let configurations = self.st.cfg.get().asr.cloud_asr.clone().unwrap_or_default();
         let edited = configurations.active().filter(|c| c.id == self.cloud_asr_id);
-        if edited.is_none_or(|c| dito_core::provider::configured_asr::validate(&c.config).is_err()) {
+        let Some(edited) = edited else { return };
+        if let Err(error) = dito_core::provider::configured_asr::validate(&edited.config) {
+            self.test = TestState::Failed(asr_editor::validation_detail(&error, self.st.cfg.get().general.lang()));
+            cx.notify();
             return;
         }
         self.test = TestState::Running;
@@ -209,5 +212,41 @@ mod tests {
         assert_eq!(starting_cloud_asr(&stale).map(|c| c.id.as_str()), Some("funasr"));
         let selected = CloudAsrConfigurations { selected: "openrouter".into(), ..Default::default() };
         assert_eq!(starting_cloud_asr(&selected).map(|c| c.id.as_str()), Some("openrouter"));
+    }
+}
+
+#[cfg(all(test, feature = "screenshots"))]
+mod window_tests {
+    use gpui_kit::{Context, Window};
+
+    use crate::dev::test_app::{TestApp, wait_until};
+    use crate::onboarding::{Onboarding, open_with_view};
+    use crate::ui::TestState;
+
+    #[test]
+    fn a_test_that_cannot_start_says_why_and_a_corrected_address_is_tested() {
+        let mut app = TestApp::new();
+        let (window, wizard) = app.cx.update(|cx| open_with_view(app.st.clone(), cx)).unwrap();
+        app.cx.run_until_parked();
+        let test_with = |address: &str, app: &mut TestApp| {
+            let mut update = |f: &dyn Fn(&mut Onboarding, &mut Window, &mut Context<Onboarding>)| {
+                window.update(&mut app.cx, |_, window, cx| wizard.update(cx, |w, cx| f(w, window, cx))).unwrap();
+                app.cx.run_until_parked();
+            };
+            update(&|wizard, window, cx| {
+                wizard.endpoint.update(cx, |input, cx| input.set_value(address.to_owned(), window, cx));
+                wizard.deployment.update(cx, |input, cx| input.set_value("mock-asr", window, cx));
+            });
+            update(&|wizard, _, cx| wizard.run_test(cx));
+        };
+        test_with("speech.example", &mut app);
+        let shown = app.cx.update(|cx| wizard.read(cx).test.clone());
+        assert!(matches!(&shown, TestState::Failed(message) if message.contains("base_url")), "{shown:?}");
+
+        test_with("https://speech.example", &mut app);
+        wait_until("the corrected address is tested", || {
+            app.cx.run_until_parked();
+            matches!(app.cx.update(|cx| wizard.read(cx).test.clone()), TestState::Ok(_))
+        });
     }
 }

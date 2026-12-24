@@ -104,7 +104,7 @@ impl ServerHandler for DitoMcp {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<rmcp::RoleServer>,
+        context: RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let arguments = request.arguments.unwrap_or_default();
         match request.name.as_ref() {
@@ -137,7 +137,15 @@ impl ServerHandler for DitoMcp {
                     max_tokens: arguments.get("max_tokens").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()),
                     thinking,
                 };
-                match generate(&self.shared, &request, &ChatCancel::default()).await {
+                let cancel = ChatCancel::default();
+                let reply = tokio::select! {
+                    reply = generate(&self.shared, &request, &cancel) => reply,
+                    () = context.ct.cancelled() => {
+                        cancel.cancel();
+                        return Ok(text_result("cancelled", true));
+                    }
+                };
+                match reply {
                     Ok(reply) => Ok(text_result(reply, false)),
                     Err(e) => Ok(text_result(e.message, true)),
                 }

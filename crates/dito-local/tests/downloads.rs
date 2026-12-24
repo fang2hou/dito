@@ -123,11 +123,14 @@ async fn a_cut_connection_fails_then_resumes_from_the_partial_bytes() {
     r.srv.behavior(|b| b.cut_download_after = Some(100_000));
     r.mgr.start_download("a").unwrap();
     let failed = until(&r.mgr, "a", |s| matches!(s, ModelState::Failed { .. })).await;
-    let ModelState::Failed { done, total, .. } = failed else { unreachable!() };
+    let ModelState::Failed { error, done, total } = failed else { unreachable!() };
+    assert!(matches!(error, DlError::Network(_)), "{error}");
     assert_eq!(total, 300_000);
     assert!((100_000 - 16 * 1024..=100_000).contains(&done), "partial bytes kept: {done}");
 
     r.mgr.start_download("a").unwrap();
+    let ModelState::Downloading { done: kept, .. } = r.mgr.state("a") else { panic!("a retry shows at once") };
+    assert_eq!(kept, done);
     until(&r.mgr, "a", |s| *s == ModelState::Installed).await;
     let ranged = r
         .srv
@@ -144,8 +147,8 @@ async fn checksum_mismatch_discards_the_file_and_reports_failure() {
     let r = rig(&[("bad", 50_000, false)]).await;
     r.mgr.start_download("bad").unwrap();
     let s = until(&r.mgr, "bad", |s| matches!(s, ModelState::Failed { .. })).await;
-    let ModelState::Failed { message, .. } = s else { unreachable!() };
-    assert!(message.contains("checksum"), "{message}");
+    let ModelState::Failed { error, .. } = s else { unreachable!() };
+    assert_eq!(error, DlError::ChecksumMismatch);
     assert!(!r.mgr.model_dir("bad").join("m.bin").exists());
     assert!(!r.mgr.model_dir("bad").join("m.bin.part").exists());
 }
@@ -270,9 +273,9 @@ async fn cancel_in_another_instance_keeps_the_files_of_a_running_and_of_a_finish
     mgr.start_download("a").unwrap();
     until(&mgr, "a", |s| matches!(s, ModelState::Downloading { done, .. } if *done > 60_000)).await;
     waiting.start_download("a").unwrap();
-    // The state of an instance that waits for its turn does not change until the cancel reads the disk.
+    // An instance that waits for its turn does not know the bytes of the other one until the cancel reads the disk.
     tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(waiting.state("a"), ModelState::NotInstalled);
+    assert!(matches!(waiting.state("a"), ModelState::Downloading { done: 0, .. }));
     waiting.cancel("a");
     until(&waiting, "a", |s| matches!(s, ModelState::Paused { .. })).await;
     assert_eq!(files_in(&mgr.model_dir("a")), ["m.bin", "n.bin.part"]);
@@ -307,8 +310,8 @@ async fn missing_file_on_the_server_fails_with_http_404() {
     let mgr = ModelManager::with_catalog(cat, r.cfg.clone());
     mgr.start_download("a").unwrap();
     let s = until(&mgr, "a", |s| matches!(s, ModelState::Failed { .. })).await;
-    let ModelState::Failed { message, .. } = s else { unreachable!() };
-    assert!(message.contains("404"), "{message}");
+    let ModelState::Failed { error, .. } = s else { unreachable!() };
+    assert_eq!(error, DlError::Http(404));
 }
 
 struct FetchFixture {
@@ -460,8 +463,8 @@ async fn remote_manifest_cannot_bypass_compiled_checksum() {
 
     mgr.start_download("a").unwrap();
     let state = until(&mgr, "a", |s| matches!(s, ModelState::Failed { .. })).await;
-    let ModelState::Failed { message, .. } = state else { unreachable!() };
-    assert!(message.contains("checksum"), "{message}");
+    let ModelState::Failed { error, .. } = state else { unreachable!() };
+    assert_eq!(error, DlError::ChecksumMismatch);
     assert!(!mgr.model_dir("a").join("m.bin").exists());
 }
 

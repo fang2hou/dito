@@ -22,6 +22,8 @@ const LOG_REDRAW: std::time::Duration = std::time::Duration::from_millis(150);
 pub struct StatusPage {
     pub(super) st: Arc<AppState>,
     pub(super) checks: [TestState; 2],
+    /// A check that outlives the visit that started it has an old request here and is dropped.
+    check_requests: [ui::Requests; 2],
     pub(super) microphone_allowed: bool,
     pub(super) accessibility_allowed: bool,
     pub(super) system_audio: Status,
@@ -62,6 +64,7 @@ impl StatusPage {
             motion: ui::MotionScope::new(),
             st,
             checks: [TestState::Idle, TestState::Idle],
+            check_requests: Default::default(),
             microphone_allowed: true,
             accessibility_allowed: true,
             // The first reading lands before the page is shown; until then, report no problem.
@@ -85,9 +88,9 @@ impl StatusPage {
         }
         self.watch_log(cx);
         self.read();
-        if self.checks.iter().all(|check| *check == TestState::Idle) {
-            self.probe_providers(cx);
-        }
+        // The settings may have changed since the last visit, so its results say nothing about this one.
+        self.checks = [TestState::Idle, TestState::Idle];
+        self.probe_providers(cx);
         self.refresh = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(SAMPLE_EVERY).await;
@@ -143,13 +146,16 @@ impl StatusPage {
             return;
         }
         self.checks[idx] = TestState::Running;
+        let request = self.check_requests[idx].begin();
         cx.notify();
         let st = self.st.clone();
         cx.spawn(async move |this, cx| {
             let outcome = services::test_connection(st, role).await;
             let _ = this.update(cx, |t, cx| {
-                t.checks[role::index(role)] = outcome.into();
-                cx.notify();
+                if t.check_requests[idx].is_current(request) {
+                    t.checks[idx] = outcome.into();
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -244,5 +250,37 @@ impl StatusPage {
             card = card.child(self.step_row(c, cx, step));
         }
         card
+    }
+}
+
+#[cfg(all(test, feature = "screenshots"))]
+mod tests {
+    use super::TestState;
+    use crate::dev::test_app::wait_until;
+    use crate::settings::Page;
+    use crate::settings::shell::test_rig::SettingsRig;
+
+    #[test]
+    fn every_visit_checks_the_engines_again() {
+        let passed = |rig: &mut SettingsRig| {
+            rig.status(|page, _| page.checks.iter().all(|check| matches!(check, TestState::Ok(_))))
+        };
+        let mut rig = SettingsRig::open(Page::Status);
+        wait_until("the checks of the first visit pass", || passed(&mut rig));
+        rig.status(|page, _| page.checks = ["Auth", "Auth"].map(|line| TestState::Failed(line.into())));
+        rig.show(Page::Models);
+        rig.show(Page::Status);
+        wait_until("the checks of the second visit pass", || passed(&mut rig));
+    }
+
+    #[test]
+    fn a_check_of_an_earlier_visit_is_dropped() {
+        let mut rig = SettingsRig::open(Page::Status);
+        rig.status(|page, cx| {
+            let earlier = page.check_requests[0].begin();
+            page.set_active(false, cx);
+            page.set_active(true, cx);
+            assert!(!page.check_requests[0].is_current(earlier));
+        });
     }
 }

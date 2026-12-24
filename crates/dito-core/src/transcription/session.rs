@@ -1328,7 +1328,7 @@ mod tests {
     async fn a_paragraph_the_store_refuses_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("dito.db");
-        let store = Arc::new(Store::open(&path, 0).unwrap());
+        let store = Arc::new(Store::open(&path, || 0).unwrap());
         let full = "CREATE TRIGGER full BEFORE INSERT ON transcript_paragraphs
              BEGIN SELECT RAISE(FAIL, 'disk is full'); END;";
         rusqlite::Connection::open(&path).unwrap().execute_batch(full).unwrap();

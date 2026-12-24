@@ -118,13 +118,25 @@ impl FindWords {
     pub(super) fn is_open(&self) -> bool {
         !matches!(self.stage, Stage::Closed)
     }
+
+    /// Closes the dialog and stops a running search. What was entered goes with it: the inputs are emptied the next
+    /// time it opens, because that needs the window, which leaving the page does not have.
+    pub(super) fn end(&mut self) {
+        self.stage = Stage::Closed;
+        self.file = None;
+        self.prompt_copied = None;
+    }
 }
 
 impl WordbookPage {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let lang = self.st.cfg.get().general.lang();
-        self.find.text.update(cx, |s, cx| s.set_placeholder(lang.tr(Tr::WordbookFindTextHint), window, cx));
-        self.find.reply.update(cx, |s, cx| s.set_placeholder(lang.tr(Tr::WordbookFindAiHint), window, cx));
+        for (input, hint) in [(&self.find.text, Tr::WordbookFindTextHint), (&self.find.reply, Tr::WordbookFindAiHint)] {
+            input.update(cx, |s, cx| {
+                s.set_placeholder(lang.tr(hint), window, cx);
+                s.set_value("", window, cx);
+            });
+        }
         self.find.source = WordSource::Text;
         self.find.cloud_consent = false;
         self.find.error = None;
@@ -134,16 +146,11 @@ impl WordbookPage {
         cx.emit(ModalChanged);
     }
 
-    /// Whatever was entered or found goes with the dialog.
     pub(super) fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.find.is_open() {
             return;
         }
-        self.find.stage = Stage::Closed;
-        self.find.file = None;
-        self.find.prompt_copied = None;
-        self.find.text.update(cx, |s, cx| s.set_value("", window, cx));
-        self.find.reply.update(cx, |s, cx| s.set_value("", window, cx));
+        self.find.end();
         window.blur(cx);
         cx.emit(ModalChanged);
     }
@@ -434,19 +441,17 @@ impl WordbookPage {
                 }
             }),
         );
-        ui::render_with_scope(self.motion.handle(), || {
-            ui::confirm_dialog_with_header(
-                window,
-                &p,
-                DIALOG,
-                &self.find.focus,
-                header.into_any_element(),
-                content,
-                cancel,
-                confirm,
-                ui::ConfirmStyle::Standard,
-            )
-        })
+        ui::confirm_dialog_with_header(
+            window,
+            &p,
+            DIALOG,
+            &self.find.focus,
+            header.into_any_element(),
+            content,
+            cancel,
+            confirm,
+            ui::ConfirmStyle::Standard,
+        )
     }
 
     fn find_description(&self, c: &Ctx) -> AnyElement {

@@ -1,6 +1,6 @@
 use dito_core::factory::LocalBackend;
 use dito_core::health::EngineStatus;
-use dito_core::i18n::Tr;
+use dito_core::i18n::{Tr, fmt};
 use dito_core::secrets::Role;
 use dito_local::catalog::ModelSpec;
 use gpui_kit::prelude::*;
@@ -30,7 +30,7 @@ impl EngineLine {
             EngineStatus::Loading => Self { dot: p.warning_text, text: c.t(Tr::MenubarLoading), fg: p.warning_text },
             EngineStatus::Failed(reason) => Self {
                 dot: p.danger,
-                text: SharedString::from(format!("{}：{reason}", c.t(Tr::ModelsFailed))),
+                text: fmt::label_with_detail(c.lang, &c.t(Tr::ModelsFailed), reason).into(),
                 fg: if p.dark { p.danger } else { p.danger_text },
             },
             _ => Self { dot: p.model_meta, text: c.t(Tr::MenubarStopped), fg: p.model_meta },
