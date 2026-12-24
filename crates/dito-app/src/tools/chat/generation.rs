@@ -5,13 +5,15 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
 use dito_core::chat;
-use dito_core::config::{EngineConfig, Source};
+use dito_core::config::Source;
+use dito_core::error::{ErrorKind, ProviderError, ProviderResult};
 use dito_core::factory::LocalBackend;
 use dito_core::health::EngineStatus;
 
-use dito_core::provider::{ChatCancel, ChatRequest};
+use dito_core::provider::{ChatCancel, ChatRequest, TextModel};
 use dito_core::store::{Author, ChatMessageRow, MessageState, NewChatMessage, StoreError};
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::services;
 use crate::state::AppState;
@@ -86,24 +88,16 @@ impl Generation {
         let engine = st.cfg.get().chat_engine().into_owned();
         let loads = engine.source == Source::Local && st.local.status(&engine.local_model) != EngineStatus::Running;
         let ready = Arc::new(Mutex::new((!loads).then(Instant::now)));
-        let task = Job {
-            st: st.clone(),
-            engine,
-            message_id,
-            request,
-            buffer: buffer.clone(),
-            cancel: cancel.clone(),
-            ready: ready.clone(),
-        };
-        let (stop_wait, done_slot) = (stop.clone(), done.clone());
+        let job = Job { message_id, request, buffer: buffer.clone(), cancel: cancel.clone(), ready: ready.clone() };
+        let factory = st.factory.clone();
+        // A load of its own task goes on after a stop. Cut off with the reply, it would refuse the next message until
+        // it has wound down.
+        let model = st.rt.spawn(async move { factory.text_model_for(&engine).await });
+        let (store, stop_wait, done_slot) = (st.store.clone(), stop.clone(), done.clone());
         st.rt.spawn(async move {
-            let finished = task.run(&stop_wait).await;
-            let stored = task.st.store.finish_chat_message(
-                message_id,
-                &finished.content,
-                finished.state,
-                finished.error.as_deref(),
-            );
+            let finished = job.run(model, &stop_wait).await;
+            let stored =
+                store.finish_chat_message(message_id, &finished.content, finished.state, finished.error.as_deref());
             if let Err(e) = stored {
                 tracing::warn!("could not save a chat reply: {e}");
             }
@@ -143,6 +137,11 @@ impl Generation {
         })
     }
 
+    /// Makes the next [`Self::grown`] give the whole reply, for a page whose rows were read again.
+    pub fn rewind(&mut self) {
+        self.seen = 0;
+    }
+
     pub fn ready(&self) -> Option<Instant> {
         *lock(&self.ready)
     }
@@ -159,8 +158,6 @@ impl Drop for Generation {
 }
 
 struct Job {
-    st: Arc<AppState>,
-    engine: EngineConfig,
     message_id: i64,
     request: ChatRequest,
     buffer: Arc<Mutex<String>>,
@@ -169,18 +166,10 @@ struct Job {
 }
 
 impl Job {
-    async fn run(&self, stop: &Notify) -> Finished {
+    async fn run(&self, model: JoinHandle<ProviderResult<Arc<dyn TextModel>>>, stop: &Notify) -> Finished {
         let written = || lock(&self.buffer).clone();
-        let model = self.st.factory.text_model_for(&self.engine).await;
-        lock(&self.ready).get_or_insert_with(Instant::now);
-        let model = match model {
-            Ok(model) => model,
-            Err(e) => return failed(written(), &e.to_string()),
-        };
-        let buffer = self.buffer.clone();
-        let mut on_delta = move |piece: &str| lock(&buffer).push_str(piece);
         let reply = tokio::select! {
-            reply = model.chat(&self.request, &mut on_delta, &self.cancel) => Some(reply),
+            reply = self.reply(model) => Some(reply),
             () = stop.notified() => None,
         };
         tracing::debug!(target: "dito_trace", message = self.message_id, "chat reply ended");
@@ -193,8 +182,49 @@ impl Job {
             None => Finished { content: written(), state: MessageState::Stopped, error: None },
         }
     }
+
+    async fn reply(&self, model: JoinHandle<ProviderResult<Arc<dyn TextModel>>>) -> ProviderResult<String> {
+        let model = model.await.unwrap_or_else(|e| Err(ProviderError::new(ErrorKind::Other, e.to_string())));
+        lock(&self.ready).get_or_insert_with(Instant::now);
+        let mut on_delta = |piece: &str| lock(&self.buffer).push_str(piece);
+        model?.chat(&self.request, &mut on_delta, &self.cancel).await
+    }
 }
 
 fn failed(content: String, error: &str) -> Finished {
     Finished { content, state: MessageState::Failed, error: Some(error.to_owned()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use dito_core::provider::mock::MockTextModel;
+    use tokio::sync::oneshot;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn a_stop_while_the_model_loads_ends_the_reply_and_not_the_load() {
+        let job = Job {
+            message_id: 1,
+            request: ChatRequest::default(),
+            buffer: Arc::default(),
+            cancel: ChatCancel::default(),
+            ready: Arc::default(),
+        };
+        let (finish_load, load) = oneshot::channel::<()>();
+        let (loaded, is_loaded) = oneshot::channel();
+        let model = tokio::spawn(async move {
+            load.await.unwrap();
+            loaded.send(()).unwrap();
+            Ok(Arc::new(MockTextModel::default()) as Arc<dyn TextModel>)
+        });
+        let stop = Notify::new();
+        stop.notify_one();
+        let finished = tokio::time::timeout(Duration::from_secs(5), job.run(model, &stop)).await.expect("it stops");
+        assert_eq!((finished.state, finished.error), (MessageState::Stopped, None));
+        finish_load.send(()).expect("the load still runs");
+        is_loaded.await.expect("the load ends by itself");
+    }
 }

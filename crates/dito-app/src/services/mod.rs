@@ -26,7 +26,7 @@ pub use find_words::{WordSearchError, find_words};
 pub use history::{delete_history_entry, history_entry, polish_again, transcribe_again};
 pub use local_api::InstalledCatalog;
 pub use local_models::follow_local_models;
-pub use meeting_notes::notes_model_source;
+pub use meeting_notes::{ChatModelWatch, notes_model_source};
 pub use own_window_sink::{OwnWindowInserts, own_window_sink, serve_own_window_inserts};
 pub use queries::{
     StatsSnapshot, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot, wordbook_words,
