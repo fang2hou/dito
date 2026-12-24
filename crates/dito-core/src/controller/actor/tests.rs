@@ -449,7 +449,7 @@ struct RigOptions {
     detectors: bool,
     asr_status: Option<EngineStatus>,
     /// Takes the place of the rig's `MockTranscriber`.
-    speech: Option<Arc<SpanAsr>>,
+    speech: Option<Arc<dyn Transcriber>>,
     meeting: Option<tokio::sync::watch::Receiver<crate::transcription::TranscriptionStatus>>,
     /// Leading samples the recorder trims from a stopped recording, as on Bluetooth.
     lead_trimmed: usize,
@@ -924,6 +924,34 @@ async fn stop_during_processing_cancels_and_records_it() {
     assert_eq!(h[0].engines, default_labels(), "a run cancelled while processing still names its engines");
 }
 
+struct PanickingAsr;
+#[async_trait::async_trait]
+impl Transcriber for PanickingAsr {
+    async fn transcribe(&self, _: &AsrRequest<'_>) -> ProviderResult<Transcript> {
+        panic!("a scripted panic")
+    }
+}
+
+#[tokio::test]
+async fn a_dictation_whose_task_died_can_be_cancelled_and_keeps_its_recording() {
+    let r = rig(
+        MockTranscriber::new("unused"),
+        MockTextModel::default(),
+        RigOptions { speech: Some(Arc::new(PanickingAsr)), ..Default::default() },
+    );
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Transcribing).await;
+    settle().await;
+    r.h.send(Command::Cancel);
+    wait_for(&r.h, |s| *s == HudState::Hidden).await;
+    let rows = history_of(&r.store, 1).await;
+    assert_eq!(rows[0].kind, HistoryKind::Cancelled);
+    assert!(rows[0].audio_path.is_some());
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+}
+
 #[tokio::test]
 async fn auth_failure_shows_error_records_history_and_retry_succeeds() {
     let r = rig(
@@ -1013,6 +1041,46 @@ async fn in_hold_mode_releasing_the_key_during_delivery_drops_the_held_back_pres
     assert!(r.h.recording_started().is_none(), "a hold recording for a finished press would never end");
 }
 
+/// The outcome of a dictation during whose insertion `messages` arrive, and what the HUD shows after it.
+async fn press_during_delivery(mode: RecordMode, messages: &[Command]) -> Rig {
+    let mut r = rig(
+        MockTranscriber::new("make it shorter"),
+        MockTextModel::default(),
+        RigOptions { mode, gated_delivery: true, ..Default::default() },
+    );
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    r.delivery_started().await;
+    press(&r, messages);
+    r.release_delivery();
+    r
+}
+
+#[tokio::test]
+async fn a_command_press_during_delivery_starts_a_command_in_either_key_order() {
+    for mode in [RecordMode::Toggle, RecordMode::Hold] {
+        for down in [&[Command::CommandKeyDown][..], &[Command::KeyDownMayHandOver, Command::KeyToCommand]] {
+            let r = press_during_delivery(mode, down).await;
+            wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+            assert_eq!(r.h.run_kind(), RunKind::Command, "{mode:?} {down:?}");
+            assert_eq!(counts(&r), (2, 1), "the selection is read for the command");
+        }
+    }
+    let r = press_during_delivery(RecordMode::Toggle, &[Command::CommandKeyDown, Command::CommandToKey]).await;
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    assert_eq!(r.h.run_kind(), RunKind::Dictation);
+}
+
+#[tokio::test]
+async fn in_hold_mode_releasing_the_command_keys_during_delivery_drops_the_held_back_press() {
+    for messages in [SHIFT_FIRST, MODIFIER_FIRST] {
+        let r = press_during_delivery(RecordMode::Hold, messages).await;
+        wait_for(&r.h, |s| *s == HudState::Inserted).await;
+        settle().await;
+        assert_eq!(counts(&r), (1, 0), "{messages:?}");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn commands_during_delivery_cannot_change_its_outcome() {
     let mut r = rig(
@@ -1049,15 +1117,29 @@ async fn commands_during_delivery_cannot_change_its_outcome() {
 
 #[tokio::test]
 async fn no_speech_is_shown_but_not_recorded_as_a_failure() {
+    let r = rig(MockTranscriber::new("x"), MockTextModel::default(), RigOptions { tap: true, ..Default::default() });
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    say(&r, &[silence(1.)]);
+    r.h.send(Command::Finish);
+    let s = wait_for(&r.h, |s| matches!(s, HudState::Error { .. })).await;
+    assert!(matches!(s, HudState::Error { kind: ErrorKind::NoSpeech, .. }));
+    r.h.shut_down().await;
+    assert!(r.store.list_history(&HistoryFilter::default()).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_loud_recording_that_comes_back_without_text_is_kept() {
     let r = failing_rig(ErrorKind::NoSpeech);
     r.h.send(Command::KeyDown);
     r.h.send(Command::Finish);
     let s = wait_for(&r.h, |s| matches!(s, HudState::Error { .. })).await;
     assert!(matches!(s, HudState::Error { kind: ErrorKind::NoSpeech, .. }));
+    let rows = history_of(&r.store, 1).await;
+    assert_eq!(rows[0].kind, HistoryKind::Failed);
+    assert!(std::path::Path::new(rows[0].audio_path.as_ref().unwrap()).exists());
     r.h.send(Command::Retry);
     wait_for(&r.h, |s| *s == HudState::Inserted).await;
-    let rows = history_of(&r.store, 1).await;
-    assert_eq!(rows.iter().map(|e| e.kind).collect::<Vec<_>>(), [HistoryKind::Dictation]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1187,6 +1269,27 @@ async fn quitting_restores_music_while_the_microphone_is_still_opening() {
 
     drop(release);
     microphone.join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_microphone_that_blocks_leaves_the_worker_to_other_tasks() {
+    let r = simple_rig("x");
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    let opening = r.opening.clone();
+    let microphone = opening.lock().unwrap();
+    r.h.send(Command::Cancel);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while count(&r.aborts) == 0 {
+        assert!(Instant::now() < deadline, "the actor did not reach the microphone");
+        std::thread::yield_now();
+    }
+
+    let (ran, other_task) = std::sync::mpsc::channel();
+    tokio::spawn(async move { ran.send(()) });
+    let ran = other_task.recv_timeout(Duration::from_secs(5));
+    drop(microphone);
+    assert!(ran.is_ok(), "the only worker waits for the microphone");
 }
 
 #[tokio::test]

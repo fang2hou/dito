@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::{CancellationToken, DropGuard};
 use tracing::{Instrument, Span};
@@ -119,8 +120,8 @@ enum State {
     /// The text is being typed on the blocking pool and only `Msg::Delivered` leaves this state. Insertion cannot be
     /// cancelled, so commands are ignored except a key press, which waits for the outcome.
     Delivering {
-        /// The dictation shortcut went down meanwhile; in hold mode, releasing it again clears this.
-        key_down: bool,
+        /// The run whose shortcut went down meanwhile; in hold mode, releasing it again clears this.
+        pending: Option<Start>,
         /// A command's result went over the selection, which reads as `Replaced` instead of `Inserted`.
         replaced: bool,
         /// The command whose result is being delivered; its history row is written with the outcome.
@@ -159,8 +160,8 @@ impl CursorContextRead {
                 trace_log!(chars = context.as_ref().map(Surrounding::chars), "cursor context read");
                 context
             }
-            Ok(Err(error)) => {
-                tracing::warn!(operation = "read cursor context", %error, "continuing without cursor context");
+            Ok(Err(_)) => {
+                tracing::warn!(operation = "read cursor context", "continuing without cursor context");
                 None
             }
             Err(_) => {
@@ -224,15 +225,24 @@ pub fn spawn(deps: Deps) -> DictationHandle {
     tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             if let Msg::ShutDown(done) = m {
-                actor.end_run();
+                off_worker(|| actor.end_run());
                 actor.history.written().await;
                 let _ = done.send(());
                 break;
             }
-            actor.handle(m);
+            off_worker(|| actor.handle(m));
         }
     });
     DictationHandle::new(tx, hud_rx, run_kind_rx, started_rx, processing_rx, step_times_rx, mute)
+}
+
+/// Opening a microphone or reading a selection can block for seconds, so the worker first gives its other tasks away.
+/// Only a multi-threaded runtime has another worker to take them.
+fn off_worker<T>(work: impl FnOnce() -> T) -> T {
+    match Handle::current().runtime_flavor() {
+        RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
 }
 
 /// Wordbook words are a hint only: without them the dictation still runs.
@@ -365,7 +375,7 @@ impl Actor {
             (State::Listening { .. }, Command::Cancel) => self.cancel_listening(),
             (State::Listening { command: Some(_), .. }, Command::PolishSelection) => self.polish_selection(),
             (State::Listening { command: Some(_), .. }, Command::TypeInstruction) => self.type_instruction(),
-            (State::Processing { cancel, .. }, Command::Cancel | Command::Stop) => cancel.cancel(),
+            (State::Processing { .. }, Command::Cancel | Command::Stop) => self.cancel_processing(),
             (State::Command(_), Command::Cancel | Command::Stop | Command::Dismiss) => self.close_command(),
             (State::Command(_), Command::SubmitInstruction(text)) => self.submit_instruction(text),
             (State::Command(_), Command::SubmitText(text)) => self.submit_text(text),
@@ -381,11 +391,24 @@ impl Actor {
             (State::Showing { .. }, Command::Dismiss | Command::Cancel) => self.go_idle(),
             // Insertion cannot be cancelled and a partial one is never retried, so every command but a key press is
             // ignored. One press is kept and starts listening once the outcome is shown.
-            (State::Delivering { .. }, Command::KeyDown) => self.hold_pending_press(true),
+            (State::Delivering { .. }, Command::KeyDown) => self.hold_pending_press(Some(Start::Dictation)),
+            (State::Delivering { .. }, Command::CommandKeyDown) => self.hold_pending_press(Some(Start::Command)),
+            // The held press turned out to be the other shortcut's, as during a recording.
+            (State::Delivering { pending: Some(Start::Dictation), .. }, Command::KeyToCommand) => {
+                self.hold_pending_press(Some(Start::Command))
+            }
+            (State::Delivering { pending: Some(Start::Command), .. }, Command::CommandToKey) => {
+                self.hold_pending_press(Some(Start::Dictation))
+            }
             // Hold mode ends a recording on release, so a press that is already over must not start one.
-            (State::Delivering { .. }, Command::KeyUp) if mode == RecordMode::Hold => self.hold_pending_press(false),
+            (State::Delivering { pending: Some(Start::Dictation), .. }, Command::KeyUp)
+            | (State::Delivering { pending: Some(Start::Command), .. }, Command::CommandKeyUp)
+                if mode == RecordMode::Hold =>
+            {
+                self.hold_pending_press(None)
+            }
             // A cancel cannot stop the insertion, but it withdraws a press made during it.
-            (State::Delivering { .. }, Command::Cancel | Command::ChordAbort) => self.hold_pending_press(false),
+            (State::Delivering { .. }, Command::Cancel | Command::ChordAbort) => self.hold_pending_press(None),
             _ => {}
         }
     }
@@ -397,10 +420,7 @@ impl Actor {
         let _entered = span.enter();
         match &mut self.state {
             State::Listening { .. } => self.cancel_listening(),
-            State::Processing { cancel, .. } => {
-                cancel.cancel();
-                self.done(Err(PipelineError::Cancelled));
-            }
+            State::Processing { .. } => self.cancel_processing(),
             State::Command(_) => self.close_command(),
             State::Delivering { run, .. } => {
                 if let Some(run) = run.take() {
@@ -411,9 +431,16 @@ impl Actor {
         }
     }
 
-    fn hold_pending_press(&mut self, down: bool) {
-        if let State::Delivering { key_down, .. } = &mut self.state {
-            *key_down = down;
+    /// Ends the run at once instead of waiting for its task to report back: a task that died never does.
+    fn cancel_processing(&mut self) {
+        let State::Processing { cancel, .. } = &self.state else { return };
+        cancel.cancel();
+        self.done(Err(PipelineError::Cancelled));
+    }
+
+    fn hold_pending_press(&mut self, start: Option<Start>) {
+        if let State::Delivering { pending, .. } = &mut self.state {
+            *pending = start;
         }
     }
 
@@ -759,22 +786,23 @@ impl Actor {
         let (tx, epoch) = (self.tx.clone(), self.epoch);
         tokio::spawn(
             async move {
-                // A panicking sink must not leave the actor waiting for a result that never comes.
+                // A panicking sink must not leave the actor waiting for a result that never comes. The error quotes the
+                // panic, which can hold the text, so it is not logged (ADR-0008).
                 let delivery = inserting.await.unwrap_or_else(|error| {
-                    tracing::warn!(operation = "deliver text", %error, "insertion task failed");
+                    tracing::warn!(operation = "deliver text", "insertion task failed");
                     Delivery::Failed(error.to_string())
                 });
                 let _ = tx.send(Msg::Delivered(epoch, delivery));
             }
             .instrument(span),
         );
-        self.state = State::Delivering { key_down: false, replaced, run };
+        self.state = State::Delivering { pending: None, replaced, run };
     }
 
     /// Starts the recording whose key press was held back during the insertion.
     fn delivered(&mut self, delivery: Delivery) {
-        let State::Delivering { key_down, replaced, run } = &mut self.state else { return };
-        let (key_down, replaced, run) = (*key_down, *replaced, run.take());
+        let State::Delivering { pending, replaced, run } = &mut self.state else { return };
+        let (pending, replaced, run) = (pending.take(), *replaced, run.take());
         trace_log!(delivery = ?delivery, "delivery finished");
         if let Some(run) = run {
             self.finish_delivered_command(run, &delivery, replaced);
@@ -785,9 +813,9 @@ impl Actor {
             Delivery::Copied => self.show_outcome(HudState::Copied, COPIED_FLASH),
             Delivery::Failed(detail) => self.show_error(ErrorKind::Other, detail, ErrorAction::CloseOnly, None),
         }
-        if key_down {
+        if let Some(start) = pending {
             let mode = self.deps.config.get().general.record_mode;
-            self.start_listening(mode, Start::Dictation);
+            self.start_listening(mode, start);
         }
     }
 
@@ -799,7 +827,8 @@ impl Actor {
     }
 
     fn fail(&mut self, meta: Meta, clip: Arc<AudioClip>, labels: &EngineLabels, e: ProviderError) {
-        if e.kind != ErrorKind::NoSpeech {
+        // Only a silent or very short clip leaves nothing behind (ADR-0003).
+        if e.kind != ErrorKind::NoSpeech || !clip.is_effectively_silent() {
             self.record_history(&meta, &clip, labels, HistoryKind::Failed, None, Some(e.to_string()));
         }
         let action = match e.kind {
