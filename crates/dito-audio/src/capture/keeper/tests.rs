@@ -16,6 +16,8 @@ enum Does {
     /// Delivers the words, and exact zeros in a pause.
     Gated,
     Zeros,
+    /// Makes one noise when it opens, then only zeros.
+    Clicks,
     MutedZeros,
     /// Stays open without callbacks.
     Stalls,
@@ -29,12 +31,14 @@ struct Device {
     does: Does,
     /// How many blocks it is behind.
     delay: usize,
+    opens_in: Duration,
 }
 
 struct Stream {
     name: &'static str,
     feed: Arc<Feed>,
     ended: Ended,
+    opened: Instant,
     open: Weak<()>,
 }
 
@@ -109,7 +113,8 @@ impl Room {
     fn block(&mut self, word: f32) {
         self.spoken.push(word);
         for stream in self.streams.borrow().iter() {
-            if stream.open.upgrade().is_none() || stream.ended.lock().unwrap().is_some() {
+            let is_open = stream.opened <= self.now && stream.open.upgrade().is_some();
+            if !is_open || stream.ended.lock().unwrap().is_some() {
                 continue;
             }
             let devices = self.devices.borrow();
@@ -117,8 +122,9 @@ impl Room {
             let word = self.spoken.len().checked_sub(1 + device.delay).map_or(0.0, |heard| self.spoken[heard]);
             let sample = match device.does {
                 Does::Works if word == 0.0 => NOISE,
+                Does::Clicks if stream.feed.blocks().sounding == 0 => NOISE,
                 Does::Works | Does::Gated => word,
-                Does::Zeros | Does::MutedZeros => 0.0,
+                Does::Zeros | Does::Clicks | Does::MutedZeros => 0.0,
                 Does::Stalls | Does::Refuses => continue,
             };
             stream.feed.push(&[sample], sample, sample != 0.0, &self.buffer);
@@ -127,7 +133,9 @@ impl Room {
         while self.now >= self.due {
             let mut open = open(&self.capture, &self.devices, &self.streams, self.now);
             let announce = |name: &str| self.announced.borrow_mut().push(name.to_string());
-            self.due += self.keeper.step(self.now, &mut open, &announce);
+            let wait = self.keeper.step(self.now, &mut open, &announce);
+            let returned = self.streams.borrow().last().map_or(self.due, |stream| stream.opened.max(self.due));
+            self.due = returned + wait;
         }
     }
 
@@ -170,15 +178,15 @@ fn open<'a>(
             return Err(NotOpened::Refused(name, RecorderError::NoInputDevice));
         }
         let (stream, feed, ended) = (Rc::new(()), Arc::<Feed>::default(), Ended::default());
-        let (open, name_of) = (Rc::downgrade(&stream), device.name);
-        streams.borrow_mut().push(Stream { name: name_of, feed: feed.clone(), ended: ended.clone(), open });
+        let (open, name_of, opened) = (Rc::downgrade(&stream), device.name, now + device.opens_in);
+        streams.borrow_mut().push(Stream { name: name_of, feed: feed.clone(), ended: ended.clone(), opened, open });
         let all = devices.clone();
         Ok(OpenMicrophone {
             name,
             bluetooth: name_of == AIRPODS,
             feed,
             ended,
-            watch: Watch::new(now, opening),
+            watch: Watch::new(opened, opening),
             zeros_mean_dead: name_of != "Yeti",
             is_muted: Box::new(move || {
                 all.borrow().iter().any(|device| device.name == name_of && device.does == Does::MutedZeros)
@@ -189,11 +197,11 @@ fn open<'a>(
 }
 
 fn airpods(does: Does) -> Device {
-    Device { name: AIRPODS, auto: false, does, delay: 2 }
+    Device { name: AIRPODS, auto: false, does, delay: 2, opens_in: Duration::ZERO }
 }
 
 fn wired(name: &'static str, does: Does) -> Device {
-    Device { name, auto: true, does, delay: 0 }
+    Device { name, auto: true, does, delay: 0, opens_in: Duration::ZERO }
 }
 
 /// Every word once and in order, except the last ones, which the headset had not delivered yet.
@@ -226,7 +234,8 @@ fn no_word_is_lost_or_doubled_around_a_pause_that_a_headset_fills_with_zeros() {
 
 #[test]
 fn a_headset_that_sends_zeros_in_a_pause_is_never_closed_when_no_other_microphone_sounds() {
-    for others in [vec![], vec![wired(BUILT_IN, Does::Zeros)], vec![wired(BUILT_IN, Does::Refuses)]] {
+    let others = [Does::Zeros, Does::Clicks, Does::Refuses].map(|does| vec![wired(BUILT_IN, does)]);
+    for others in others.into_iter().chain([vec![]]) {
         let mut room = Room::new(std::iter::once(airpods(Does::Gated)).chain(others).collect());
         for _ in 0..3 {
             room.speak(1_000);
@@ -244,7 +253,7 @@ fn a_headset_that_sends_zeros_in_a_pause_is_never_closed_when_no_other_microphon
 fn a_dead_microphone_that_is_still_listed_gives_way_to_another_allowed_one() {
     // Two of the words were still on their way from the headset.
     for (dead, missing) in [(Does::Zeros, 24), (Does::Stalls, 12)] {
-        let iphone = Device { name: "iPhone", auto: false, does: Does::Works, delay: 0 };
+        let iphone = Device { auto: false, ..wired("iPhone", Does::Works) };
         let mut room = Room::new(vec![airpods(Does::Works), iphone, wired(BUILT_IN, Does::Works)]);
         room.speak(3_000);
         room.set(AIRPODS, dead);
@@ -320,6 +329,19 @@ fn a_mute_is_respected_and_ends_a_change_that_has_begun() {
 }
 
 #[test]
+fn what_is_said_after_a_mute_right_before_the_end_is_not_recorded() {
+    let mut room = Room::new(vec![airpods(Does::Works), wired(BUILT_IN, Does::Works)]);
+    room.speak(1_000);
+    room.set(AIRPODS, Does::Zeros);
+    room.pause(2_200);
+    assert_eq!(room.open_now(), [AIRPODS, BUILT_IN]);
+    room.due += LOOK;
+    room.set(AIRPODS, Does::MutedZeros);
+    room.speak(100);
+    assert_eq!(room.finish().0.len(), 8, "2 words were on their way");
+}
+
+#[test]
 fn a_lost_microphone_that_stays_listed_but_refuses_to_open_gives_way_after_a_second() {
     let mut room = Room::new(vec![airpods(Does::Works), wired(BUILT_IN, Does::Works)]);
     room.speak(1_000);
@@ -346,14 +368,30 @@ fn a_microphone_that_refuses_to_open_does_not_hide_the_next_one() {
 
 #[test]
 fn a_silent_microphone_beside_the_current_one_does_not_hide_the_next_one() {
-    let silent = wired(BUILT_IN, Does::Zeros);
-    let mut room = Room::new(vec![airpods(Does::Works), silent, wired("C922", Does::Works)]);
+    for silent in [Does::Zeros, Does::Clicks] {
+        let mut room = Room::new(vec![airpods(Does::Works), wired(BUILT_IN, silent), wired("C922", Does::Works)]);
+        room.speak(1_000);
+        room.set(AIRPODS, Does::Zeros);
+        room.speak(6_000);
+        assert_eq!(room.opened(), [AIRPODS, BUILT_IN, "C922"]);
+        assert_eq!(room.open_now(), ["C922"]);
+        assert_eq!(room.announced(), ["C922"]);
+    }
+}
+
+#[test]
+fn the_time_a_microphone_takes_to_open_does_not_shorten_its_time_to_sound() {
+    let slow = Device { opens_in: Duration::from_millis(1_500), ..wired(BUILT_IN, Does::Zeros) };
+    let mut room = Room::new(vec![airpods(Does::Works), slow]);
     room.speak(1_000);
     room.set(AIRPODS, Does::Zeros);
-    room.speak(6_000);
-    assert_eq!(room.opened(), [AIRPODS, BUILT_IN, "C922"]);
-    assert_eq!(room.open_now(), ["C922"]);
-    assert_eq!(room.announced(), ["C922"]);
+    room.speak(2_000);
+    assert_eq!(room.opened(), [AIRPODS, BUILT_IN], "it is opening");
+    room.speak(1_500 + 600);
+    room.set(BUILT_IN, Does::Works);
+    room.speak(1_000);
+    assert_eq!(room.opened(), [AIRPODS, BUILT_IN], "opened once");
+    assert_eq!(room.open_now(), [BUILT_IN]);
 }
 
 #[test]

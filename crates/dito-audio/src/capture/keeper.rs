@@ -4,9 +4,9 @@
 //! - A microphone feeds it from its opening until it is lost or another one takes over.
 //! - One that is lost (Core Audio stopped it, or its callbacks stopped) is closed at once, and the next one opened feeds.
 //! - One that still calls back but delivers only exact zeros goes on feeding while the next one is opened beside it. The
-//!   audio of that one is held back from its first sound on. If the first sounds again before `TAKE_OVER` has passed,
-//!   the held audio is thrown away: the first has it all. Otherwise it is added in one piece, and from then on only the
-//!   new one feeds; the first had delivered nothing but zeros since.
+//!   audio of that one is held back from its first sound on. If the first sounds again, the held audio is thrown away:
+//!   the first has it all. If the new one still sounds after `TAKE_OVER`, the held audio is added in one piece, and from
+//!   then on only the new one feeds; the first had delivered nothing but zeros since.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
@@ -51,7 +51,6 @@ type Open<'a, S> = dyn FnMut(&[String], Duration) -> Result<OpenMicrophone<S>, N
 
 struct Beside<S> {
     microphone: OpenMicrophone<S>,
-    opened: Instant,
     sounding_since: Option<Instant>,
 }
 
@@ -148,7 +147,9 @@ impl<S> Keeper<S> {
 
     /// The recording ends: what a new microphone has heard since the current one went quiet belongs to it.
     fn finish(self) {
-        if let (Some(current), Some(beside)) = (&self.current, &self.beside) {
+        if let (Some(current), Some(beside)) = (&self.current, &self.beside)
+            && !(current.is_muted)()
+        {
             beside.microphone.feed.take_over(&current.feed, current.watch.seen(), &self.buffer);
         }
     }
@@ -230,14 +231,17 @@ impl<S> Keeper<S> {
             }
             return None;
         };
-        if beside.sounding_since.is_none() && beside.microphone.feed.blocks().sounding > 0 {
-            beside.sounding_since = Some(now);
+        let (blocks, before) = (beside.microphone.feed.blocks(), beside.microphone.watch.seen());
+        let sounds = blocks.sounding != before.sounding;
+        if sounds {
+            beside.sounding_since.get_or_insert(now);
         }
+        let delivery = beside.microphone.watch.look(now, blocks, true, || false);
         match beside.sounding_since {
-            Some(since) if now - since >= TAKE_OVER => {
+            Some(since) if sounds && now - since >= TAKE_OVER => {
                 return beside.microphone.feed.take_over(current, quiet, &self.buffer).then_some(beside.microphone);
             }
-            None if now - beside.opened >= self.opening => self.dead.push(beside.microphone.name),
+            _ if matches!(delivery, Delivery::Dead(_)) => self.dead.push(beside.microphone.name),
             _ => self.beside = Some(beside),
         }
         None
@@ -248,7 +252,7 @@ impl<S> Keeper<S> {
         match open(&skip, self.opening) {
             Ok(microphone) => {
                 tracing::info!("{} delivers only zeros, {} is opened beside it", self.name, microphone.name);
-                self.beside = Some(Beside { microphone, opened: now, sounding_since: None });
+                self.beside = Some(Beside { microphone, sounding_since: None });
             }
             Err(NotOpened::Refused(name, _)) => {
                 self.dead.push(name);
