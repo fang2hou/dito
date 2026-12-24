@@ -426,6 +426,9 @@ history.hide_original = { ja = "原文を閉じる", en = "Hide original", zh = 
 history.original = { ja = "原文", en = "Original", zh = "原文", zh_hant = "原文", ko = "원본", mn = "Эх текст", fr = "Original" }
 history.transcribe_again = { ja = "再認識", en = "Transcribe again", zh = "重新识别", zh_hant = "重新辨識", ko = "다시 인식", mn = "Дахин таних", fr = "Retranscrire" }
 history.polish_again = { ja = "再整形", en = "Polish again", zh = "重新润色", zh_hant = "重新潤飾", ko = "다시 다듬기", mn = "Дахин найруулах", fr = "Polir à nouveau" }
+history.not_polished = { ja = "整形できなかったため、原文のままです", en = "Not polished, so this is the original", zh = "未能润色，这里是原文", zh_hant = "無法潤飾，這裡是原文", ko = "다듬지 못해 원본 그대로입니다", mn = "Найруулж чадаагүй тул эх текстээр үлдлээ", fr = "Non poli, voici donc l’original" }
+history.polish_again_failed = { ja = "再整形できなかったため、前の文章のままです", en = "Could not polish again, so the previous text is kept", zh = "未能重新润色，保留了之前的文字", zh_hant = "無法重新潤飾，保留了之前的文字", ko = "다시 다듬지 못해 이전 텍스트를 유지합니다", mn = "Дахин найруулж чадаагүй тул өмнөх текст хэвээр үлдлээ", fr = "Nouveau polissage impossible, le texte précédent est conservé" }
+history.reason_model_not_ready = { ja = "モデルが未ダウンロードか停止中です", en = "The model is not downloaded or not running", zh = "模型未下载或未运行", zh_hant = "模型尚未下載或未執行", ko = "모델이 다운로드되지 않았거나 중지되어 있습니다", mn = "Загвар татагдаагүй эсвэл зогссон байна", fr = "Le modèle n’est pas téléchargé ou est arrêté" }
 history.copy_original = { ja = "原文をコピー", en = "Copy original", zh = "复制原文", zh_hant = "拷貝原文", ko = "원본 복사", mn = "Эх текстийг хуулах", fr = "Copier l'original" }
 history.play_audio = { ja = "音声を再生", en = "Play audio", zh = "播放音频", zh_hant = "播放音訊", ko = "오디오 재생", mn = "Аудиог тоглуулах", fr = "Lire l'audio" }
 history.retry = { ja = "再試行", en = "Retry", zh = "重试", zh_hant = "重試", ko = "다시 시도", mn = "Дахин оролдох", fr = "Réessayer" }
@@ -493,6 +496,8 @@ hud.stop = { ja = "中止", en = "Stop", zh = "中止", zh_hant = "中止", ko =
 hud.finish = { ja = "録音を完了", en = "Finish recording", zh = "完成录音", zh_hant = "完成錄音", ko = "녹음 완료", mn = "Бичлэгийг дуусгах", fr = "Terminer l'enregistrement" }
 hud.cancel = { ja = "録音を取り消し", en = "Cancel recording", zh = "取消录音", zh_hant = "取消錄音", ko = "녹음 취소", mn = "Бичлэгийг цуцлах", fr = "Annuler l'enregistrement" }
 hud.copied = { ja = "コピーした！", en = "Copied!", zh = "已复制！", zh_hant = "已拷貝！", ko = "복사되었습니다!", mn = "Хуулсан!", fr = "Copié !" }
+hud.not_polished = { ja = "原文のまま", en = "Not polished", zh = "未润色", zh_hant = "未潤飾", ko = "원본 그대로", mn = "Эх текст", fr = "Non poli" }
+hud.not_polished_copied = { ja = "原文コピー済み", en = "Original copied", zh = "已复制原文", zh_hant = "已拷貝原文", ko = "원본 복사됨", mn = "Эх текст хуулсан", fr = "Original copié" }
 hud.close = { ja = "閉じる", en = "Close", zh = "关闭", zh_hant = "關閉", ko = "닫기", mn = "Хаах", fr = "Fermer" }
 hud.retry = { ja = "再試行", en = "Retry", zh = "重试", zh_hant = "重試", ko = "다시 시도", mn = "Дахин оролдох", fr = "Réessayer" }
 hud.open_settings = { ja = "設定を開く", en = "Open settings", zh = "打开设置", zh_hant = "開啟設定", ko = "설정 열기", mn = "Тохиргоог нээх", fr = "Ouvrir les réglages" }
@@ -989,6 +994,15 @@ zh_hant = "將刪除「{name}」及其 API 金鑰。"
 ko = "“{name}” 설정과 API 키를 삭제합니다."
 mn = "“{name}” болон түүний API түлхүүрийг устгана."
 fr = "Supprime « {name} » et sa clé API."
+
+[fmt.history_with_reason]
+ja = "{message}（{reason}）"
+en = "{message} ({reason})"
+zh = "{message}（{reason}）"
+zh_hant = "{message}（{reason}）"
+ko = "{message}({reason})"
+mn = "{message} ({reason})"
+fr = "{message} ({reason})"
 
 [fmt.updater_version_available]
 ja = "v{version} が利用可能です"

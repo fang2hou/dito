@@ -6,9 +6,9 @@ use gpui_kit::*;
 
 use super::day_list::HistoryRow;
 use super::disclosure::Disclosure;
-use super::page::HistoryPage;
+use super::page::{HistoryPage, Job};
+use super::polish_failure;
 use crate::assets::Ic;
-use crate::services;
 use crate::settings::Ctx;
 use crate::theme::Tint;
 use crate::ui::{self, BtnKind, Cb, MenuItem, MenuTone, cbk, text};
@@ -39,13 +39,13 @@ impl HistoryPage {
                 icon: Some(Ic::Mic),
                 label: c.t(Tr::HistoryTranscribeAgain),
                 tone: MenuTone::Default,
-                on_click: wrap(cx, Box::new(move |t, cx| t.run_job(id, cx, services::transcribe_again))),
+                on_click: wrap(cx, Box::new(move |t, cx| t.run_job(id, Job::Transcribe, cx))),
             });
             items.push(MenuItem {
                 icon: Some(Ic::Sparkles),
                 label: c.t(Tr::HistoryPolishAgain),
                 tone: MenuTone::Default,
-                on_click: wrap(cx, Box::new(move |t, cx| t.run_job(id, cx, services::polish_again))),
+                on_click: wrap(cx, Box::new(move |t, cx| t.run_job(id, Job::Polish, cx))),
             });
             let raw = e.raw.clone();
             items.push(MenuItem {
@@ -172,11 +172,24 @@ impl HistoryPage {
         let id = e.id;
         let RowParts { mut meta, mut body, mut actions } = parts;
         meta = meta.child(ui::tag(p, e.target.clone(), Tint::Blue));
-        body = body.child(text(e.final_text.clone(), 14., FontWeight::NORMAL, p.text).line_height(relative(1.6)));
+        body = body
+            .gap(px(0.))
+            .child(text(e.final_text.clone(), 14., FontWeight::NORMAL, p.text).line_height(relative(1.6)));
+        let failure = self.polish_failure(c.lang, e);
+        let polishing = self.busy.get(&id) == Some(&Job::Polish);
+        if let Some(line) = failure.clone().filter(|_| !polishing) {
+            body = body.child(
+                div().pt(px(10.)).child(text(line, 12., FontWeight::NORMAL, p.muted).line_height(relative(1.5))),
+            );
+        }
+        if failure.is_some() || polishing {
+            let label = c.t(Tr::HistoryPolishAgain);
+            actions = actions.child(self.job_button(c, cx, id, label, Ic::Sparkles, Job::Polish));
+        }
         if expandable(e) {
             let lines = vec![(c.t(Tr::HistoryOriginal), e.raw.clone())];
             let (p, open) = (*p, self.expanded.contains(&id));
-            body = body.gap(px(0.)).child(Disclosure { id, lines, min_label_width: 0., p, open });
+            body = body.child(Disclosure { id, lines, min_label_width: 0., p, open });
         }
         let t = e.final_text.clone();
         actions = actions.child(ui::copy_button(
@@ -197,7 +210,8 @@ impl HistoryPage {
             p.muted,
         ));
         body = body.child(text(c.t(Tr::HistoryCancelled), 14., FontWeight::NORMAL, p.muted));
-        actions = actions.child(self.retry_button(c, cx, e.id, c.t(Tr::HistoryTranscribeAgain), Ic::Mic));
+        actions =
+            actions.child(self.job_button(c, cx, e.id, c.t(Tr::HistoryTranscribeAgain), Ic::Mic, Job::Transcribe));
         RowParts { meta, body, actions }
     }
 
@@ -206,14 +220,34 @@ impl HistoryPage {
         let RowParts { mut meta, mut body, mut actions } = parts;
         meta = meta.child(ui::tag(p, c.t(Tr::ModelsFailed), Tint::Danger));
         body = body.child(text(e.error.clone().unwrap_or_default(), 14., FontWeight::NORMAL, p.muted));
-        actions = actions.child(self.retry_button(c, cx, e.id, c.t(Tr::HistoryRetry), Ic::Refresh));
+        actions = actions.child(self.job_button(c, cx, e.id, c.t(Tr::HistoryRetry), Ic::Refresh, Job::Transcribe));
         RowParts { meta, body, actions }
     }
 
-    fn retry_button(&self, c: &Ctx, cx: &mut Context<Self>, id: i64, label: SharedString, icon: Ic) -> AnyElement {
+    /// The line under a dictation whose text could not be polished, or could not be polished again.
+    pub(super) fn polish_failure(&self, lang: Lang, e: &HistoryRow) -> Option<SharedString> {
+        match self.polish_again_failed.get(&e.id) {
+            Some(reason) => Some(polish_failure::line(lang, Tr::HistoryPolishAgainFailed, *reason).into()),
+            None => e.not_polished.clone(),
+        }
+    }
+
+    fn job_button(
+        &self,
+        c: &Ctx,
+        cx: &mut Context<Self>,
+        id: i64,
+        label: SharedString,
+        icon: Ic,
+        job: Job,
+    ) -> AnyElement {
         let p = &c.p;
-        if self.busy.contains(&id) {
-            return text(c.t(Tr::MenubarWorking), 13., FontWeight::NORMAL, p.muted).into_any_element();
+        if let Some(running) = self.busy.get(&id) {
+            let working = match running {
+                Job::Transcribe => Tr::MenubarWorking,
+                Job::Polish => Tr::HudPolishing,
+            };
+            return text(c.t(working), 13., FontWeight::NORMAL, p.muted).into_any_element();
         }
         ui::button(
             ElementId::from(("retry", id as u64)),
@@ -221,7 +255,7 @@ impl HistoryPage {
             &label,
             BtnKind::Secondary,
             Some(icon),
-            cbk(cx, move |t: &mut Self, _, cx| t.run_job(id, cx, services::transcribe_again)),
+            cbk(cx, move |t: &mut Self, _, cx| t.run_job(id, job, cx)),
         )
         .into_any_element()
     }

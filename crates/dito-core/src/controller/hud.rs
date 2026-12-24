@@ -44,6 +44,10 @@ pub enum HudState {
     Polishing,
     Inserted,
     Copied,
+    /// Polishing failed and the original text was inserted (`design:hud/states/not-polished`).
+    NotPolished,
+    /// As `NotPolished`, with the original text on the clipboard instead.
+    NotPolishedCopied,
     Error {
         kind: ErrorKind,
         detail: String,

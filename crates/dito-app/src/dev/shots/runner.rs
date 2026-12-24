@@ -38,6 +38,7 @@ const GROUPS: &[ShotGroup] = &[
     opt_in("promptmotion", |st, dir, cx| Box::pin(pages::prompt_motion_shots(st, dir, cx))),
     opt_in("promptediting", |st, dir, cx| Box::pin(pages::prompt_editing_shots(st, dir, cx))),
     opt_in("prompts", |st, dir, cx| Box::pin(pages::prompt_shots(st, dir, cx))),
+    opt_in("notpolished", |st, dir, cx| Box::pin(super::history::not_polished_shots(st, dir, cx))),
     default_group("tools", |st, dir, cx| Box::pin(pages::tools_shots(st, dir, cx))),
     opt_in("localapi", |st, dir, cx| Box::pin(local_api::local_api_shots(st, dir, cx))),
     opt_in("chat", |st, dir, cx| Box::pin(super::chat::run(st, dir, cx))),

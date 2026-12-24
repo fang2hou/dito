@@ -39,6 +39,10 @@ impl Settings {
         self.prompts.update(cx, |p, cx| p.preview(case, window, cx));
     }
 
+    pub fn preview_polish_again(&self, id: i64, cx: &mut Context<Self>) {
+        self.history.update(cx, |history, cx| history.preview_polish_again(id, cx));
+    }
+
     pub fn probe_wordbook(&self, case: &str, arg: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.wordbook.update(cx, |d, cx| d.probe(case, arg, window, cx));
     }

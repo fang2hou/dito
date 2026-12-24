@@ -7,6 +7,7 @@ use gpui_kit::*;
 use crate::hud::Scale;
 use crate::hud::buttons;
 use crate::hud::capsule::{CAPSULE_H, Capsule, Wave};
+use crate::hud::outcome_icon::Outcome;
 use crate::hud::timing::{COPY_FADE_S, COPY_HOLD_END, OUTCOME_FADE_S, OUTCOME_HOLD_END, OUTCOME_ICON_DELAY};
 use crate::theme::Palette;
 use crate::ui::{Motion, ease};
@@ -43,10 +44,11 @@ impl HudView {
         if matches!(self.state, HudState::Answer { .. } | HudState::Confirm { .. }) {
             return div().id("hud-capsule").h(crate::hud::px(CAPSULE_H));
         }
-        let terminal = matches!(self.state, HudState::Inserted | HudState::Replaced | HudState::Copied);
+        let outcome = Outcome::of(&self.state);
+        let terminal = outcome.is_some();
         let mut cap = self.layers(&p, clock, terminal, cx);
         if terminal && self.freeze.is_none() {
-            let (hold_end, fade) = if matches!(self.state, HudState::Copied) {
+            let (hold_end, fade) = if outcome == Some(Outcome::Copied) {
                 (COPY_HOLD_END, COPY_FADE_S)
             } else {
                 (OUTCOME_HOLD_END, OUTCOME_FADE_S)

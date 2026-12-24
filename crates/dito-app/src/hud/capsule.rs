@@ -173,7 +173,27 @@ impl Capsule {
             HudState::Replaced => {
                 cap.justify_center().child(outcome_icon::draw(Outcome::Inserted, outcome_t, motion, scale))
             }
-            HudState::Copied => cap.child(copied_row(lang, scale, motion, w, height, outcome_t)),
+            HudState::Copied => {
+                cap.child(outcome_row(Outcome::Copied, lang.tr(Tr::HudCopied), scale, motion, w, height, outcome_t))
+            }
+            HudState::NotPolished => cap.child(outcome_row(
+                Outcome::Inserted,
+                lang.tr(Tr::HudNotPolished),
+                scale,
+                motion,
+                w,
+                height,
+                outcome_t,
+            )),
+            HudState::NotPolishedCopied => cap.child(outcome_row(
+                Outcome::Copied,
+                lang.tr(Tr::HudNotPolishedCopied),
+                scale,
+                motion,
+                w,
+                height,
+                outcome_t,
+            )),
             HudState::NotRecognized => cap.justify_center().child(scaled_label(
                 lang.tr(Tr::HudNotRecognized),
                 12.,
@@ -208,9 +228,9 @@ impl Capsule {
 /// Red ink), never solid Red. The not-recognized notice is neutral: the `sub` surface and the usual border.
 fn surface_colors(state: &HudState, p: &Palette, command: bool) -> (Hsla, f32, Hsla) {
     let bg = match state {
-        HudState::Inserted => hex("#28A788"),
+        HudState::Inserted | HudState::NotPolished => hex("#28A788"),
         HudState::Replaced => theme::hud_command_replaced(),
-        HudState::Copied => hex("#AA8C40"),
+        HudState::Copied | HudState::NotPolishedCopied => hex("#AA8C40"),
         HudState::Error { .. } => theme::hud_error_bg(p),
         HudState::NotRecognized => p.sub,
         _ if command => theme::hud_command_capsule(p),
@@ -219,16 +239,23 @@ fn surface_colors(state: &HudState, p: &Palette, command: bool) -> (Hsla, f32, H
     };
     let (border_w, border_c) = match state {
         HudState::Error { .. } => (HAIRLINE, hex("#FF4949")),
-        HudState::Inserted | HudState::Replaced | HudState::Copied => (0., p.hud_border),
+        _ if Outcome::of(state).is_some() => (0., p.hud_border),
         _ => (HAIRLINE, p.hud_border),
     };
     (bg, border_w, border_c)
 }
 
 /// Only revealed glyph advances participate in the centered group. The baseline never moves.
-fn copied_row(lang: Lang, scale: Scale, motion: Motion, w: f32, height: f32, outcome_t: Option<f32>) -> Div {
+fn outcome_row(
+    outcome: Outcome,
+    label: &str,
+    scale: Scale,
+    motion: Motion,
+    w: f32,
+    height: f32,
+    outcome_t: Option<f32>,
+) -> Div {
     let px = |v: f32| scale.px(v);
-    let label = lang.tr(Tr::HudCopied);
     let size = scale.tx(timing::COPY_FONT);
     let glyphs: Vec<_> = label
         .chars()
@@ -240,17 +267,19 @@ fn copied_row(lang: Lang, scale: Scale, motion: Motion, w: f32, height: f32, out
             (value, width, alpha, rise, advance)
         })
         .collect();
-    let (_, _, icon_advance) = timing::copied_sheets(outcome_t, motion);
+    let icon_advance = match outcome {
+        Outcome::Inserted => outcome_icon::CHECK_ICON,
+        Outcome::Copied => timing::copied_sheets(outcome_t, motion).2,
+    };
     let gap = timing::COPY_GAP * glyphs.first().map_or(0., |glyph| glyph.4);
     let active_width = icon_advance + gap + glyphs.iter().map(|g| g.1 * g.4).sum::<f32>();
     let left = (w - active_width) / 2.;
     let mut row = div().absolute().left_0().top(px((height - 18.) / 2.)).w(px(w)).h(px(18.)).child(
-        div().absolute().left(px(left)).top(px((18. - outcome_icon::COPY_ICON) / 2.)).child(outcome_icon::draw(
-            Outcome::Copied,
-            outcome_t,
-            motion,
-            scale,
-        )),
+        div()
+            .absolute()
+            .left(px(left))
+            .top(px((18. - outcome_icon::COPY_ICON) / 2.))
+            .child(outcome_icon::draw(outcome, outcome_t, motion, scale)),
     );
     let mut x = left + icon_advance + gap;
     for (value, width, alpha, rise, advance) in glyphs {

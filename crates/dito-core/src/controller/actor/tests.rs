@@ -999,6 +999,49 @@ async fn no_insertion_target_reports_copied() {
 }
 
 #[tokio::test]
+async fn a_failed_polish_is_said_in_place_of_the_usual_outcome() {
+    for (no_insertion_target, outcome) in [(false, HudState::NotPolished), (true, HudState::NotPolishedCopied)] {
+        let r = rig(
+            MockTranscriber::new("hello"),
+            MockTextModel::default().script([Err(ErrorKind::Auth)]),
+            RigOptions { no_insertion_target, ..Default::default() },
+        );
+        r.h.send(Command::KeyDown);
+        r.h.send(Command::Finish);
+        wait_for(&r.h, |s| matches!(s, HudState::Inserted | HudState::Copied) || *s == outcome).await;
+        assert_eq!(*r.h.hud().borrow(), outcome);
+        assert_eq!(*r.sink.delivered.lock().unwrap(), ["hello"], "the original text is delivered");
+        let row = history_of(&r.store, 1).await.remove(0);
+        assert!(matches!(ErrorKind::decode(row.error.as_deref().unwrap()), Some((ErrorKind::Auth, _))));
+    }
+}
+
+#[tokio::test]
+async fn polishing_that_is_off_or_cancelled_has_not_failed() {
+    let r = rig(
+        MockTranscriber::new("hello"),
+        MockTextModel::default(),
+        RigOptions { polish_off: true, ..Default::default() },
+    );
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| matches!(s, HudState::Inserted | HudState::NotPolished)).await;
+    assert_eq!(*r.h.hud().borrow(), HudState::Inserted);
+    let row = history_of(&r.store, 1).await.remove(0);
+    assert_eq!((row.polished, row.error), (None, None));
+
+    let slow = MockTextModel::default().with_delay(Duration::from_secs(30));
+    let r = rig(MockTranscriber::new("hello"), slow, RigOptions::default());
+    r.h.send(Command::KeyDown);
+    r.h.send(Command::Finish);
+    wait_for(&r.h, |s| *s == HudState::Polishing).await;
+    r.h.send(Command::Stop);
+    wait_for(&r.h, |s| *s == HudState::Hidden).await;
+    let row = history_of(&r.store, 1).await.remove(0);
+    assert_eq!((row.kind, row.error), (HistoryKind::Cancelled, None));
+}
+
+#[tokio::test]
 async fn a_key_press_during_delivery_starts_listening_only_after_its_result() {
     let mut r = rig(
         MockTranscriber::new("会議です"),

@@ -11,7 +11,7 @@ A dictation is effort the user can't repeat exactly. Every failure mode (polish 
 
 Once speech is transcribed, it reaches the user one way or another.
 
-- A polish failure inserts the transcript and records the error in History.
+- A polish failure inserts the transcript and records the error in History. The HUD and the History row say that the text is the original; the row gives a known reason in the user's language and never the provider's own words, which can quote the dictation or carry a key.
 - A polish attempt that fails safely before a response, cannot use a local engine, or returns objectively broken scaffold output is retried once with the same transcript and prompt. The retry stays inside the pipeline before delivery, and if it also fails, the original transcript and final error are delivered exactly as for a single failure.
 - A meeting utterance whose recognition fails, for any reason but silence, runs once more with the same samples, in its place in the order. The second recognition ends after 60 seconds, not counting the load of its model, which later speech waits for as well, and after an utterance failed twice the following ones get one attempt each until one succeeds, so an outage never holds up later speech for long. Meeting paragraphs share the retry and the output check of dictation polish; the retry uses the model the paragraph already has and never loads one (2026-12-23).
 - With nowhere to type, the text goes to the clipboard and the HUD says Copied.

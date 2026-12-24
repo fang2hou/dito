@@ -25,6 +25,12 @@ pub(super) enum Period {
     Week,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Job {
+    Transcribe,
+    Polish,
+}
+
 pub(super) struct RowFocus {
     pub(super) handle: FocusHandle,
     pub(super) _listeners: Subscription,
@@ -42,7 +48,12 @@ pub struct HistoryPage {
     pub(super) row_focus: HashMap<i64, RowFocus>,
     pub(super) focus_listed: Option<Arc<HistorySnapshot>>,
     pub(super) hovered_original: Option<i64>,
-    pub(super) busy: HashSet<i64>,
+    pub(super) busy: HashMap<i64, Job>,
+    /// Finished jobs whose rows stay busy until the list shows what they wrote.
+    pub(super) settling: Vec<i64>,
+    /// Rows whose text could not be polished again, with the reason. Not saved: a row leaves with its next job, and
+    /// all of them with the window.
+    pub(super) polish_again_failed: HashMap<i64, Option<Tr>>,
     /// Owned render snapshot, never read from the database in render. Shared as a handle so a
     /// render clones one Arc, not 500 rows of strings.
     pub(super) list: PageQuery<Arc<HistorySnapshot>>,
@@ -83,6 +94,11 @@ impl QueryPage for HistoryPage {
     }
 
     fn applied(&mut self, cx: &mut Context<Self>) {
+        for id in std::mem::take(&mut self.settling) {
+            self.busy.remove(&id);
+            self.remeasure(id);
+            cx.notify();
+        }
         // Data or error, either ends the skeleton once the settle window has also elapsed.
         if self.skeleton && self.gate.outcome_received() {
             self.skeleton = false;
@@ -131,7 +147,9 @@ impl HistoryPage {
             row_focus: HashMap::new(),
             focus_listed: None,
             hovered_original: None,
-            busy: HashSet::new(),
+            busy: HashMap::new(),
+            settling: Vec::new(),
+            polish_again_failed: HashMap::new(),
             list: PageQuery::new("history list", Arc::new(empty)),
             poll_epoch: 0,
             _poll: None,
@@ -262,6 +280,11 @@ impl HistoryPage {
     pub(in crate::settings) fn reset_motion(&mut self) {
         self.motion.reset();
         self.hovered_original = None;
+    }
+
+    #[cfg(feature = "screenshots")]
+    pub(in crate::settings) fn preview_polish_again(&mut self, id: i64, cx: &mut Context<Self>) {
+        self.run_job(id, Job::Polish, cx);
     }
 
     #[cfg(feature = "screenshots")]

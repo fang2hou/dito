@@ -12,7 +12,7 @@ use super::super::env::{CapturedSelection, Delivery};
 use super::super::handle::{Msg, StepResult};
 use super::super::hud::{Choice, ErrorAction, HudState, ResultWrite, RunKind};
 use super::super::progress::{Models, ProcessingEstimate};
-use super::{Actor, Meta, State, load_wordbook};
+use super::{Actor, Content, Meta, State, load_wordbook};
 use crate::audio::AudioClip;
 use crate::command::{Heard, Tool, ToolContext, needs_text};
 use crate::config::{Config, EngineLabels, RecordMode};
@@ -447,7 +447,7 @@ impl Actor {
             self.epoch += 1;
             run.record.result = Some(text.clone());
             let sink = self.deps.env.sink.clone();
-            self.start_delivery(move || sink.copy(&text), false, Some(run));
+            self.start_delivery(move || sink.copy(&text), Content::Text, Some(run));
         }
     }
 
@@ -611,10 +611,12 @@ impl Actor {
         run.record.result = Some(text.clone());
         trace_log!(?method, replaces_selection, chars = text.chars().count(), "delivering the result");
         match selection {
-            Some(selection) => self.start_delivery(move || selection.replace(&text, method), true, Some(run)),
+            Some(selection) => {
+                self.start_delivery(move || selection.replace(&text, method), Content::Replacement, Some(run))
+            }
             None => {
                 let sink = self.deps.env.sink.clone();
-                self.start_delivery(move || sink.deliver(&text, method), false, Some(run));
+                self.start_delivery(move || sink.deliver(&text, method), Content::Text, Some(run));
             }
         }
         self.set_hud(HudState::Working);

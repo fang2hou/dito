@@ -2,9 +2,9 @@ use dito_core::i18n::Tr;
 use dito_local::download::DlError;
 use gpui_kit::SharedString;
 
-pub fn error_summary(lang: dito_core::i18n::Lang, kind: dito_core::error::ErrorKind) -> &'static str {
+pub fn error_message(kind: dito_core::error::ErrorKind) -> Tr {
     use dito_core::error::ErrorKind as K;
-    let message = match kind {
+    match kind {
         K::Auth => Tr::ErrorsAuthFailed,
         K::NoSpeech => Tr::ErrorsNoSpeech,
         K::Mic => Tr::ErrorsMicUnavailable,
@@ -15,8 +15,11 @@ pub fn error_summary(lang: dito_core::i18n::Lang, kind: dito_core::error::ErrorK
         K::BadResponse => Tr::ErrorsBadResponse,
         K::Unavailable => Tr::StatusLocalStopped,
         K::Other => Tr::ErrorsGeneric,
-    };
-    lang.tr(message)
+    }
+}
+
+pub fn error_summary(lang: dito_core::i18n::Lang, kind: dito_core::error::ErrorKind) -> &'static str {
+    lang.tr(error_message(kind))
 }
 
 pub fn error_line(lang: dito_core::i18n::Lang, line: &str) -> String {
