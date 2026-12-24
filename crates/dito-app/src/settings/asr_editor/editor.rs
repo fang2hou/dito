@@ -461,12 +461,12 @@ impl AsrEditor {
 
     pub(in crate::settings) fn overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.tiles.deleting().is_some() {
-            return ui::with_motion_scope(self.motion.handle(), || self.delete_dialog(window, cx));
+            return self.delete_dialog(window, cx);
         }
         if !self.help {
             return None;
         }
-        Some(ui::with_motion_scope(self.motion.handle(), || self.modal(window, cx).into_any_element()))
+        Some(self.modal(window, cx).into_any_element())
     }
 }
 

@@ -521,19 +521,17 @@ impl ModelsPage {
             .gap(px(16.))
             .child(text(title, 20., FontWeight::BOLD, p.text).flex_1().min_w(px(0.)).truncate())
             .child(text(aside, 13., FontWeight::NORMAL, p.muted).line_height(px(20.)).flex_none());
-        Some(ui::render_with_scope(self.motion.handle(), || {
-            ui::dialog_with_actions(
-                window,
-                &p,
-                DIALOG,
-                &self.compare.focus,
-                header.into_any_element(),
-                content,
-                actions,
-                Some(close),
-                None,
-            )
-        }))
+        Some(ui::dialog_with_actions(
+            window,
+            &p,
+            DIALOG,
+            &self.compare.focus,
+            header.into_any_element(),
+            content,
+            actions,
+            Some(close),
+            None,
+        ))
     }
 
     /// The part of a stage that may run past a short window (`design:settings/compare-models/short-window`): it scrolls

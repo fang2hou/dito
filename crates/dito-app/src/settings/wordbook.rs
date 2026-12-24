@@ -179,6 +179,14 @@ pub struct WordbookPage {
 
 impl EventEmitter<ModalChanged> for WordbookPage {}
 
+/// What the add form holds.
+#[derive(Default, PartialEq)]
+struct AddForm {
+    word: SharedString,
+    spoken: SharedString,
+    lang: Option<Lang>,
+}
+
 /// The Edit word dialog while it is open: the entry it edits and what is not one of its inputs.
 struct EditWord {
     /// Tells this opening of the dialog from the next: a save that finishes after it was closed, or reopened for
@@ -193,6 +201,18 @@ struct EditWord {
     saving: bool,
     /// Why the last save wrote nothing, until the term is edited again.
     error: Option<Tr>,
+}
+
+impl EditWord {
+    /// Whether the save that opening `rev` started ends in this dialog. The save of an earlier opening leaves the guard
+    /// of this one alone.
+    fn save_ended(&mut self, rev: u64) -> bool {
+        let own = self.rev == rev;
+        if own {
+            self.saving = false;
+        }
+        own
+    }
 }
 
 impl QueryPage for WordbookPage {
@@ -225,6 +245,7 @@ impl WordbookPage {
             self.grid.top.set(None);
             self.load(cx);
         } else {
+            self.find.end();
             self.edit = None;
             self.add_menu_open = false;
             self.selection = None;
@@ -307,29 +328,46 @@ impl WordbookPage {
         }
     }
 
+    /// The form is emptied before the write, so the next word can be typed while a slow one is saved.
     fn add_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let word = self.add.read(cx).value().to_string();
-        let spoken = parse_spoken_list(&self.add_spoken.read(cx).value());
-        let lang = self.add_lang;
+        let form = self.add_form(cx);
+        if form.word.trim().is_empty() {
+            return;
+        }
+        self.set_add_form(AddForm::default(), window, cx);
+        self.add_menu_open = false;
+        let (word, spoken, lang) = (form.word.to_string(), parse_spoken_list(&form.spoken), form.lang);
         let st = self.st.clone();
         cx.spawn_in(window, async move |this, cx| {
             let store = st.store.clone();
             let added = off_main(&st, move || Ok(store.add_word_entry(&word, &spoken, lang, now())?)).await;
-            let _ = this.update_in(cx, |this, window, cx| match added {
-                Ok(true) => {
-                    this.add.update(cx, |s, cx| s.set_value("", window, cx));
-                    this.add_spoken.update(cx, |s, cx| s.set_value("", window, cx));
-                    this.add_lang = None;
-                    this.add_menu_open = false;
-                    this.succeeded(cx);
-                    this.load(cx);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if !matches!(added, Ok(true)) && this.add_form(cx) == AddForm::default() {
+                    this.set_add_form(form, window, cx);
                 }
-                // A blank or repeated word changes nothing, so it neither fails nor clears a banner.
-                Ok(false) => {}
-                Err(e) => this.failed(Failure::Add, &e, cx),
+                match added {
+                    Ok(true) => {
+                        this.succeeded(cx);
+                        this.load(cx);
+                    }
+                    // A repeated word changes nothing, so it neither fails nor clears a banner.
+                    Ok(false) => {}
+                    Err(e) => this.failed(Failure::Add, &e, cx),
+                }
             });
         })
         .detach();
+    }
+
+    fn add_form(&self, cx: &App) -> AddForm {
+        AddForm { word: self.add.read(cx).value(), spoken: self.add_spoken.read(cx).value(), lang: self.add_lang }
+    }
+
+    fn set_add_form(&mut self, form: AddForm, window: &mut Window, cx: &mut Context<Self>) {
+        self.add.update(cx, |s, cx| s.set_value(form.word, window, cx));
+        self.add_spoken.update(cx, |s, cx| s.set_value(form.spoken, window, cx));
+        self.add_lang = form.lang;
+        cx.notify();
     }
 
     /// Opens the entry in the Edit word dialog. Nothing is written until it is saved.
@@ -366,10 +404,7 @@ impl WordbookPage {
             let saved =
                 off_main(&st, move || Ok(store.update_word_entry(&original, &term, &spoken, lang, now())?)).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let open = this.edit.as_mut().is_some_and(|edit| {
-                    edit.saving = false;
-                    edit.rev == rev
-                });
+                let open = this.edit.as_mut().is_some_and(|edit| edit.save_ended(rev));
                 if matches!(saved, Ok(true)) {
                     // The wordbook was written, whatever became of the dialog while the save ran.
                     this.succeeded(cx);
@@ -518,19 +553,17 @@ impl WordbookPage {
         let count = self.selection.as_ref()?.len().to_string();
         let c = Ctx::new(&self.st, cx);
         let body = text(c.t(Tr::WordbookDeleteDescription), 14., FontWeight::NORMAL, c.p.text).into_any_element();
-        Some(ui::with_motion_scope(self.motion.handle(), || {
-            ui::confirm_dialog(
-                window,
-                &c.p,
-                "wordbook-delete-confirmation",
-                &self.delete_focus,
-                fmt::wordbook_delete_title(c.lang, &count),
-                vec![body],
-                ui::DialogAnswer { label: c.t(Tr::AsrEditorCancel), on_click: Some(cbk(cx, Self::close_delete)) },
-                Some(ui::DialogAnswer { label: c.t(Tr::ModelsDelete), on_click: Some(cbk(cx, Self::confirm_delete)) }),
-                ui::ConfirmStyle::CompactDestructive,
-            )
-        }))
+        Some(ui::confirm_dialog(
+            window,
+            &c.p,
+            "wordbook-delete-confirmation",
+            &self.delete_focus,
+            fmt::wordbook_delete_title(c.lang, &count),
+            vec![body],
+            ui::DialogAnswer { label: c.t(Tr::AsrEditorCancel), on_click: Some(cbk(cx, Self::close_delete)) },
+            Some(ui::DialogAnswer { label: c.t(Tr::ModelsDelete), on_click: Some(cbk(cx, Self::confirm_delete)) }),
+            ui::ConfirmStyle::CompactDestructive,
+        ))
     }
 
     /// The Edit word dialog: the term, how it is said, and the language that is listened for.
@@ -593,7 +626,7 @@ impl WordbookPage {
             )
             .into_any_element(),
         ];
-        let dialog = ui::dialog_with_actions(
+        ui::dialog_with_actions(
             window,
             &p,
             EDIT_DIALOG,
@@ -603,8 +636,7 @@ impl WordbookPage {
             actions,
             Some(cbk(cx, Self::escape_edit)),
             Some(cbk(cx, Self::enter_edit)),
-        );
-        ui::render_with_scope(self.motion.handle(), || dialog)
+        )
     }
 
     fn import(&mut self, cx: &mut Context<Self>) {
@@ -1269,6 +1301,11 @@ impl WordbookPage {
             }
             "edit-term" => self.edit_term.update(cx, |s, cx| s.set_value(arg, window, cx)),
             "edit-save" => self.save_edit(window, cx),
+            "find" => self.open_find(window, cx),
+            "ask-delete" => {
+                self.toggle_word(arg, cx);
+                self.ask_delete(window, cx);
+            }
             "remove" => self.remove_words(vec![arg.to_owned()], cx),
             "import" => self.import_from(arg.into(), cx),
             "export" => self.export_to(arg.into(), cx),
@@ -1287,9 +1324,48 @@ impl WordbookPage {
     }
 }
 
+#[cfg(all(test, feature = "screenshots"))]
+mod page_tests {
+    use super::AddForm;
+    use crate::dev::test_app::wait_until;
+    use crate::settings::Page;
+    use crate::settings::shell::test_rig::SettingsRig;
+
+    #[test]
+    fn leaving_the_page_closes_find_words() {
+        let mut rig = SettingsRig::open(Page::Wordbook);
+        rig.wordbook(|page, window, cx| {
+            page.open_find(window, cx);
+            assert!(page.find.is_open());
+        });
+        rig.show(Page::Stats);
+        rig.show(Page::Wordbook);
+        assert!(!rig.wordbook(|page, _, _| page.find.is_open()));
+    }
+
+    #[test]
+    fn a_word_typed_while_another_is_saved_stays() {
+        let mut rig = SettingsRig::open(Page::Wordbook);
+        rig.wordbook(|page, window, cx| {
+            page.probe("add", "Dito", window, cx);
+            assert!(page.add_form(cx) == AddForm::default(), "the form is free while the word is saved");
+            page.set_add_form(AddForm { word: "GPUI".into(), ..AddForm::default() }, window, cx);
+        });
+        wait_until("the word is listed", || rig.wordbook(|page, _, _| page.listed().contains(&"Dito".to_owned())));
+        assert_eq!(rig.wordbook(|page, _, cx| page.add_form(cx).word), "GPUI");
+    }
+
+    #[test]
+    fn a_word_that_was_not_added_comes_back_to_the_form() {
+        let mut rig = SettingsRig::open(Page::Wordbook);
+        rig.wordbook(|page, window, cx| page.probe("add", "Acme", window, cx));
+        wait_until("the repeated word is back", || rig.wordbook(|page, _, cx| page.add_form(cx).word == "Acme"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GRID_GAP, OVERSCAN_ROWS, ROW_PITCH, Range, rows_in_window, rows_to_build};
+    use super::{EditWord, GRID_GAP, OVERSCAN_ROWS, ROW_PITCH, Range, rows_in_window, rows_to_build};
 
     const WINDOW_H: f32 = 860.;
     /// The rows of the grid that a window `WINDOW_H` tall shows, whole or in part.
@@ -1297,6 +1373,16 @@ mod tests {
 
     fn covers(built: &Range<usize>, shown: &Range<usize>) -> bool {
         built.start <= shown.start && shown.end <= built.end
+    }
+
+    #[test]
+    fn a_save_of_an_earlier_dialog_leaves_the_guard_of_the_open_one() {
+        let mut open =
+            EditWord { rev: 2, original: "Dito".into(), lang: None, menu_open: false, saving: true, error: None };
+        assert!(!open.save_ended(1));
+        assert!(open.saving, "its own save still runs");
+        assert!(open.save_ended(2));
+        assert!(!open.saving);
     }
 
     #[test]
