@@ -1,7 +1,5 @@
 //! What a server says about a request it refused, without the parts of the request it repeats.
 
-use reqwest::Url;
-
 /// No word, URL or request id is this long, and every piece of a clip that is worth hiding is.
 const LONGEST_WORD: usize = 100;
 /// How every WAV file starts in Base64.
@@ -17,16 +15,52 @@ pub(super) fn reason(body: &str, key: &str) -> String {
 }
 
 fn without_key(text: &str, key: &str) -> String {
+    let mut key: Vec<char> = key.chars().collect();
+    key.dedup_by(|a, b| *a == '\\' && *b == '\\');
     if key.is_empty() {
         return text.to_owned();
     }
-    let in_json = serde_json::Value::from(key).to_string();
-    let in_url = Url::parse_with_params("x:", [("", key)]).ok();
-    let in_url = in_url.as_ref().and_then(|url| url.query()).map_or("", |query| query.trim_start_matches('='));
-    [in_json.trim_matches('"'), in_url, key]
-        .iter()
-        .filter(|form| !form.is_empty())
-        .fold(text.to_owned(), |text, form| text.replace(form, "{{api_key}}"))
+    let (mut kept, mut rest, mut previous) = (String::new(), text, None);
+    while let Some(next) = rest.chars().next() {
+        // Only the first of several backslashes can start the key, or a long row of them would be read over and over.
+        let quoted = if previous == Some('\\') { None } else { key.iter().try_fold(rest, |rest, c| after(rest, *c)) };
+        if let Some(behind) = quoted {
+            kept.push_str("{{api_key}}");
+            (rest, previous) = (behind, None);
+        } else {
+            kept.push(next);
+            (rest, previous) = (&rest[next.len_utf8()..], Some(next));
+        }
+    }
+    kept
+}
+
+/// What follows `c` at the start of `text`, where `c` stands as it is or as JSON or a URL may write it. JSON may escape
+/// any character, and JSON quoted inside JSON doubles the backslashes.
+fn after(text: &str, c: char) -> Option<&str> {
+    let bare = text.trim_start_matches('\\');
+    after_json_escape(text, c)
+        .or_else(|| (c == '\\' && bare.len() < text.len()).then_some(bare))
+        .or_else(|| bare.strip_prefix(c))
+        .or_else(|| after_url_escape(bare, c))
+}
+
+fn after_json_escape(text: &str, c: char) -> Option<&str> {
+    c.encode_utf16(&mut [0; 2]).iter().try_fold(text, |text, unit| {
+        let digits = text.strip_prefix('\\')?.trim_start_matches('\\').strip_prefix('u')?;
+        let (hex, rest) = digits.split_at_checked(4)?;
+        (u16::from_str_radix(hex, 16) == Ok(*unit)).then_some(rest)
+    })
+}
+
+fn after_url_escape(text: &str, c: char) -> Option<&str> {
+    if c == ' ' && text.starts_with('+') {
+        return Some(&text[1..]);
+    }
+    c.encode_utf8(&mut [0; 4]).bytes().try_fold(text, |text, byte| {
+        let (hex, rest) = text.strip_prefix('%')?.split_at_checked(2)?;
+        (u8::from_str_radix(hex, 16) == Ok(byte)).then_some(rest)
+    })
 }
 
 fn without_audio(text: &str) -> String {
@@ -65,6 +99,26 @@ mod tests {
         assert_eq!(reason("key sk-1 is wrong: sk-1", " sk-1\n"), "key {{api_key}} is wrong: {{api_key}}");
         assert_eq!(reason("no route /asr?key=a%2Bb%2F%3D&x=1", "a+b/="), "no route /asr?key={{api_key}}&x=1");
         assert_eq!(reason(r#"{"got":"a\"b\\c"}"#, r#"a"b\c"#), r#"{"got":"{{api_key}}"}"#);
+    }
+
+    #[test]
+    fn the_key_is_replaced_however_json_escapes_it() {
+        let key = "sk/a+b=";
+        for quoted in [
+            r"sk/a+b=",
+            r"sk\/a+b=",
+            r"sk\u002Fa\u002Bb\u003D",
+            r"sk\u002fa\u002bb\u003d",
+            r"\u0073\u006b\u002f\u0061\u002b\u0062\u003d",
+            r"sk\\\/a\\u002Bb=",
+            r"sk%2Fa%2bb%3D",
+        ] {
+            let body = format!(r#"{{"error":"no \"model\"\nfor {quoted}\/v1"}}"#);
+            assert_eq!(reason(&body, key), r#"{"error":"no \"model\"\nfor {{api_key}}\/v1"}"#, "{quoted}");
+            let cut = format!(r#"{{"error":"no route for {quoted}"#);
+            assert_eq!(reason(&cut, key), r#"{"error":"no route for {{api_key}}"#, "{quoted}");
+        }
+        assert_eq!(reason(r"sk\/a+c=", key), r"sk\/a+c=", "another value stays");
     }
 
     #[test]
