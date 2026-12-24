@@ -26,6 +26,8 @@ pub struct Settings {
 
 #[cfg(feature = "screenshots")]
 mod probe;
+#[cfg(all(test, feature = "screenshots"))]
+pub(super) mod test_rig;
 
 impl Settings {
     pub fn new(st: Arc<AppState>, page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -216,6 +218,8 @@ impl Settings {
         self.history.clone().cached(StyleRefinement::default().size_full()).into_any_element()
     }
 
+    /// A page's dialog is built here, so it belongs to the shell's motion scope: the page's own render forgets every
+    /// hover it did not draw itself.
     fn render_shell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = self.chrome.begin_frame(window, cx);
         let prompt_overlay =
@@ -234,5 +238,35 @@ impl Settings {
             .children(prompt_overlay)
             .children(models_overlay)
             .children(wordbook_overlay)
+    }
+}
+
+#[cfg(all(test, feature = "screenshots"))]
+mod tests {
+    use dito_core::secrets::Role;
+    use gpui_kit::ElementId;
+
+    use super::test_rig::SettingsRig;
+    use crate::settings::Page;
+    use crate::settings::asr_editor::EditorPreview;
+
+    fn answer(dialog: &'static str, name: &'static str) -> ElementId {
+        ElementId::from((ElementId::from(dialog), name))
+    }
+
+    #[test]
+    fn the_buttons_of_a_page_dialog_light_up_under_the_pointer() {
+        let mut rig = SettingsRig::open(Page::Wordbook);
+        rig.wordbook(|page, window, cx| page.probe("find", "", window, cx));
+        assert!(rig.lights_up(answer("wordbook-find-words", "cancel")), "find words");
+        rig.show(Page::Models);
+        rig.show(Page::Wordbook);
+        rig.wordbook(|page, window, cx| page.probe("ask-delete", "Acme", window, cx));
+        assert!(rig.lights_up(answer("wordbook-delete-confirmation", "confirm")), "delete words");
+        rig.show(Page::Models);
+        rig.update(|settings, window, cx| {
+            settings.preview_models(Role::Asr, Some(EditorPreview::Help), window, cx);
+        });
+        assert!(rig.lights_up("asr-copy-help".into()), "the help of the speech editor");
     }
 }

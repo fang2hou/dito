@@ -1,0 +1,82 @@
+//! The settings window in a [`TestApp`].
+
+use gpui_kit::{AnyWindowHandle, App, Context, ElementId, Entity, MouseMoveEvent, PlatformInput, Window, point, px};
+
+use super::Settings;
+use crate::dev::test_app::TestApp;
+use crate::settings::status::StatusPage;
+use crate::settings::wordbook::WordbookPage;
+use crate::settings::{self, Page};
+use crate::ui;
+
+pub(in crate::settings) struct SettingsRig {
+    window: AnyWindowHandle,
+    view: Entity<Settings>,
+    app: TestApp,
+}
+
+impl SettingsRig {
+    pub(in crate::settings) fn open(page: Page) -> Self {
+        let app = TestApp::new();
+        let (window, view) = app.cx.update(|cx| {
+            settings::open(app.st.clone(), page, cx);
+            settings::handle(cx).expect("the settings window opened")
+        });
+        Self { window: window.into(), view, app }
+    }
+
+    pub(in crate::settings) fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut Settings, &mut Window, &mut Context<Settings>) -> R,
+    ) -> R {
+        let view = self.view.clone();
+        let result = self
+            .window
+            .update(&mut self.app.cx, |_, window, cx| view.update(cx, |view, cx| f(view, window, cx)))
+            .unwrap();
+        self.app.cx.run_until_parked();
+        result
+    }
+
+    pub(in crate::settings) fn wordbook<R>(
+        &mut self,
+        f: impl FnOnce(&mut WordbookPage, &mut Window, &mut Context<WordbookPage>) -> R,
+    ) -> R {
+        self.update(|settings, window, cx| settings.wordbook.update(cx, |page, cx| f(page, window, cx)))
+    }
+
+    pub(in crate::settings) fn status<R>(
+        &mut self,
+        f: impl FnOnce(&mut StatusPage, &mut Context<StatusPage>) -> R,
+    ) -> R {
+        self.update(|settings, _, cx| settings.status.update(cx, |page, cx| f(page, cx)))
+    }
+
+    pub(in crate::settings) fn show(&mut self, page: Page) {
+        self.update(|settings, _, cx| settings.set_page(page, cx));
+    }
+
+    /// Moves the pointer over the lower right quarter of the window, where a dialog has its answers, until `id` lights
+    /// up.
+    pub(in crate::settings) fn lights_up(&mut self, id: ElementId) -> bool {
+        let view = self.view.clone();
+        let draw_at = |window: &mut Window, cx: &mut App, x: f32, y: f32| {
+            let event = MouseMoveEvent { position: point(px(x), px(y)), ..Default::default() };
+            window.dispatch_event(PlatformInput::MouseMove(event), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        };
+        self.window
+            .update(&mut self.app.cx, |_, window, cx| {
+                let size = window.viewport_size();
+                let (center_x, center_y) = (f32::from(size.width) / 2., f32::from(size.height) / 2.);
+                let columns = (1..7).map(|column| center_x + column as f32 * 64.);
+                let rows = (0..).map(|row| center_y + row as f32 * 32.).take_while(|y| *y < f32::from(size.height));
+                rows.flat_map(|y| columns.clone().map(move |x| (x, y))).any(|(x, y)| {
+                    draw_at(window, cx, x, y);
+                    ui::is_hovered_in(&view.read(cx).chrome.motion(), &id)
+                })
+            })
+            .unwrap()
+    }
+}
