@@ -14,7 +14,7 @@ use crate::stream::{Ended, OPEN_TIMEOUT, Pace, StreamThread, device_error, hold,
 
 /// A system audio stream checks once a second that it still records the device the sound goes to. The session shows a
 /// banner when it gives up.
-const OUTPUT_PACE: Pace = Pace { check: Duration::from_secs(1), retry: Duration::from_secs(1), tries: Some(5) };
+const OUTPUT_PACE: Pace = Pace { check: Duration::from_secs(1), retry: Duration::from_secs(1), tries: 5 };
 
 /// `microphone` gives the configured input device (empty for automatic) and the automatic picking overrides; it is
 /// read at every open.
@@ -66,7 +66,7 @@ fn open_into(
     let sink = sink.clone();
     let mut resampler = Resampler::new(config.sample_rate(), SAMPLE_RATE);
     let mut out = Vec::new();
-    let on_mono = move |mono: &[f32]| {
+    let on_mono = move |mono: &[f32], _| {
         out.clear();
         resampler.push(mono, &mut out);
         if !out.is_empty()
@@ -158,7 +158,7 @@ mod tests {
     #[test]
     fn stopping_does_not_wait_for_a_stream_that_is_still_opening() {
         const EVERY: Duration = Duration::from_millis(1);
-        const PACE: Pace = Pace { check: EVERY, retry: EVERY, tries: Some(5) };
+        const PACE: Pace = Pace { check: EVERY, retry: EVERY, tries: 5 };
         let (chunks, heard) = mpsc::channel::<Vec<f32>>();
         let on_chunk: ChunkSink = Box::new(move |chunk| drop(chunks.send(chunk.to_vec())));
         let sink: SharedSink = Arc::new(Mutex::new(Some(on_chunk)));

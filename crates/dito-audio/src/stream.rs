@@ -16,8 +16,8 @@ pub(crate) struct Pace {
     /// Between two tries to open another one: a Bluetooth device is not ready the moment it becomes the default, and a
     /// lost one may still be listed for a moment.
     pub(crate) retry: Duration,
-    /// Failed tries in a row before it gives up; `None` goes on until it is stopped.
-    pub(crate) tries: Option<u32>,
+    /// Failed tries in a row before it gives up.
+    pub(crate) tries: u32,
 }
 
 /// Why Core Audio stopped a stream, set from its error callback.
@@ -93,7 +93,7 @@ pub(crate) fn keep_current<S>(
             Ok(opened) => (stream, failures) = (Some(opened), 0),
             Err(error) => {
                 failures += 1;
-                if Some(failures) == pace.tries {
+                if failures == pace.tries {
                     return Some(error);
                 }
             }
@@ -102,12 +102,13 @@ pub(crate) fn keep_current<S>(
     None
 }
 
-/// Starts an input stream in `config` that hands over mono samples. For an output device, Core Audio records what it
-/// plays through a process tap.
+/// Starts an input stream in `config` that hands over mono samples, and whether any sample of the device was not
+/// exactly zero, which the mono mix of opposite channels no longer tells. For an output device, Core Audio records
+/// what it plays through a process tap.
 pub(crate) fn open_stream(
     device: &Device,
     config: cpal::SupportedStreamConfig,
-    on_mono: impl FnMut(&[f32]) + Send + 'static,
+    on_mono: impl FnMut(&[f32], bool) + Send + 'static,
     ended: Ended,
 ) -> Result<cpal::Stream, RecorderError> {
     let stream = match config.sample_format() {
@@ -123,7 +124,7 @@ pub(crate) fn open_stream(
 fn build_stream<T>(
     device: &Device,
     config: cpal::SupportedStreamConfig,
-    mut on_mono: impl FnMut(&[f32]) + Send + 'static,
+    mut on_mono: impl FnMut(&[f32], bool) + Send + 'static,
     ended: Ended,
 ) -> Result<cpal::Stream, RecorderError>
 where
@@ -137,7 +138,7 @@ where
             config.into(),
             move |data: &[T], _: &_| {
                 downmix_into(data, channels, &mut mono);
-                on_mono(&mono);
+                on_mono(&mono, is_sounding(data));
             },
             move |error: cpal::Error| {
                 tracing::warn!("audio stream error: {error}");
@@ -150,6 +151,10 @@ where
             None,
         )
         .map_err(device_error)
+}
+
+fn is_sounding<T: Sample>(data: &[T]) -> bool {
+    data.iter().any(|sample| *sample != T::EQUILIBRIUM)
 }
 
 /// Whether the error ended the stream: Core Audio pauses it when its device goes away or changes, while an overload
@@ -180,7 +185,7 @@ mod tests {
 
     /// Runs `keep_current` over numbered streams, from 0. `current` says which are still current, `opens` answers each
     /// open in turn, and the stop comes with the first look at a current stream, so opening after that one fails.
-    fn keep(tries: Option<u32>, current: impl Fn(&u32) -> bool, opens: Vec<Option<u32>>) -> Option<String> {
+    fn keep(tries: u32, current: impl Fn(&u32) -> bool, opens: Vec<Option<u32>>) -> Option<String> {
         const EVERY: Duration = Duration::from_millis(1);
         let (stop, stopped) = mpsc::channel::<()>();
         let (stop, opens) = (RefCell::new(Some(stop)), RefCell::new(opens.into_iter()));
@@ -202,15 +207,23 @@ mod tests {
 
     #[test]
     fn only_a_stream_that_is_no_longer_current_is_opened_again() {
-        assert_eq!(keep(Some(5), |_| true, vec![]), None);
-        assert_eq!(keep(Some(5), |stream| *stream == 3, vec![Some(1), Some(2), Some(3)]), None);
+        assert_eq!(keep(5, |_| true, vec![]), None);
+        assert_eq!(keep(5, |stream| *stream == 3, vec![Some(1), Some(2), Some(3)]), None);
     }
 
     #[test]
     fn a_device_that_takes_a_moment_is_waited_for_and_one_that_never_opens_is_lost() {
         let second_try = vec![None, None, None, None, Some(1), None, None, None, None, Some(2)];
-        assert_eq!(keep(Some(5), |stream| *stream == 2, second_try), None);
-        assert_eq!(keep(Some(5), |_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
+        assert_eq!(keep(5, |stream| *stream == 2, second_try), None);
+        assert_eq!(keep(5, |_| false, vec![None; 5]), Some(RecorderError::NoInputDevice.to_string()));
+    }
+
+    #[test]
+    fn only_exact_zeros_are_silent_and_opposite_channels_are_not() {
+        assert!(!is_sounding(&[0.0f32, -0.0]));
+        assert!(!is_sounding(&[0i16; 4]));
+        assert!(is_sounding(&[0.0f32, 1e-9]), "far quieter than any room");
+        assert!(is_sounding(&[0.5f32, -0.5]), "their mix is zero");
     }
 
     /// Its drop says that the stream was closed.

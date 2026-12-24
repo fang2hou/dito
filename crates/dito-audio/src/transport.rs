@@ -8,13 +8,14 @@ use std::ptr::NonNull;
 
 use objc2_core_audio::{
     AudioDeviceID, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    kAudioDevicePropertyTransportType, kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyMute, kAudioDevicePropertyTransportType,
+    kAudioDevicePropertyVolumeScalar, kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
     kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI,
     kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeUSB, kAudioHardwareNoError,
-    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal,
-    kAudioObjectSystemObject,
+    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyManufacturer,
+    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectSystemObject,
 };
-use objc2_core_foundation::CFString;
+use objc2_core_foundation::{CFRetained, CFString};
 
 /// Unknown (`None`) is refused: a device whose connection cannot be determined is not worth a side effect.
 pub(crate) fn allows_auto_probe(transport: Option<u32>) -> bool {
@@ -30,6 +31,65 @@ pub(crate) fn allows_auto_probe(transport: Option<u32>) -> bool {
 
 pub(crate) fn is_bluetooth(transport: Option<u32>) -> bool {
     transport.is_some_and(|t| [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(&t))
+}
+
+/// Whether exact zeros from the microphone mean that it is dead. The Mac's own microphone has no mute switch, and an
+/// analog one of a headset on the audio jack leaves the noise of the converter. The press on AirPods that mutes a call
+/// leaves the muting to the app, and only if it asked for it. A USB microphone or another headset may have a mute
+/// switch nobody is told about, and a virtual device is silent whenever nothing plays into it.
+pub(crate) fn zeros_mean_dead(transport: Option<u32>, maker: Option<&str>) -> bool {
+    transport == Some(kAudioDeviceTransportTypeBuiltIn)
+        || is_bluetooth(transport) && maker.is_some_and(|maker| maker.starts_with("Apple"))
+}
+
+/// Whether the user muted the input, as far as Core Audio knows: by the mute control or an input volume of 0, on the
+/// whole device or on every channel. `control` gives both for one element.
+fn is_muted_by(channels: u16, control: impl Fn(u32) -> (Option<u32>, Option<f32>)) -> bool {
+    let muted = |element| {
+        let (mute, volume) = control(element);
+        mute == Some(1) || volume == Some(0.0)
+    };
+    muted(kAudioObjectPropertyElementMain) || (channels > 0 && (1..=u32::from(channels)).all(muted))
+}
+
+pub(crate) fn is_muted(uid: &str, channels: u16) -> bool {
+    let Some(device) = device_for_uid(uid) else { return false };
+    let input = |selector, element| address(selector, kAudioObjectPropertyScopeInput, element);
+    is_muted_by(channels, |element| {
+        // SAFETY: Core Audio writes a u32 for the mute control and an f32 for the volume.
+        unsafe {
+            (
+                read(device, &input(kAudioDevicePropertyMute, element)),
+                read(device, &input(kAudioDevicePropertyVolumeScalar, element)),
+            )
+        }
+    })
+}
+
+fn address(selector: u32, scope: u32, element: u32) -> AudioObjectPropertyAddress {
+    AudioObjectPropertyAddress { mSelector: selector, mScope: scope, mElement: element }
+}
+
+/// `None` when the object does not have the property.
+///
+/// # Safety
+/// `T` is the type Core Audio writes for this property.
+unsafe fn read<T: Copy + Default>(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> Option<T> {
+    let mut value = T::default();
+    let mut size = size_of::<T>() as u32;
+    // SAFETY: `value` has the `size` passed and, by the contract of this function, the type written; the status is
+    // checked before it is used.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            object,
+            NonNull::from(address),
+            0,
+            std::ptr::null(),
+            NonNull::from(&mut size),
+            NonNull::from(&mut value).cast(),
+        )
+    };
+    (status == kAudioHardwareNoError).then_some(value)
 }
 
 fn device_for_uid(uid: &str) -> Option<AudioDeviceID> {
@@ -57,27 +117,28 @@ fn device_for_uid(uid: &str) -> Option<AudioDeviceID> {
     (status == kAudioHardwareNoError && device != 0).then_some(device)
 }
 
+fn read_global(uid: &str, selector: u32) -> Option<u32> {
+    let address = address(selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+    // SAFETY: only called for properties that are one u32.
+    unsafe { read(device_for_uid(uid)?, &address) }
+}
+
 pub(crate) fn transport_of(uid: &str) -> Option<u32> {
-    let device = device_for_uid(uid)?;
-    let address = AudioObjectPropertyAddress {
-        mSelector: kAudioDevicePropertyTransportType,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    let mut transport = 0u32;
-    let mut size = size_of::<u32>() as u32;
-    // SAFETY: this property writes one u32; the status is checked before the value is used.
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            device,
-            NonNull::from(&address),
-            0,
-            std::ptr::null(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut transport).cast(),
-        )
-    };
-    (status == kAudioHardwareNoError).then_some(transport)
+    read_global(uid, kAudioDevicePropertyTransportType)
+}
+
+/// `false` for a device that is still listed but, in the words of Core Audio, unusable and about to go away.
+pub(crate) fn is_alive(uid: &str) -> bool {
+    read_global(uid, kAudioDevicePropertyDeviceIsAlive) != Some(0)
+}
+
+pub(crate) fn maker_of(uid: &str) -> Option<String> {
+    let address =
+        address(kAudioObjectPropertyManufacturer, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+    // SAFETY: this property is one CFStringRef, which an `Option` of a non-null pointer has the layout of.
+    let maker: Option<NonNull<CFString>> = unsafe { read(device_for_uid(uid)?, &address) }?;
+    // SAFETY: the caller owns the string this property returns.
+    maker.map(|maker| unsafe { CFRetained::from_raw(maker) }.to_string())
 }
 
 #[cfg(test)]
@@ -112,5 +173,36 @@ mod tests {
             assert!(!is_bluetooth(Some(t)), "{t:#x}");
         }
         assert!(!is_bluetooth(None));
+    }
+    #[test]
+    fn zeros_are_proof_only_where_no_unreported_mute_exists() {
+        let bluetooth = Some(kAudioDeviceTransportTypeBluetooth);
+        assert!(zeros_mean_dead(Some(kAudioDeviceTransportTypeBuiltIn), None));
+        assert!(zeros_mean_dead(bluetooth, Some("Apple Inc.")));
+        for (transport, maker) in [
+            (bluetooth, Some("Another maker")),
+            (bluetooth, None),
+            (Some(kAudioDeviceTransportTypeUSB), Some("Apple Inc.")),
+            (Some(kAudioDeviceTransportTypeVirtual), Some("Apple Inc.")),
+            (Some(kAudioDeviceTransportTypeContinuityCaptureWireless), Some("Apple Inc.")),
+            (None, Some("Apple Inc.")),
+        ] {
+            assert!(!zeros_mean_dead(transport, maker), "{transport:x?} {maker:?}");
+        }
+    }
+
+    #[test]
+    fn a_mute_counts_on_the_device_or_on_every_channel() {
+        type Control = (Option<u32>, Option<f32>);
+        let muted = |controls: &[Control]| {
+            is_muted_by(2, |element| controls.get(element as usize).copied().unwrap_or_default())
+        };
+        const NONE: Control = (None, None);
+        assert!(muted(&[(Some(1), None)]));
+        assert!(muted(&[(Some(0), Some(0.0))]), "the input volume is at 0");
+        assert!(muted(&[NONE, (Some(1), None), (None, Some(0.0))]));
+        assert!(!muted(&[NONE, (Some(1), None), (Some(0), Some(0.5))]), "one channel is still heard");
+        assert!(!muted(&[(Some(0), Some(0.01))]), "a low volume is not a mute");
+        assert!(!muted(&[NONE]), "it has no such control");
     }
 }
