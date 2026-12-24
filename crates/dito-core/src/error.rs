@@ -57,6 +57,9 @@ impl ErrorKind {
     }
 }
 
+/// How much of a server's own words an error keeps.
+pub(crate) const REASON_CHARS: usize = 200;
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{}: {message}", .kind.code())]
 pub struct ProviderError {
@@ -86,7 +89,7 @@ impl ProviderError {
             429 => ErrorKind::RateLimit,
             _ => ErrorKind::Other,
         };
-        let snippet: String = body.chars().take(200).collect();
+        let snippet: String = body.chars().take(REASON_CHARS).collect();
         Self::new(kind, format!("HTTP {status}: {snippet}"))
     }
 

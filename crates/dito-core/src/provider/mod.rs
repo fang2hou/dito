@@ -7,6 +7,7 @@ pub mod mock;
 mod model_capabilities;
 pub mod openai;
 mod preconnect;
+mod reason;
 mod router;
 mod test_outcome;
 mod text_model;

@@ -1,5 +1,9 @@
 //! What a server says about a request it refused, without the parts of the request it repeats.
 
+use std::time::Duration;
+
+/// The status already says that the request failed, so its reason is not worth the rest of the request's limit.
+const TIMEOUT: Duration = Duration::from_secs(3);
 /// No word, URL or request id is this long, and every piece of a clip that is worth hiding is.
 const LONGEST_WORD: usize = 100;
 /// How every WAV file starts in Base64.
@@ -10,16 +14,23 @@ const SEARCHED: usize = 32 * 1024;
 /// How many bytes one byte of the key takes at most, as JSON inside JSON inside JSON.
 const LONGEST_ESCAPE: usize = 16;
 
+/// The body of a refused request, or nothing when it does not arrive in time.
+pub(super) async fn read(response: reqwest::Response) -> String {
+    tokio::time::timeout(TIMEOUT, response.text()).await.ok().and_then(Result::ok).unwrap_or_default()
+}
+
 /// The reason with the key and the audio replaced by the placeholders the request has for them. A body that quotes
 /// the WAV file as it is gives none.
-pub(super) fn reason(body: &str, key: &str) -> String {
+pub(super) fn without_key_and_audio(body: &str, key: &str) -> String {
     if ["\0", "\\u0000", "\\x00"].iter().any(|zero| body.contains(zero)) {
         return String::new();
     }
-    without_audio(&without_key(body, key.trim()))
+    without_audio(&without_key(body, key))
 }
 
-fn without_key(text: &str, key: &str) -> String {
+/// The text with the key replaced by its placeholder. Shorten it only afterwards: a key cut in half is not found.
+pub(super) fn without_key(text: &str, key: &str) -> String {
+    let key = key.trim();
     let searched = &text[..text.floor_char_boundary(SEARCHED)];
     if key.is_empty() {
         return searched.to_owned();
@@ -107,7 +118,7 @@ mod tests {
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
 
-    use super::*;
+    use super::{SEARCHED, without_key_and_audio as reason};
     use crate::audio::AudioClip;
 
     #[test]

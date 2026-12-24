@@ -1,7 +1,6 @@
 //! User-configurable synchronous ASR requests. Secrets are supplied at runtime only.
 
 mod engine;
-mod reason;
 mod spec;
 mod template;
 mod validate;

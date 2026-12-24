@@ -10,10 +10,10 @@ use serde_json::{Number, Value, json};
 
 use super::{
     CONNECT_TIMEOUT, ChatCancel, ChatDelta, ChatMessage, ChatRequest, ChatRole, TextModel, TextRequest, Thinking,
-    default_timeout, next_stream_item, preconnect, redirects_except_for_preconnect,
+    default_timeout, next_stream_item, preconnect, reason, redirects_except_for_preconnect,
 };
 use crate::config::CloudTextParams;
-use crate::error::{ErrorKind, ProviderError, ProviderResult};
+use crate::error::{ErrorKind, ProviderError, ProviderResult, REASON_CHARS};
 
 #[derive(Debug, Clone)]
 pub enum Flavor {
@@ -63,16 +63,30 @@ enum Refused {
     MaxTokens,
 }
 
-/// Changes `body` to answer the refusal `error` names, if it names a field the body holds.
-fn set_aside(error: &ProviderError, body: &mut Value) -> Option<Refused> {
-    if error.kind != ErrorKind::Other {
+/// A request that failed.
+struct Failed {
+    error: ProviderError,
+    /// The start of the server's answer as it came, for [`set_aside`] alone: a short key such as `x` is also part of
+    /// a field's name, which `error` then no longer holds. It can quote the key and must not leave the engine.
+    said: String,
+}
+
+impl From<ProviderError> for Failed {
+    fn from(error: ProviderError) -> Self {
+        Self { error, said: String::new() }
+    }
+}
+
+/// Changes `body` to answer the refusal of `failed`, if it names a field the body holds.
+fn set_aside(failed: &Failed, body: &mut Value) -> Option<Refused> {
+    if failed.error.kind != ErrorKind::Other {
         return None;
     }
     let fields = body.as_object_mut().expect("chat body is a JSON object");
-    if error.message.contains("reasoning_effort") && fields.contains_key("reasoning_effort") {
+    if failed.said.contains("reasoning_effort") && fields.contains_key("reasoning_effort") {
         return Some(Refused::Effort(fields.remove("reasoning_effort")));
     }
-    if error.message.contains("max_tokens")
+    if failed.said.contains("max_tokens")
         && let Some(limit) = fields.remove("max_tokens")
     {
         fields.insert("max_completion_tokens".into(), limit);
@@ -208,35 +222,38 @@ impl OpenAiEngine {
         }
     }
 
-    async fn send_json(&self, rb: reqwest::RequestBuilder) -> ProviderResult<Value> {
+    async fn send(&self, rb: reqwest::RequestBuilder) -> Result<reqwest::Response, Failed> {
         let resp = rb.send().await.map_err(|e| ProviderError::from_reqwest(&e))?;
-        let status = resp.status();
-        let body = resp.text().await.map_err(|e| ProviderError::from_reqwest(&e))?;
-        if !status.is_success() {
-            return Err(ProviderError::from_status(status.as_u16(), &body));
-        }
-        serde_json::from_str(&body)
-            .map_err(|e| ProviderError::new(ErrorKind::BadResponse, format!("invalid JSON: {e}")))
-    }
-
-    async fn completions(&self, body: &Value) -> ProviderResult<Value> {
-        self.send_json(self.auth(self.client.post(self.url("chat/completions"))).json(body)).await
-    }
-
-    async fn open_stream(&self, body: &Value) -> ProviderResult<reqwest::Response> {
-        let resp = self
-            .auth(self.client.post(self.url("chat/completions")))
-            .timeout(STREAM_TOTAL_TIMEOUT)
-            .json(body)
-            .send()
-            .await
-            .map_err(|e| ProviderError::from_reqwest(&e))?;
         let status = resp.status();
         if status.is_success() {
             return Ok(resp);
         }
-        let text = resp.text().await.map_err(|e| ProviderError::from_reqwest(&e))?;
-        Err(ProviderError::from_status(status.as_u16(), &text))
+        let body = reason::read(resp).await;
+        Err(Failed {
+            error: ProviderError::from_status(status.as_u16(), &reason::without_key(&body, &self.api_key)),
+            said: body.chars().take(REASON_CHARS).collect(),
+        })
+    }
+
+    async fn send_json(&self, rb: reqwest::RequestBuilder) -> Result<Value, Failed> {
+        let body = self.send(rb).await?.text().await.map_err(|e| ProviderError::from_reqwest(&e))?;
+        Ok(serde_json::from_str(&body)
+            .map_err(|e| ProviderError::new(ErrorKind::BadResponse, format!("invalid JSON: {e}")))?)
+    }
+
+    async fn completions(&self, body: &Value) -> Result<Value, Failed> {
+        self.send_json(self.auth(self.client.post(self.url("chat/completions"))).json(body)).await
+    }
+
+    async fn open_stream(&self, body: &Value) -> Result<reqwest::Response, Failed> {
+        let request = self.auth(self.client.post(self.url("chat/completions")));
+        self.send(request.timeout(STREAM_TOTAL_TIMEOUT).json(body)).await
+    }
+
+    /// An error event of a stream holds the server's words as they came.
+    fn stream_error(&self, error: ProviderError) -> ProviderError {
+        let message = reason::without_key(&error.message, &self.api_key).chars().take(REASON_CHARS).collect();
+        ProviderError { message, ..error }
     }
 }
 
@@ -438,7 +455,7 @@ impl TextModel for OpenAiEngine {
         let v = loop {
             match self.completions(&body).await {
                 Ok(v) => break v,
-                Err(e) => refused.push(set_aside(&e, &mut body).ok_or(e)?),
+                Err(e) => refused.push(set_aside(&e, &mut body).ok_or(e.error)?),
             }
         };
         self.remember_refused(refused);
@@ -459,11 +476,11 @@ impl TextModel for OpenAiEngine {
         let resp = loop {
             match self.open_stream(&body).await {
                 Ok(resp) => break resp,
-                Err(e) => refused.push(set_aside(&e, &mut body).ok_or(e)?),
+                Err(e) => refused.push(set_aside(&e, &mut body).ok_or(e.error)?),
             }
         };
         self.remember_refused(refused);
-        read_stream(chunks(resp), on_delta, cancel).await
+        read_stream(chunks(resp), on_delta, cancel).await.map_err(|e| self.stream_error(e))
     }
 }
 

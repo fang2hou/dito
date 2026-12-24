@@ -19,6 +19,7 @@ use dito_core::provider::{
 use dito_core::secrets::{MemorySecrets, SecretStore, text_account};
 use dito_testkit::{Cut, CutProxy, MockServer, mock_cloud_asr_config};
 use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 fn tone() -> AudioClip {
     AudioClip::new(vec![0.3; 16_000])
@@ -613,4 +614,77 @@ async fn cancelling_ends_a_request_that_is_being_sent_again() {
             .expect("the cancelled request ended");
     assert!(matches!(result, Err(PipelineError::Cancelled)), "{result:?}");
     assert_eq!(srv.requests().len(), 2);
+}
+
+/// A compatible server that sends `answer` to every request and then keeps the connection open.
+async fn answering(answer: String) -> Config {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let answer = answer.clone();
+            tokio::spawn(async move {
+                let _ = socket.read(&mut [0; 4096]).await.unwrap();
+                socket.write_all(answer.as_bytes()).await.unwrap();
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    compat_cfg(&url)
+}
+
+/// What a polish and a chat with this key fail with.
+async fn failures(cfg: &Config, key: &str) -> [String; 2] {
+    let engine = factory(Some(key)).text_model(cfg).await.unwrap().unwrap();
+    let polish = TextRequest { system: "s", examples: &[], text: "ok" };
+    let (chat, mut ignore, cancel) = (question("ok"), |_: &str| {}, ChatCancel::default());
+    let both = async { tokio::join!(engine.polish(&polish), engine.chat(&chat, &mut ignore, &cancel)) };
+    let (polish, chat) = tokio::time::timeout(Duration::from_secs(10), both).await.expect("both end soon");
+    [polish.unwrap_err().to_string(), chat.unwrap_err().to_string()]
+}
+
+#[tokio::test]
+async fn a_refused_text_request_passes_a_short_reason_on_without_the_key() {
+    let body = format!(r#"{{"error":"bad key sk\/a\u002Bb, {}"}}"#, "é".repeat(400));
+    let cfg = answering(format!("HTTP/1.1 401 Unauthorized\r\ncontent-length: {}\r\n\r\n{body}", body.len())).await;
+    for error in failures(&cfg, "sk/a+b").await {
+        assert!(error.starts_with(r#"Auth: HTTP 401: {"error":"bad key {{api_key}}, é"#), "{error}");
+        assert_eq!(error.chars().count(), "Auth: HTTP 401: ".len() + 200);
+    }
+}
+
+#[tokio::test]
+async fn an_error_inside_a_stream_is_passed_on_short_and_without_the_key() {
+    let event = format!(r#"data: {{"error":{{"message":"bad key sk/a+b, {}"}}}}"#, "é".repeat(400));
+    let cfg = answering(format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n{event}\n\n")).await;
+    let engine = factory(Some("sk/a+b")).text_model(&cfg).await.unwrap().unwrap();
+    let error = engine.chat(&question("ok"), &mut |_| {}, &ChatCancel::default()).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Other);
+    assert!(error.message.starts_with("bad key {{api_key}}, é"), "{error}");
+    assert_eq!(error.message.chars().count(), 200);
+}
+
+#[tokio::test]
+async fn a_text_server_that_stalls_after_an_error_status_is_not_waited_for() {
+    let cfg = answering("HTTP/1.1 429 Too Many Requests\r\ncontent-length: 9\r\n\r\nbusy".into()).await;
+    assert_eq!(failures(&cfg, "k").await, ["RateLimit: HTTP 429: ", "RateLimit: HTTP 429: "]);
+}
+
+#[tokio::test]
+async fn a_key_that_is_part_of_a_field_name_does_not_hide_which_field_was_refused() {
+    let srv = MockServer::start().await.unwrap();
+    srv.behavior(|b| {
+        b.reject_max_tokens = true;
+        b.reject_reasoning_effort = true;
+        b.chat_chunk_delay = Duration::ZERO;
+    });
+    let mut cfg = compat_cfg(&format!("{}/v1", srv.url));
+    active(&mut cfg).params.max_tokens = Some(64);
+    for key in ["x", "e"] {
+        let polish = factory(Some(key)).text_model(&cfg).await.unwrap().unwrap();
+        assert_eq!(polish.polish(&TextRequest { system: "s", examples: &[], text: "ok" }).await.unwrap(), "ok.");
+        let chat = factory(Some(key)).text_model(&cfg).await.unwrap().unwrap();
+        assert_eq!(chat.chat(&question("ok"), &mut |_| {}, &ChatCancel::default()).await.unwrap(), "ok.");
+    }
 }
