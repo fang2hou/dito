@@ -44,7 +44,7 @@ pub enum ModelState {
         total: u64,
     },
     Failed {
-        message: String,
+        error: DlError,
         done: u64,
         total: u64,
     },
@@ -372,11 +372,17 @@ impl ModelManager {
         let (cancel, paused) = (job.cancel.clone(), job.paused.clone());
         jobs.insert(id.to_string(), job);
         drop(jobs);
+        // The first request can take seconds, and until it ends the button that started it must not look dead.
+        let done = match self.state(id) {
+            ModelState::Paused { done, .. } | ModelState::Failed { done, .. } => done,
+            _ => 0,
+        };
+        let total = spec.total_size();
+        self.set(id, ModelState::Downloading { done, total, bytes_per_sec: 0., fell_back: false, custom_host: None });
 
         let this = self.clone();
         let fut = async move {
             let _guard = JobGuard { inner: this.inner.clone(), spec: spec.clone() };
-            let total = spec.total_size();
             let started = Instant::now();
             trace_log!(model = %spec.id, files = spec.files.len(), total_bytes = total, "model download started");
             // Held until the files of a cancelled download are gone, so no other instance starts among them.
@@ -409,7 +415,7 @@ impl ModelManager {
                 Err(e) => {
                     tracing::warn!("download of {} failed: {e}", spec.id);
                     trace_log!(model = %spec.id, elapsed_ms, done_bytes = done_now(), error = %e, "model download failed");
-                    this.set(&spec.id, ModelState::Failed { message: e.to_string(), done: done_now(), total });
+                    this.set(&spec.id, ModelState::Failed { error: e, done: done_now(), total });
                 }
             }
         };

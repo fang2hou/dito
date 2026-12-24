@@ -7,7 +7,7 @@ use dito_core::download::{DownloadError, Progress, request_from, send, sha256_ma
 use dito_core::trace_log;
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum DlError {
     #[error("cancelled")]
     Cancelled,
