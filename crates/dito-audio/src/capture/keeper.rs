@@ -46,7 +46,9 @@ pub(super) enum NotOpened {
     Refused(String, RecorderError),
 }
 
-/// A microphone opened beside the current one.
+/// Opens a microphone that is not among the names given and may take the time given to deliver sound.
+type Open<'a, S> = dyn FnMut(&[String], Duration) -> Result<OpenMicrophone<S>, NotOpened> + 'a;
+
 struct Beside<S> {
     microphone: OpenMicrophone<S>,
     opened: Instant,
@@ -101,7 +103,7 @@ impl<S> Keeper<S> {
         }
     }
 
-    /// Runs until `stop` disconnects. `open` gets the names to skip and how long the new one may take to deliver sound.
+    /// Runs until `stop` disconnects.
     pub(super) fn run(
         mut self,
         stop: &mpsc::Receiver<()>,
@@ -116,46 +118,37 @@ impl<S> Keeper<S> {
     }
 
     /// Returns how long to wait for the next step.
-    fn step(
-        &mut self,
-        now: Instant,
-        open: &mut impl FnMut(&[String], Duration) -> Result<OpenMicrophone<S>, NotOpened>,
-        announce: &impl Fn(&str),
-    ) -> Duration {
-        if let Some(current) = &mut self.current {
-            let (blocks, before) = (current.feed.blocks(), current.watch.seen());
-            let ended = current.ended.lock().map_or(true, |ended| ended.is_some());
-            match current.watch.look(now, blocks, current.zeros_mean_dead, &current.is_muted) {
-                _ if ended => self.lose(now, before),
-                Delivery::Dead(Silence::NoCallbacks) => {
-                    tracing::warn!("{} is open but its audio stopped", self.name);
-                    self.dead.push(self.name.clone());
-                    self.lose(now, before);
-                }
-                Delivery::Dead(Silence::ExactZeros) => {
-                    self.look_beside(now, blocks, open, announce);
-                    return LOOK;
-                }
-                Delivery::Pending => {
-                    self.beside = None;
-                    return LOOK;
-                }
-                Delivery::Sounding => {
-                    self.beside = None;
+    fn step(&mut self, now: Instant, open: &mut Open<S>, announce: &impl Fn(&str)) -> Duration {
+        let Some(mut current) = self.current.take() else { return self.replace(now, open) };
+        let (blocks, before) = (current.feed.blocks(), current.watch.seen());
+        let ended = current.ended.lock().map_or(true, |ended| ended.is_some());
+        match current.watch.look(now, blocks, current.zeros_mean_dead, &current.is_muted) {
+            _ if ended => return self.lose(now, &current.feed, before, open),
+            Delivery::Dead(Silence::NoCallbacks) => {
+                tracing::warn!("{} is open but its audio stopped", self.name);
+                self.dead.push(self.name.clone());
+                return self.lose(now, &current.feed, before, open);
+            }
+            Delivery::Dead(Silence::ExactZeros) => {
+                if let Some(next) = self.look_beside(now, &current.feed, blocks, open) {
+                    self.go_on_with(next);
                     self.sounds(now, announce);
                     return LOOK;
                 }
             }
+            Delivery::Pending => self.beside = None,
+            Delivery::Sounding => {
+                self.beside = None;
+                self.sounds(now, announce);
+            }
         }
-        if self.current.is_none() {
-            self.replace(now, open);
-        }
-        if self.current.is_some() { LOOK } else { RETRY }
+        self.current = Some(current);
+        LOOK
     }
 
     /// The recording ends: what a new microphone has heard since the current one went quiet belongs to it.
-    fn finish(mut self) {
-        if let (Some(current), Some(beside)) = (&mut self.current, &self.beside) {
+    fn finish(self) {
+        if let (Some(current), Some(beside)) = (&self.current, &self.beside) {
             beside.microphone.feed.take_over(&current.feed, current.watch.seen(), &self.buffer);
         }
     }
@@ -169,16 +162,16 @@ impl<S> Keeper<S> {
         self.next_try = now;
     }
 
-    /// Closes the current microphone, which had delivered `before` at the last look. One that is open beside it goes on.
-    fn lose(&mut self, now: Instant, before: Blocks) {
-        let Some(lost) = self.current.take() else { return };
+    /// The current microphone is gone, which had delivered `before` at the last look. The one open beside it goes on,
+    /// or else another one is opened.
+    fn lose(&mut self, now: Instant, lost: &Feed, before: Blocks, open: &mut Open<S>) -> Duration {
         self.buffer.level.store(0, Ordering::Relaxed);
         self.bluetooth.store(false, Ordering::Relaxed);
         self.lost_at = now;
-        if let Some(beside) = self.beside.take() {
-            beside.microphone.feed.take_over(&lost.feed, before, &self.buffer);
-            self.go_on_with(beside.microphone);
-        }
+        let Some(Beside { microphone, .. }) = self.beside.take() else { return self.replace(now, open) };
+        microphone.feed.take_over(lost, before, &self.buffer);
+        self.go_on_with(microphone);
+        LOOK
     }
 
     fn go_on_with(&mut self, microphone: OpenMicrophone<S>) {
@@ -192,13 +185,12 @@ impl<S> Keeper<S> {
     }
 
     /// Opens another microphone while there is none.
-    fn replace(
-        &mut self,
-        now: Instant,
-        open: &mut impl FnMut(&[String], Duration) -> Result<OpenMicrophone<S>, NotOpened>,
-    ) {
+    fn replace(&mut self, now: Instant, open: &mut Open<S>) -> Duration {
         let error = match open(&self.dead, self.opening) {
-            Ok(microphone) => return self.go_on_with(microphone),
+            Ok(microphone) => {
+                self.go_on_with(microphone);
+                return LOOK;
+            }
             Err(NotOpened::Refused(name, error)) => {
                 if name != self.name || now - self.lost_at >= REFUSING {
                     self.dead.push(name);
@@ -213,6 +205,7 @@ impl<S> Keeper<S> {
         if !std::mem::replace(&mut self.waiting, true) {
             tracing::warn!("the recording lost {} and no microphone opens yet: {error}", self.name);
         }
+        RETRY
     }
 
     /// Each one left has had its turn: they all get another, with more time for a slow link.
@@ -223,41 +216,34 @@ impl<S> Keeper<S> {
         }
     }
 
-    /// The current microphone delivers only zeros. It stays, unless another one sounds while it does not.
+    /// The current microphone delivers only zeros. Returns the one that has taken over from it.
     fn look_beside(
         &mut self,
         now: Instant,
+        current: &Feed,
         quiet: Blocks,
-        open: &mut impl FnMut(&[String], Duration) -> Result<OpenMicrophone<S>, NotOpened>,
-        announce: &impl Fn(&str),
-    ) {
+        open: &mut Open<S>,
+    ) -> Option<OpenMicrophone<S>> {
         let Some(mut beside) = self.beside.take() else {
             if now >= self.next_try {
                 self.open_beside(now, open);
             }
-            return;
+            return None;
         };
         if beside.sounding_since.is_none() && beside.microphone.feed.blocks().sounding > 0 {
             beside.sounding_since = Some(now);
         }
         match beside.sounding_since {
             Some(since) if now - since >= TAKE_OVER => {
-                let Some(current) = &self.current else { return };
-                if beside.microphone.feed.take_over(&current.feed, quiet, &self.buffer) {
-                    self.go_on_with(beside.microphone);
-                    self.sounds(now, announce);
-                }
+                return beside.microphone.feed.take_over(current, quiet, &self.buffer).then_some(beside.microphone);
             }
             None if now - beside.opened >= self.opening => self.dead.push(beside.microphone.name),
             _ => self.beside = Some(beside),
         }
+        None
     }
 
-    fn open_beside(
-        &mut self,
-        now: Instant,
-        open: &mut impl FnMut(&[String], Duration) -> Result<OpenMicrophone<S>, NotOpened>,
-    ) {
+    fn open_beside(&mut self, now: Instant, open: &mut Open<S>) {
         let skip: Vec<String> = self.dead.iter().chain([&self.name]).cloned().collect();
         match open(&skip, self.opening) {
             Ok(microphone) => {

@@ -52,15 +52,13 @@ pub(crate) struct Blocks {
 }
 
 enum Output {
-    /// Kept from the first sound on, until it is decided whether this stream records.
+    /// Kept from the first sound on, in case this stream records later.
     Held(Vec<f32>),
     Recorded,
-    Dropped,
 }
 
-/// The way from the audio callback of one stream into the buffer of the recording. Of all streams of a recording at
-/// most one is `Recorded` at any time. The count and the audio of a block change under one lock, so
-/// [`Feed::take_over`] sees either both or neither.
+/// The way from the audio callback of one stream into the buffer of the recording. The count and the audio of a block
+/// change under one lock, so [`Feed::take_over`] sees either both or neither.
 pub(crate) struct Feed(Mutex<(Output, Blocks)>);
 
 impl Default for Feed {
@@ -77,15 +75,15 @@ impl Feed {
     /// `sounding`: the raw block had a sample that was not exactly zero.
     pub(crate) fn push(&self, audio: &[f32], rms: f32, sounding: bool, buffer: &Buffer) {
         let mut feed = self.lock();
-        feed.1.all = feed.1.all.wrapping_add(1);
-        feed.1.sounding = feed.1.sounding.wrapping_add(u32::from(sounding));
+        feed.1.all += 1;
+        feed.1.sounding += u32::from(sounding);
         match &mut feed.0 {
             Output::Recorded => {
                 buffer.append(audio);
                 buffer.show(rms);
             }
             Output::Held(held) if sounding || !held.is_empty() => held.extend_from_slice(audio),
-            Output::Held(_) | Output::Dropped => {}
+            Output::Held(_) => {}
         }
     }
 
@@ -100,16 +98,15 @@ impl Feed {
         }
     }
 
-    /// Records this stream from its first sound on instead of `current`, which has delivered only zeros in that time.
-    /// `false` when `current` has sounded since it had delivered `quiet`: it has that sound, so what this stream held is
-    /// thrown away.
+    /// Records this stream instead of `current`. `false` when `current` has sounded since it had delivered `quiet`: it
+    /// has that sound, so what this stream held is thrown away.
     pub(crate) fn take_over(&self, current: &Feed, quiet: Blocks, buffer: &Buffer) -> bool {
         let mut current = current.lock();
         if current.1.sounding != quiet.sounding {
             self.lock().0 = Output::Held(Vec::new());
             return false;
         }
-        current.0 = Output::Dropped;
+        current.0 = Output::Held(Vec::new());
         self.record(buffer);
         true
     }
