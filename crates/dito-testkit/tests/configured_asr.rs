@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::State,
-    http::{HeaderMap, Uri},
+    http::{HeaderMap, StatusCode, Uri},
     routing::post,
 };
 use dito_core::{
@@ -14,6 +14,8 @@ use dito_core::{
 };
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 type RecordedRequest = (String, HeaderMap, Vec<u8>);
 #[derive(Clone)]
 struct Capture(Arc<Mutex<Vec<RecordedRequest>>>);
@@ -100,5 +102,46 @@ async fn custom_multipart_sends_binary_audio_and_encoded_query() {
     assert!(raw.contains("audio.wav"));
     assert!(!raw.contains("name=\"language\""));
     assert!(r[0].2.windows(4).any(|x| x == b"RIFF"));
+    task.abort();
+}
+#[tokio::test]
+async fn a_refused_request_passes_the_reason_on_without_the_key_or_the_audio() {
+    let app = Router::new().fallback(post(async |headers: HeaderMap, body: String| {
+        let key = headers["authorization"].to_str().unwrap().to_owned();
+        (StatusCode::UNPROCESSABLE_ENTITY, format!("model my-model is unknown, {key}, got {body}"))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut v = CloudAsrConfigurations::default().items[0].config.clone();
+    v["connection"]["base_url"] = url.into();
+    v["connection"]["model"] = "my-model".into();
+    let engine = ConfiguredAsr::new(v, "sk-secret".into()).unwrap();
+    let clip = AudioClip::silence(0.1);
+    let error =
+        engine.transcribe(&AsrRequest { clip: &clip, language: None, hotwords: &[] }).await.unwrap_err().to_string();
+    assert!(error.starts_with("Other: HTTP 422: model my-model is unknown, Bearer {{api_key}}, got"), "{error}");
+    assert!(!error.contains("sk-secret") && !error.contains("UklGR"), "{error}");
+    task.abort();
+}
+#[tokio::test]
+async fn a_server_that_stalls_after_an_error_status_does_not_hold_the_dictation() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let _ = socket.read(&mut [0; 1024]).await.unwrap();
+        socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\ncontent-length: 9\r\n\r\nbusy").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let mut v = CloudAsrConfigurations::default().items[0].config.clone();
+    v["connection"]["base_url"] = url.into();
+    v["connection"]["model"] = "my-model".into();
+    let engine = ConfiguredAsr::new(v, "secret".into()).unwrap();
+    let clip = AudioClip::silence(0.1);
+    let request = AsrRequest { clip: &clip, language: None, hotwords: &[] };
+    let answer = tokio::time::timeout(Duration::from_secs(10), engine.transcribe(&request)).await;
+    let error = answer.expect("the wait for the reason ends").unwrap_err();
+    assert_eq!(error.to_string(), "Other: HTTP 500: ASR request failed");
     task.abort();
 }
