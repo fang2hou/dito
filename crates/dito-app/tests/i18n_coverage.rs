@@ -73,6 +73,7 @@ fn has_cjk(s: &str) -> bool {
             || ('\u{3000}'..='\u{30ff}').contains(&c)
             || ('\u{4e00}'..='\u{9fff}').contains(&c)
             || ('\u{ac00}'..='\u{d7af}').contains(&c)
+            || ('\u{ff00}'..='\u{ffef}').contains(&c)
     })
 }
 

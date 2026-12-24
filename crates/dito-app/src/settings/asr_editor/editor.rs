@@ -444,6 +444,9 @@ impl AsrEditor {
 
     fn back_or_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog && !self.help {
+            for id in self.drafts.keys().cloned().collect::<Vec<_>>() {
+                self.flush(&id, cx);
+            }
             cx.emit(Closed(true));
             return;
         }
@@ -480,5 +483,46 @@ impl Render for AsrEditor {
                 self.inline(window, cx).into_any_element()
             }
         })
+    }
+}
+
+#[cfg(all(test, feature = "screenshots"))]
+mod tests {
+    use gpui_kit::{AppContext as _, Entity};
+    use serde_json::Value;
+
+    use super::AsrEditor;
+    use crate::dev::test_app::TestApp;
+    use crate::ui::Root;
+
+    #[test]
+    fn closing_the_dialog_keeps_what_was_typed_just_before() {
+        let mut app = TestApp::new();
+        let st = app.st.clone();
+        let shown = || st.cfg.get().asr.cloud_asr.clone().unwrap_or_default().active().unwrap().config.clone();
+        let mut editor: Option<Entity<AsrEditor>> = None;
+        let window = app.cx.update(|cx| {
+            cx.open_window(Default::default(), |window, cx| {
+                let view = cx.new(|cx| AsrEditor::new_dialog(st.clone(), window, cx));
+                editor = Some(view.clone());
+                cx.new(|cx| Root::new(view, window, cx))
+            })
+            .unwrap()
+        });
+        let editor = editor.unwrap();
+        let mut typed: Value = shown();
+        typed["connection"]["model"] = "typed-last".into();
+        window
+            .update(&mut app.cx, |_, window, cx| {
+                editor.update(cx, |editor, cx| {
+                    editor.probe_replace(serde_json::to_string_pretty(&typed).unwrap(), window, cx)
+                });
+            })
+            .unwrap();
+        assert_ne!(shown(), typed, "the pause after typing has not passed");
+        window
+            .update(&mut app.cx, |_, window, cx| editor.update(cx, |editor, cx| editor.back_or_close(window, cx)))
+            .unwrap();
+        assert_eq!(shown(), typed);
     }
 }

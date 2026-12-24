@@ -124,6 +124,18 @@ fn on_open_tools(st: &Arc<AppState>, cx: &mut App) {
 fn set_menus(lang: Lang, cx: &mut App) {
     set_app_menu(lang, cx);
     set_dock_menu(lang, cx);
+    gpui_kit::component::set_locale(component_locale(lang));
+}
+
+/// The language of the texts the component library brings, such as the right-click menu of a text field. It has none
+/// in Korean, Mongolian and French.
+fn component_locale(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Ja => "ja",
+        Lang::Zh => "zh-CN",
+        Lang::ZhHant => "zh-TW",
+        Lang::En | Lang::Ko | Lang::Mn | Lang::Fr => "en",
+    }
 }
 
 pub fn set_app_menu(lang: Lang, cx: &mut App) {
@@ -181,7 +193,7 @@ pub fn reopen(cx: &mut App) {
     if st.opts.is_headless() {
         return;
     }
-    if st.cfg.get().onboarded {
+    if st.cfg.get().onboarded && !onboarding::is_open(cx) {
         settings::open(st, settings::Page::General, cx);
     } else {
         onboarding::restart(st, cx);

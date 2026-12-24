@@ -1,4 +1,5 @@
 use dito_core::i18n::Tr;
+use dito_local::download::DlError;
 use gpui_kit::SharedString;
 
 pub fn error_summary(lang: dito_core::i18n::Lang, kind: dito_core::error::ErrorKind) -> &'static str {
@@ -22,6 +23,14 @@ pub fn error_line(lang: dito_core::i18n::Lang, line: &str) -> String {
     match dito_core::error::ErrorKind::decode(line) {
         Some((kind, detail)) => format!("{} ({detail})", error_summary(lang, kind)),
         None => line.to_string(),
+    }
+}
+
+/// The reason a model download failed. The kinds without a text of their own keep the raw one.
+pub fn download_error(lang: dito_core::i18n::Lang, error: &DlError) -> String {
+    match error {
+        DlError::Network(_) => lang.tr(Tr::ModelsConnectionLost).to_owned(),
+        _ => error.to_string(),
     }
 }
 

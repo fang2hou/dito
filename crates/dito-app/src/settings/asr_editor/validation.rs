@@ -32,14 +32,14 @@ pub(super) fn check(source: &str, lang: Lang) -> Result<Value, String> {
     validate(&value).map_err(|e| {
         lang.tr(Tr::FmtAsrFieldError)
             .replace("{line}", &error_row(source).to_string())
-            .replace("{detail}", &detail(&e, lang))
+            .replace("{detail}", &validation_detail(&e, lang))
     })?;
     Ok(value)
 }
 
-fn detail(error: &ValidationError, lang: Lang) -> Cow<'static, str> {
+pub(crate) fn validation_detail(error: &ValidationError, lang: Lang) -> String {
     let reason = reason_text(&error.reason, lang);
-    if error.field.is_empty() { reason } else { Cow::Owned(format!("{}: {reason}", error.field)) }
+    if error.field.is_empty() { reason.into_owned() } else { format!("{}: {reason}", error.field) }
 }
 
 fn reason_text(reason: &ValidationReason, lang: Lang) -> Cow<'static, str> {
