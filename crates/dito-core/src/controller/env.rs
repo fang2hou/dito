@@ -69,7 +69,10 @@ pub trait SelectionSource: Send + Sync {
     /// The selected text and the text around it in the focused element of the app in front, read through
     /// Accessibility, or copied from an app without Accessibility text. `None`: nothing is selected and the field has
     /// no text, or it cannot be read; the second reading of a run then keeps the first.
-    fn capture(&self) -> Option<Arc<dyn CapturedSelection>>;
+    ///
+    /// Without `surrounding` the text around the selection is not read at all, and the reading has none. An empty
+    /// selection is then `None` unless the field is sure to hold text.
+    fn capture(&self, surrounding: bool) -> Option<Arc<dyn CapturedSelection>>;
 
     /// The text around the cursor of the focused field of the app in front when a dictation starts, read through
     /// Accessibility alone and only as reference for polish. A selection is left out of it, because the dictated text
@@ -84,8 +87,9 @@ pub trait SelectionSource: Send + Sync {
 pub trait CapturedSelection: Send + Sync {
     /// The selected text; empty when nothing is selected and only the field's text was read.
     fn text(&self) -> &str;
-    /// The rest of the field's text, as reference only: it is never the text a tool works on. `None` when the field
-    /// exposes no text beyond the selection.
+    /// The rest of the field's text, as reference only: it is never the text a tool works on. `None` when it was not
+    /// asked for, the field exposes no text beyond the selection, or the field may hold secrets (a password field,
+    /// secure keyboard entry, a terminal).
     fn surrounding(&self) -> Option<&Surrounding>;
     /// Whether the text can be written over. A preview, a web page or a read-only view cannot: a tool that would
     /// replace the selection leaves its result to be copied instead.

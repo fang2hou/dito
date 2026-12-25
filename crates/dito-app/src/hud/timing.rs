@@ -82,8 +82,15 @@ pub(super) fn copied_label_width(lang: Lang) -> f32 {
     ui::text_width(lang.tr(Tr::HudCopied), COPY_FONT, FontWeight::NORMAL)
 }
 
-pub(crate) fn copied_growth(t: Option<f32>, motion: Motion, lang: Lang) -> f32 {
-    let target = (COPY_ICON + COPY_GAP + copied_label_width(lang) + 40.).max(CAPSULE_W);
+/// The width of the capsule that says the original text was copied, in every language.
+const NOT_POLISHED_COPIED_W: f32 = 130.;
+
+/// How much wider than the resting capsule the capsule of `state` is, for a state that ended on the clipboard.
+pub(super) fn copied_growth(state: &HudState, t: Option<f32>, motion: Motion, lang: Lang) -> f32 {
+    let target = match state {
+        HudState::NotPolishedCopied => NOT_POLISHED_COPIED_W,
+        _ => (COPY_ICON + COPY_GAP + copied_label_width(lang) + 40.).max(CAPSULE_W),
+    };
     (target - CAPSULE_W) * copied_progress(t, motion)
 }
 

@@ -113,6 +113,12 @@ impl Config {
             .then_some(chat.local_model.as_str())
     }
 
+    /// Whether the text around the cursor or the selection may be read for the text model in use and sent to it. Ask the
+    /// snapshot that also picks the engine: the model can change between reading the text and sending it.
+    pub fn uses_surrounding_text(&self) -> bool {
+        self.text_model.source == Source::Local || self.general.cursor_text_to_cloud
+    }
+
     pub fn engine_labels(&self) -> super::EngineLabels {
         let polish = self.polish.enabled.then(|| self.text_model.label());
         super::EngineLabels { asr: Some(self.asr.label()), polish }

@@ -7,8 +7,8 @@
 use dito_core::surrounding::Surrounding;
 
 use super::focus::focused_foreign_element;
-use super::selection::{is_editable, is_secure};
-use super::terminals::{in_terminal, secure_input_on};
+use super::selection::is_editable;
+use super::terminals::may_read_surrounding;
 use crate::with_autorelease_pool;
 
 const VALUE: &str = "AXValue";
@@ -20,12 +20,8 @@ pub(super) fn read_cursor_context() -> Option<Surrounding> {
 }
 
 fn read() -> Option<Surrounding> {
-    if secure_input_on() {
-        dito_core::trace_log!(path = "accessibility", "secure keyboard entry is on, no cursor context");
-        return None;
-    }
     let element = focused_foreign_element()?;
-    if is_secure(&element) || in_terminal(&element) || !is_editable(&element) {
+    if !may_read_surrounding(&element) || !is_editable(&element) {
         dito_core::trace_log!(path = "accessibility", "the focused element is not read for cursor context");
         return None;
     }

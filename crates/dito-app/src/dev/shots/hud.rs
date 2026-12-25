@@ -93,6 +93,9 @@ fn hud_cases() -> Vec<HudCase> {
         HudCase::new("transcribing-early", HudState::Transcribing, 0.15),
         HudCase::new("inserted", HudState::Inserted, 0.0),
         HudCase::new("copied", HudState::Copied, 0.0),
+        HudCase::new("not-polished", HudState::NotPolished, 0.0),
+        HudCase::new("not-polished-flow", HudState::NotPolished, 0.36),
+        HudCase::new("not-polished-copied", HudState::NotPolishedCopied, 0.0),
         HudCase::new("error-auth", error(ErrorKind::Auth, ErrorAction::Retry), 0.0),
         HudCase::new("error-mic", error(ErrorKind::Mic, ErrorAction::OpenSettings), 0.0),
         HudCase::new("error-retry-hover", error(ErrorKind::NoSpeech, ErrorAction::Retry), 0.0)

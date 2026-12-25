@@ -105,6 +105,9 @@ general.hold = { ja = "長押し", en = "Hold", zh = "按住", zh_hant = "按住
 general.insert_method = { ja = "挿入方法", en = "Insert method", zh = "插入方式", zh_hant = "插入方式", ko = "삽입 방식", mn = "Оруулах арга", fr = "Méthode d'insertion" }
 general.insert_method_hint = { ja = "文字を1字ずつ打ち込むか、まとめて貼り付けるかを選びます", en = "Type the text key by key, or paste it all at once", zh = "选择逐字键入，还是一次性粘贴", zh_hant = "選擇逐字鍵入，或一次性貼上", ko = "한 글자씩 입력할지, 한 번에 붙여넣을지 선택합니다", mn = "Текстийг товч товчоор бичих, эсвэл нэг мөрөнд буулгах", fr = "Saisir le texte touche par touche, ou tout coller d'un coup" }
 general.polish_hint = { ja = "話した言葉を、読みやすい文章に整えます", en = "Turns what you say into easy-to-read text", zh = "把说的话整理成易读的文字", zh_hant = "把說的話整理成易讀的文字", ko = "말한 내용을 읽기 쉬운 글로 다듬습니다", mn = "Хэлсэн үгээ уншихад хялбар текст болгон найруулна", fr = "Transforme vos paroles en texte facile à lire" }
+general.cursor_text = { ja = "カーソル付近の文章を送る", en = "Send text near the cursor", zh = "发送光标附近的文字", zh_hant = "傳送游標附近的文字", ko = "커서 주변 텍스트 보내기", mn = "Курсорын ойролцоох текстийг илгээх", fr = "Envoyer le texte proche du curseur" }
+general.cursor_text_hint = { ja = "カーソルや選択範囲の前後の文章をクラウドのモデルに送り、整形とコマンドの精度を上げます", en = "Sends the text around the cursor or selection to the cloud model for better polishing and commands", zh = "把光标或选中内容前后的文字发送给云端模型，让润色和命令更准确", zh_hant = "把游標或選取內容前後的文字傳送給雲端模型，讓潤飾和命令更準確", ko = "커서나 선택 영역 앞뒤의 텍스트를 클라우드 모델로 보내 다듬기와 명령을 더 정확하게 합니다", mn = "Курсор эсвэл сонгосон хэсгийн орчмын текстийг үүлэн загварт илгээж, найруулга болон тушаалыг сайжруулна", fr = "Envoie au modèle cloud le texte autour du curseur ou de la sélection pour mieux polir et exécuter les commandes" }
+general.cursor_text_never = { ja = "ターミナルとパスワード欄では、前後の文章を読み取りません", en = "In terminals and password fields, the surrounding text is never read", zh = "在终端和密码输入框中，不会读取前后的文字", zh_hant = "在終端機和密碼欄位中，不會讀取前後的文字", ko = "터미널과 비밀번호 입력란에서는 앞뒤 텍스트를 읽지 않습니다", mn = "Терминал болон нууц үгийн талбарт орчмын текстийг уншихгүй", fr = "Dans les terminaux et les champs de mot de passe, le texte environnant n’est jamais lu" }
 general.key_input = { ja = "キー入力", en = "Key input", zh = "模拟键入", zh_hant = "模擬鍵入", ko = "키 입력", mn = "Товчлуураар оруулах", fr = "Saisie au clavier" }
 general.paste = { ja = "貼り付け", en = "Paste", zh = "粘贴", zh_hant = "貼上", ko = "붙여넣기", mn = "Наах", fr = "Coller" }
 general.mute_music = { ja = "録音時のミュート", en = "Mute during recording", zh = "录音时静音", zh_hant = "錄音時靜音", ko = "녹음 중 음소거", mn = "Бичлэгийн үед дууг хаах", fr = "Couper le son pendant l'enregistrement" }
@@ -426,6 +429,9 @@ history.hide_original = { ja = "原文を閉じる", en = "Hide original", zh = 
 history.original = { ja = "原文", en = "Original", zh = "原文", zh_hant = "原文", ko = "원본", mn = "Эх текст", fr = "Original" }
 history.transcribe_again = { ja = "再認識", en = "Transcribe again", zh = "重新识别", zh_hant = "重新辨識", ko = "다시 인식", mn = "Дахин таних", fr = "Retranscrire" }
 history.polish_again = { ja = "再整形", en = "Polish again", zh = "重新润色", zh_hant = "重新潤飾", ko = "다시 다듬기", mn = "Дахин найруулах", fr = "Polir à nouveau" }
+history.not_polished = { ja = "整形できなかったため、原文のままです", en = "Not polished, so this is the original", zh = "未能润色，这里是原文", zh_hant = "無法潤飾，這裡是原文", ko = "다듬지 못해 원본 그대로입니다", mn = "Найруулж чадаагүй тул эх текстээр үлдлээ", fr = "Non poli, voici donc l’original" }
+history.polish_again_failed = { ja = "再整形できなかったため、前の文章のままです", en = "Could not polish again, so the previous text is kept", zh = "未能重新润色，保留了之前的文字", zh_hant = "無法重新潤飾，保留了之前的文字", ko = "다시 다듬지 못해 이전 텍스트를 유지합니다", mn = "Дахин найруулж чадаагүй тул өмнөх текст хэвээр үлдлээ", fr = "Nouveau polissage impossible, le texte précédent est conservé" }
+history.reason_model_not_ready = { ja = "モデルが未ダウンロードか停止中です", en = "The model is not downloaded or not running", zh = "模型未下载或未运行", zh_hant = "模型尚未下載或未執行", ko = "모델이 다운로드되지 않았거나 중지되어 있습니다", mn = "Загвар татагдаагүй эсвэл зогссон байна", fr = "Le modèle n’est pas téléchargé ou est arrêté" }
 history.copy_original = { ja = "原文をコピー", en = "Copy original", zh = "复制原文", zh_hant = "拷貝原文", ko = "원본 복사", mn = "Эх текстийг хуулах", fr = "Copier l'original" }
 history.play_audio = { ja = "音声を再生", en = "Play audio", zh = "播放音频", zh_hant = "播放音訊", ko = "오디오 재생", mn = "Аудиог тоглуулах", fr = "Lire l'audio" }
 history.retry = { ja = "再試行", en = "Retry", zh = "重试", zh_hant = "重試", ko = "다시 시도", mn = "Дахин оролдох", fr = "Réessayer" }
@@ -493,6 +499,8 @@ hud.stop = { ja = "中止", en = "Stop", zh = "中止", zh_hant = "中止", ko =
 hud.finish = { ja = "録音を完了", en = "Finish recording", zh = "完成录音", zh_hant = "完成錄音", ko = "녹음 완료", mn = "Бичлэгийг дуусгах", fr = "Terminer l'enregistrement" }
 hud.cancel = { ja = "録音を取り消し", en = "Cancel recording", zh = "取消录音", zh_hant = "取消錄音", ko = "녹음 취소", mn = "Бичлэгийг цуцлах", fr = "Annuler l'enregistrement" }
 hud.copied = { ja = "コピーした！", en = "Copied!", zh = "已复制！", zh_hant = "已拷貝！", ko = "복사되었습니다!", mn = "Хуулсан!", fr = "Copié !" }
+hud.not_polished = { ja = "原文のまま", en = "Not polished", zh = "未润色", zh_hant = "未潤飾", ko = "원본 그대로", mn = "Эх текст", fr = "Non poli" }
+hud.not_polished_copied = { ja = "原文コピー済み", en = "Original copied", zh = "已复制原文", zh_hant = "已拷貝原文", ko = "원본 복사됨", mn = "Эх текст хуулсан", fr = "Original copié" }
 hud.close = { ja = "閉じる", en = "Close", zh = "关闭", zh_hant = "關閉", ko = "닫기", mn = "Хаах", fr = "Fermer" }
 hud.retry = { ja = "再試行", en = "Retry", zh = "重试", zh_hant = "重試", ko = "다시 시도", mn = "Дахин оролдох", fr = "Réessayer" }
 hud.open_settings = { ja = "設定を開く", en = "Open settings", zh = "打开设置", zh_hant = "開啟設定", ko = "설정 열기", mn = "Тохиргоог нээх", fr = "Ouvrir les réglages" }
@@ -996,6 +1004,15 @@ zh_hant = "將刪除「{name}」及其 API 金鑰。"
 ko = "“{name}” 설정과 API 키를 삭제합니다."
 mn = "“{name}” болон түүний API түлхүүрийг устгана."
 fr = "Supprime « {name} » et sa clé API."
+
+[fmt.history_with_reason]
+ja = "{message}（{reason}）"
+en = "{message} ({reason})"
+zh = "{message}（{reason}）"
+zh_hant = "{message}（{reason}）"
+ko = "{message}({reason})"
+mn = "{message} ({reason})"
+fr = "{message} ({reason})"
 
 [fmt.updater_version_available]
 ja = "v{version} が利用可能です"

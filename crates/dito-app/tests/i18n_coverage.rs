@@ -15,6 +15,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("dev/shots/hud.rs", "*"),
     // The sample sentences of the README animations (user content, not UI copy).
     ("dev/shots/readme_film.rs", "*"),
+    // The dictations the History shots seed (user content, not UI copy).
+    ("dev/shots/history.rs", "*"),
     // The conversations the chat shots seed (user content, not UI copy).
     ("dev/shots/chat.rs", "*"),
     // The questions the live meeting notes shots type (user content, not UI copy).

@@ -1,12 +1,16 @@
 //! The settings window in a [`TestApp`].
 
+use std::sync::Arc;
+
 use gpui_kit::{AnyWindowHandle, App, Context, ElementId, Entity, MouseMoveEvent, PlatformInput, Window, point, px};
 
 use super::Settings;
 use crate::dev::test_app::TestApp;
+use crate::settings::history::HistoryPage;
 use crate::settings::status::StatusPage;
 use crate::settings::wordbook::WordbookPage;
 use crate::settings::{self, Page};
+use crate::state::AppState;
 use crate::ui;
 
 pub(in crate::settings) struct SettingsRig {
@@ -36,6 +40,17 @@ impl SettingsRig {
             .unwrap();
         self.app.cx.run_until_parked();
         result
+    }
+
+    pub(in crate::settings) fn state(&self) -> Arc<AppState> {
+        self.app.st.clone()
+    }
+
+    pub(in crate::settings) fn history<R>(
+        &mut self,
+        f: impl FnOnce(&mut HistoryPage, &mut Context<HistoryPage>) -> R,
+    ) -> R {
+        self.update(|settings, _, cx| settings.history.update(cx, |page, cx| f(page, cx)))
     }
 
     pub(in crate::settings) fn wordbook<R>(

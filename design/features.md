@@ -5,7 +5,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 ## Goals
 
 - **Speak instead of type, anywhere.** One shortcut, then talk; polished text appears where the cursor is, in any app.
-- **Never lose what was said.** If polishing fails, the raw text is inserted. If there is nowhere to type, the text goes to the clipboard. Every result stays in History.
+- **Never lose what was said.** If polishing fails, the raw text is inserted and the HUD says that it is the original. If there is nowhere to type, the text goes to the clipboard. Every result stays in History.
 - **Stay out of the way.** The HUD never takes focus, never covers menus, and disappears when done. Starting Dito opens no window. Settings change in one place each.
 - **Local first, cloud when wanted.** Speech recognition and polishing each run on the Mac or through a provider, chosen separately.
 - **Japanese first.** The UI is designed in Japanese; English, Simplified Chinese, Traditional Chinese, Korean, Mongolian and French are available. The speech language is a separate setting.
@@ -21,6 +21,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 - Insertion uses key input (default) or paste, with automatic fallback, and restores the clipboard afterwards.
 - Other audio is muted while the microphone is live (on by default).
 - Silent or very short clips are discarded quietly.
+- With a local text model, polishing and commands use the text around the cursor or the selection as reference. With a cloud text model they do so only when カーソル付近の文章を送る is on (General, off by default, shown only for a cloud text model); off, that text is not read, polishing sends only what was said, and a command sends only the instruction and the selected or entered text. Terminals, password fields and fields under secure keyboard entry are never read for this, with any model (`design:settings/general/cursor-text`).
 - The polishing style follows the app in front. Dito offers built-in rules for Slack, Teams, Herdr, Orca, and Rex when those apps are installed, along with custom app rules and an Other fallback.
 
 ## Command
@@ -71,7 +72,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 ## HUD
 
 - A small capsule above the Dock, or following the pointer. It never takes focus and stays above app windows. Only a command window with a text field takes the keyboard, and gives it back when it closes.
-- States: listening (with a live waveform), transcribing, polishing, inserted, copied, and errors (authentication, no speech, microphone, network, other).
+- States: listening (with a live waveform), transcribing, polishing, inserted, copied, inserted or copied without polishing because it failed (the same capsule with the label 原文のまま or 原文コピー済み), and errors (authentication, no speech, microphone, network, other).
 - Errors explain the reason and offer Retry or Open Settings; they close after 3 seconds, and hovering keeps them open.
 - Hovering shows the speech language selector, button tooltips and the Stop button.
 - Its appearance (system, light or dark; dark by default) is set separately from the settings window.
@@ -80,11 +81,11 @@ What the app is for and what it does, from the user's side. How it looks and mov
 
 | Page | What it does |
 | --- | --- |
-| 一般 (General) | Dictation and Command each have a primary shortcut and an optional second shortcut, with a button to restore the default Command shortcut. Also includes record mode, music mute, polish, insert method, microphone (automatic or fixed), speech language, HUD appearance and position, launch at login, display language, appearance, the Tools window shortcut, and restart onboarding |
+| 一般 (General) | Dictation and Command each have a primary shortcut and an optional second shortcut, with a button to restore the default Command shortcut. Also includes record mode, music mute, polish, text near the cursor (cloud text model only), insert method, microphone (automatic or fixed), speech language, HUD appearance and position, launch at login, display language, appearance, the Tools window shortcut, and restart onboarding |
 | モデル (Models) | Three tabs: 音声認識, テキスト and 発話検出 (the Silero VAD used by transcription, local only and active once downloaded). Local models (download, pause, resume, verify, delete, switch with 使用する, move the folder), with request parameters per local text model; cloud configurations for speech and for polishing, shown as a scrolling row of tiles that can be added from a template (FunASR, Qwen ASR, OpenRouter for speech; Azure OpenAI, Amazon Bedrock, OpenAI-compatible for polishing), duplicated, renamed, reordered by dragging and deleted; cloud speech edits the full request in the inline JSON editor with valid-draft autosave, native undo and redo, and a single documentation help dialog with four scrollable reference cards; cloud polishing has request parameters (temperature, top-p, max tokens, reasoning effort, extra JSON); connection tests |
 | 単語帳 (Wordbook) | Words passed to speech recognition as hotwords, optionally also to polishing, and written as the term wherever a transcript spells it as it sounds or says one of the spoken forms entered for it (comma-separated, optionally scoped to Japanese, English or Chinese), beside the automatic one for a word with a digit, a symbol or mixed case; a word is edited in a dialog, search matches a term or a spoken form; import, export and confirmed bulk deletion; a banner when an action fails; finding words in pasted text or in a Markdown, plain text, Word or PowerPoint file with the text model, or in the reply of another AI that was given a copied prompt and files Dito cannot read (PDF, images), then choosing which to add |
 | プロンプト (Prompts) | Shared rules and app writing styles per language, installed-app icons, add or remove an app style, copy settings to another app, optional style examples and a safe preview. `design:settings/prompts`: taller editors, grouped undo and redo, draft autosave, scoped reset confirmation and plain-text before and after panes |
-| 履歴 (History) | Search and filter by period, text or app; entries from configured apps carry the app name and the rest read as Other; each entry shows the polished text and the original; transcribe again, polish again, copy, play audio, delete |
+| 履歴 (History) | Search and filter by period, text or app; entries from configured apps carry the app name and the rest read as Other; each entry shows the polished text and the original; transcribe again, polish again, copy, play audio, delete; a dictation whose polishing failed says so under its text, with the reason when it is a known one, and offers 再整形 in the row; polishing again without success keeps the previous text and shows the new reason until the next attempt or until Settings closes |
 | 統計 (Stats) | Time saved first, then characters, recordings and speaking speed; characters per day as a week of tiles, a month calendar or a heatmap since first use, following the period, top apps and languages |
 | ステータス (Status) | Whether dictation works right now: a verdict, then shortcut, microphone, speech recognition, polishing and insertion in order, each with what it uses or how long it takes, and the reason and one fix when it fails; the システムオーディオ録音 permission for transcription is listed too but never blocks dictation |
 | Dito について (About) | The app icon, wordmark, tagline and installed version with its channel; the update checks and preferences; the license and source code links; the contributors, with avatars from GitHub and initials while offline (`design:settings/about`) |

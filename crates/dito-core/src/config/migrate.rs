@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 24;
+pub const SCHEMA_VERSION: u32 = 25;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -43,6 +43,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     update_channels,
     hf_endpoint,
     remove_polish_escalation,
+    cursor_text_to_cloud,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -501,10 +502,14 @@ fn remove_polish_escalation(table: &mut Table) {
     }
 }
 
+/// 24 to 25: `general.cursor_text_to_cloud` (absent: off), so nothing is rewritten; the version bump lets an older
+/// build, which always sends that text, refuse the file instead of dropping the setting.
+fn cursor_text_to_cloud(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, UpdateChannel};
+    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, Source, UpdateChannel};
 
     #[test]
     fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
@@ -572,6 +577,25 @@ mod tests {
                 assert_eq!(*ConfigStore::open(&path).unwrap().get(), *upgraded);
             }
         }
+    }
+
+    #[test]
+    fn a_cloud_user_from_version_twenty_four_starts_with_the_cursor_text_off_and_the_choice_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "schema_version = 24\n[general]\nshortcut = 'Fn'\n[polish]\nenabled = true\n\
+                        [text_model]\nsource = 'provider'\n";
+        std::fs::write(&path, original).unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        assert_eq!(store.get().text_model.source, Source::Provider);
+        assert!(!store.get().general.cursor_text_to_cloud && !store.get().uses_surrounding_text());
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v24.bak")).unwrap(), original);
+
+        store.update(|c| c.general.cursor_text_to_cloud = true).unwrap();
+        // The row is hidden for a local model; the choice stays.
+        store.update(|c| c.text_model.source = Source::Local).unwrap();
+        store.update(|c| c.text_model.source = Source::Provider).unwrap();
+        assert!(ConfigStore::open(&path).unwrap().get().uses_surrounding_text());
     }
 
     #[test]

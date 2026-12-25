@@ -6,6 +6,7 @@ use dito_core::controller::{HudState, MAX_RECORDING_DURATION};
 
 use crate::hud::capsule::{self, WIDEN_S};
 use crate::hud::motion::{Spring, smooth};
+use crate::hud::outcome_icon::Outcome;
 use crate::hud::processing_motion::{Fill, ProcessingMotion};
 use crate::hud::timing::{self, COPY_END, OUTCOME_END, OUTCOME_ICON_DELAY, SETTLE_S};
 use crate::ui::{self, Motion};
@@ -42,17 +43,20 @@ impl HudView {
                 let estimate = self.st.dictation.step_times().polishing_secs(engine).unwrap_or(2.);
                 Some(ProcessingMotion::continuing(from, estimate, reduced))
             }
-            HudState::Inserted | HudState::Replaced | HudState::Copied => {
-                Some(ProcessingMotion::finished(from, reduced))
-            }
-            _ => None,
+            _ => Outcome::of(&self.state).map(|_| ProcessingMotion::finished(from, reduced)),
         };
         self.processing_pending = self.processing.is_some();
         self.displayed_fill = self.processing.map(|motion| motion.at(0.)).unwrap_or_default();
         // The watch channel may coalesce very fast stages. The fill still starts at zero and the processing shell
         // remains visible while it catches up, even if the view first receives a later state.
-        if matches!(self.state, HudState::Polishing | HudState::Inserted | HudState::Copied)
-            && !self.previous.as_ref().is_some_and(is_processing)
+        if matches!(
+            self.state,
+            HudState::Polishing
+                | HudState::Inserted
+                | HudState::Copied
+                | HudState::NotPolished
+                | HudState::NotPolishedCopied
+        ) && !self.previous.as_ref().is_some_and(is_processing)
         {
             self.previous = Some(HudState::Transcribing);
         }
@@ -132,10 +136,10 @@ impl HudView {
     /// Copied uses one continuous spring toward the full localized label width.
     pub(super) fn width(&self) -> f32 {
         let mut w = self.base_width().position;
-        if matches!(self.state, HudState::Copied) && self.elapsed() >= self.catch_up() {
+        if Outcome::of(&self.state) == Some(Outcome::Copied) && self.elapsed() >= self.catch_up() {
             let t = (self.outcome_elapsed(self.elapsed()) - OUTCOME_ICON_DELAY).max(0.);
             let clock = self.freeze.map_or(Some(t), |f| (f > 0.).then_some(f));
-            w += timing::copied_growth(clock, Motion::system(), self.st.cfg.get().general.lang());
+            w += timing::copied_growth(&self.state, clock, Motion::system(), self.st.cfg.get().general.lang());
         }
         w
     }
@@ -176,10 +180,10 @@ impl HudView {
     }
 
     fn completing(&self) -> bool {
-        let end = match self.state {
-            HudState::Copied => COPY_END,
-            HudState::Inserted | HudState::Replaced => OUTCOME_END,
-            _ => return false,
+        let end = match Outcome::of(&self.state) {
+            Some(Outcome::Copied) => COPY_END,
+            Some(Outcome::Inserted) => OUTCOME_END,
+            None => return false,
         };
         self.freeze.is_none() && self.outcome_elapsed(self.elapsed()) < end
     }
