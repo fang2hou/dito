@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
 """Exercise scripts/check-design-file.py against small made-up design files."""
 
+import importlib.util
+import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/check-design-file.py"
@@ -37,10 +43,10 @@ class DesignFileTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.file = Path(directory.name) / "made-up.figcraft"
 
-    def write(self, layers=(), localized=(), images=(USED,), snapshots=()):
+    def write(self, layers=(), localized=(), images=(USED,), snapshots=(), localization=LOCALIZATION_PAGE):
         """A design with one screen page and the localization page, whose layers sit on one board each."""
         nodes = {}
-        pages = {1: ("20 Settings", 2, layers), 3: (LOCALIZATION_PAGE, 4, localized)}
+        pages = {1: ("20 Settings", 2, layers), 3: (localization, 4, localized)}
         for page, (name, board, content) in pages.items():
             nodes[page] = {"id": page, "name": name, "kind": {"type": "page"}}
             nodes[board] = {"id": board, "name": "Board", "parent": page, "kind": {"type": "frame"}}
@@ -108,6 +114,74 @@ class DesignFileTest(unittest.TestCase):
         with zipfile.ZipFile(self.file) as archive:
             self.assertEqual(archive.read("document.json"), before)
 
+    def test_clean_replaces_the_file_in_one_step(self):
+        self.write([text_layer("設定")], images=[USED, UNUSED], snapshots=["1a2b"])
+        before = self.file.read_bytes()
+        with self.file.open("rb") as original:
+            self.assertEqual(self.run_script("--clean").returncode, 0)
+            self.assertEqual(original.read(), before)
+        self.assertNotEqual(self.file.read_bytes(), before)
+        self.assertEqual(list(self.file.parent.iterdir()), [self.file])
+
+    def test_clean_keeps_a_file_that_changed_meanwhile(self):
+        spec = importlib.util.spec_from_file_location("check_design_file", SCRIPT)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        copymode = shutil.copymode
+
+        def touch(path):
+            os.utime(path, ns=(0, 0))
+
+        def grow(path):
+            status = path.stat()
+            path.write_bytes(path.read_bytes() + b"newer")
+            os.utime(path, ns=(status.st_atime_ns, status.st_mtime_ns))
+
+        for change in (touch, grow, Path.unlink):
+            with self.subTest(change.__name__):
+                self.write(snapshots=["1a2b"])
+                saved = []
+
+                def save_during_clean(source, target, change=change, saved=saved):
+                    copymode(source, target)
+                    change(self.file)
+                    saved.append(self.file.read_bytes() if self.file.exists() else None)
+
+                output = io.StringIO()
+                arguments = [str(SCRIPT), "--clean", str(self.file)]
+                with (
+                    mock.patch.object(script.shutil, "copymode", save_during_clean),
+                    mock.patch.object(sys, "argv", arguments),
+                    redirect_stdout(output),
+                ):
+                    self.assertEqual(script.main(), 1)
+                self.assertIn("close it in FigCraft and run `mise run clean:design` again", output.getvalue())
+                self.assertEqual([self.file.read_bytes() if self.file.exists() else None], saved)
+                self.assertEqual(list(self.file.parent.glob("*.tmp")), [])
+
+    def test_missing_or_damaged_file_gives_one_plain_error(self):
+        self.write()
+        whole = self.file.read_bytes()
+        self.file.unlink()
+        for state, content in {
+            "does not exist": None,
+            "is damaged": whole[: len(whole) // 2],
+            "not a FigCraft file": b"",
+        }.items():
+            if content is not None:
+                self.file.write_bytes(content)
+            for option in ((), ("--clean",)):
+                with self.subTest(state, option=option):
+                    result = self.run_script(*option)
+                    self.assertEqual((result.returncode, result.stderr), (1, ""))
+                    self.assertEqual(len(result.stdout.splitlines()), 1)
+                    self.assertIn(f"error: {self.file} ", result.stdout)
+                    self.assertIn(state, result.stdout)
+
+    def test_missing_localization_page_fails(self):
+        self.write(localization="Languages")
+        self.assert_fails(f"page `{LOCALIZATION_PAGE}` is not in the file", "design/sections.toml")
+
     def test_foreign_text_fails_and_names_the_layer(self):
         for script, text in {
             "Hangul": "설정",
@@ -141,8 +215,10 @@ class DesignFileTest(unittest.TestCase):
         self.assert_passes()
 
     def test_language_switcher_labels_and_name_variants_pass(self):
-        labels = ["中文", "日", "中", "English", "Prompts", "Stable", "髙橋", "山﨑", "頰", "國學院", "渡邊"]
-        self.write([text_layer(label) for label in labels])
+        labels = ["中文", "日", "中", "English", "Prompts", "Stable"]
+        names = ["髙橋", "山﨑", "頰", "國學院", "渡邊", "會澤翼", "對馬さん", "觀世", "權藤", "從道", "𠮷野家"]
+        name_kanji = ["單", "檢", "狀", "裝", "錄"]
+        self.write([text_layer(text) for text in labels + names + name_kanji])
         self.assert_passes()
 
     def test_japanese_app_copy_passes(self):

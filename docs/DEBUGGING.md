@@ -75,4 +75,3 @@ Full texts appear only in this log, and only at debug level. Keys and audio are 
 | `config.toml` rewritten on launch | A schema migration ran; the original is saved as `config.toml.v<old>.bak` | `crates/dito-core/src/config/migrate.rs` |
 | `mise run check:design-refs` reports an unknown design id | A `design:<id>` reference has a typo, or its id is missing from `design/sections.toml` | The reported file and line, `design/sections.toml` |
 | `mise run check:design-refs` reports a layer that is not found | The section was renamed, renumbered or removed in the design | `board`, `item` and `layer` of that id in `design/sections.toml` |
-| `mise run check:design-file` reports a snapshot or an unused image | FigCraft wrote it into the file, or a tab opened before the last cleanup saved it back | Close the file in FigCraft, then `mise run clean:design` |

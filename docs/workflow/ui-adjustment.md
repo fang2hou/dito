@@ -21,7 +21,7 @@ If an existing element sits in the wrong place, move it first, then change it. C
 4. Render the entire affected board, including its bottom edge, and inspect its solved bounds. Checking only a selected screen or component is insufficient. Cards, notes and examples must remain inside their board; an unchanged background with overflowing content means the task is not finished.
 5. Save with `file.save`. Save after every change; the user rolls back if needed.
    After changing icon geometry, instances or component-swap properties, run `mise run check:design` against the saved file. Fix failures before handing back the design; check the full affected boards in both themes as well.
-6. Before committing, save and close the file in FigCraft, run `mise run clean:design`, then open it again. FigCraft keeps every image ever placed and adds snapshots of the whole design by itself, so old renders quickly push the file toward GitHub's 100 MB limit. The command removes the snapshots and the images no layer uses, and `mise run check:design-file` fails while any are left ([design/README.md](../../design/README.md), File check).
+6. Before committing, clean the file as described under [File check](../../design/README.md#file-check).
 
 ## 3. Get approval
 

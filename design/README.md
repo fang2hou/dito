@@ -320,8 +320,8 @@ Engineering background: `docs/ARCHITECTURE.md` and the ADRs in `docs/adr/`.
 
 | Finding | Fix |
 | --- | --- |
-| A saved snapshot. FigCraft writes one into the file by itself while it is open | Save and close the file in FigCraft, run `mise run clean:design`, then open it again. A tab left open writes the snapshot back on its next save |
-| An image no layer uses | The same command removes it |
+| A saved snapshot. FigCraft writes them into the file by itself while it is open, and each holds the whole design | Save and close the file in FigCraft, run `mise run clean:design`, then open it again. A tab left open writes the snapshot back on its next save |
+| An image no layer uses. FigCraft keeps every image ever placed | The same command removes it |
 | Hangul, Cyrillic, or a Chinese character Japanese does not use, in a text, a text property, an annotation or a layer name outside `14 Localization` | Write notes and names in English and screen copy in Japanese, or move the layer to `14 Localization` |
 
 A screen that really shows such a text gets an entry in `design/language-exceptions.toml`, with the layer name, the exact text and the reason.

@@ -14,7 +14,9 @@ import sys
 import tomllib
 import unicodedata
 import zipfile
+import zlib
 from collections import defaultdict
+from contextlib import contextmanager
 from pathlib import Path
 
 from figcraft_nodes import flatten_nodes
@@ -27,13 +29,19 @@ SNAPSHOT_INDEX = "versions/index.json"
 IMAGE_INDEX_KEY = re.compile(r'"imageIndex":\s*')
 # cp932 adds the name variants JIS X 0213 leaves out, such as U+9AD9 in the surname Takahashi.
 JAPANESE_ENCODINGS = ("euc_jis_2004", "cp932")
+# In no Japanese encoding, but the first character of the names Yoshinoya and Yoshida in their common variant.
+JAPANESE_NAME_FORMS = {"\U00020bb7"}
 # The encodings also hold old forms and rare characters. These are the common Chinese ones modern Japanese does not
 # write. Forms that live on in Japanese names stay out, because the check may only flag what is certain.
 CHINESE_ONLY = set(
-    "會體發聲對數點變觀權擔擇擴據斷繼續屬譯寫證經輕徑稱單檢錄狀裝從處號區圖圍參廢隨遲遞醫歐穩辭齒齡殘潛畫觸效腦戀繪黨亂沒"
+    "體發聲數點變擔擇擴據斷繼續屬譯寫證經輕徑稱處號區圖圍參廢隨遲遞醫歐穩辭齒齡殘潛畫觸效腦戀繪黨亂沒"
     "你們嗎麼它檔匯佔刪辦"
     "开复无从确启帮"
 )
+
+
+class DesignFileError(Exception):
+    """The file cannot be checked or cleaned; the message is the whole explanation for the user."""
 
 
 def is_foreign(char):
@@ -41,6 +49,8 @@ def is_foreign(char):
     if "HANGUL" in name or "CYRILLIC" in name:
         return True
     if not name.startswith(("CJK UNIFIED IDEOGRAPH", "CJK COMPATIBILITY IDEOGRAPH")):
+        return False
+    if char in JAPANESE_NAME_FORMS:
         return False
     return char in CHINESE_ONLY or not any(encodes(char, codec) for codec in JAPANESE_ENCODINGS)
 
@@ -143,7 +153,10 @@ def snapshot_names(archive):
 
 def split_image_index(text):
     """The document text before and after its image index, and the index itself."""
-    start = IMAGE_INDEX_KEY.search(text).end()
+    key = IMAGE_INDEX_KEY.search(text)
+    if key is None:
+        raise ValueError("the document has no image index")
+    start = key.end()
     index, end = json.JSONDecoder().raw_decode(text, start)
     return text[:start], index, text[end:]
 
@@ -158,9 +171,24 @@ def unused_images(archive, text):
     return {image: size for image, size in sizes.items() if image not in before and image not in after}
 
 
+@contextmanager
+def opened(path):
+    """The archive and its document text, with one plain error for a missing or damaged file."""
+    if not path.is_file():
+        raise DesignFileError(f"{path} does not exist. Fix: check the path, or restore the file from git")
+    try:
+        with zipfile.ZipFile(path) as archive:
+            yield archive, archive.read(DOCUMENT).decode()
+    except (zipfile.BadZipFile, zlib.error, EOFError, KeyError, ValueError) as error:
+        raise DesignFileError(
+            f"{path} is damaged or not a FigCraft file ({error}). Fix: save it again from FigCraft, "
+            f"or restore it from git"
+        ) from error
+
+
 def check(path, exceptions):
-    with zipfile.ZipFile(path) as archive:
-        text = archive.read(DOCUMENT).decode()
+    with opened(path) as (archive, text):
+        document = json.loads(text)
         snapshots = snapshot_names(archive)
         images = unused_images(archive, text)
     fix = "Fix: save and close the file in FigCraft, then run `mise run clean:design`"
@@ -168,7 +196,7 @@ def check(path, exceptions):
     if snapshots:
         errors.append(f"the file holds {len(snapshots)} saved snapshot(s): {', '.join(snapshots)}. {fix}")
     errors += [f"no layer on any page uses the image {image} ({size}). {fix}" for image, size in images.items()]
-    language, stale = language_errors(json.loads(text), exceptions)
+    language, stale = language_errors(document, exceptions)
     return errors + language, stale
 
 
@@ -179,9 +207,18 @@ def without_images(text, images):
     return before + json.dumps(kept, separators=(",", ":")) + after
 
 
+def modification(path):
+    """What a save by another app changes, or None when the file is gone."""
+    try:
+        status = path.stat()
+    except FileNotFoundError:
+        return None
+    return status.st_mtime_ns, status.st_size
+
+
 def clean(path):
-    with zipfile.ZipFile(path) as source:
-        text = source.read(DOCUMENT).decode()
+    before = modification(path)
+    with opened(path) as (source, text):
         images = unused_images(source, text)
         dropped = [
             name for name in source.namelist() if name.startswith(SNAPSHOTS) or name.removeprefix(IMAGES) in images
@@ -200,6 +237,11 @@ def clean(path):
                         data = without_images(text, images).encode()
                     result.writestr(entry, data)
             shutil.copymode(path, target)
+            if modification(path) != before:
+                raise DesignFileError(
+                    f"{path} changed while it was being cleaned, so nothing was replaced. "
+                    "Fix: close it in FigCraft and run `mise run clean:design` again"
+                )
             os.replace(target, path)
         finally:
             target.unlink(missing_ok=True)
@@ -213,10 +255,14 @@ def main():
     parser.add_argument("--exceptions", type=Path, default=ROOT / "design/language-exceptions.toml")
     parser.add_argument("--clean", action="store_true", help="remove the snapshots and unused images from the file")
     args = parser.parse_args()
-    if args.clean:
-        clean(args.file)
-        return 0
-    errors, stale = check(args.file, load_exceptions(args.exceptions))
+    try:
+        if args.clean:
+            clean(args.file)
+            return 0
+        errors, stale = check(args.file, load_exceptions(args.exceptions))
+    except DesignFileError as error:
+        print(f"error: {error}")
+        return 1
     for layer, text in sorted(stale):
         print(f"note: {args.exceptions.name}: no layer `{layer}` needs the exception `{shorten(text)}` any more")
     for error in errors:
