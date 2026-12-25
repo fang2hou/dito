@@ -1,5 +1,6 @@
 //! The Wordbook page: words with optional spoken forms and a language scope, added in one form, listed as chips that
-//! open the Edit word dialog, and searched by term or spoken form (`design:settings/wordbook/spoken-forms`).
+//! open the Edit word dialog, and searched by term or spoken form (`design:settings/wordbook/spoken-forms`). Words the
+//! user corrected in dictated text wait above them (`design:settings/wordbook/suggestions`).
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -8,7 +9,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dito_core::config::Source;
+use dito_core::config::{Config, Source};
 use dito_core::i18n::{Lang, Tr, fmt};
 use dito_core::store::{WordbookEntry, parse_spoken_list};
 use gpui_kit::prelude::*;
@@ -46,6 +47,7 @@ impl Failure {
 }
 
 mod find_words;
+mod suggestions;
 
 pub(super) struct ModalChanged;
 
@@ -57,8 +59,8 @@ const CHIP_H: f32 = 48.;
 const GRID_GAP: f32 = 10.;
 const ROW_PITCH: f32 = CHIP_H + GRID_GAP;
 /// Rows built beyond the window on each side. The grid's top is known from the frame before, and nothing above the
-/// grid grows or shrinks by this much in one frame.
-const OVERSCAN_ROWS: usize = 4;
+/// grid grows or shrinks by this much in one frame: the most is a full list of suggestions, 310 pt.
+const OVERSCAN_ROWS: usize = 6;
 /// Two, so that a chip the change moved out of the built rows while hovered is sampled once more after its hover
 /// is dropped.
 const RESYNC_RENDERS: u8 = 2;
@@ -165,6 +167,7 @@ pub struct WordbookPage {
     deleting: bool,
     delete_focus: FocusHandle,
     find: find_words::FindWords,
+    suggestions: suggestions::Suggestions,
     edit_term: Entity<InputState>,
     edit_spoken: Entity<InputState>,
     /// The Edit word dialog, while it is open.
@@ -228,6 +231,7 @@ impl QueryPage for WordbookPage {
 
     fn applied(&mut self, cx: &mut Context<Self>) {
         self.grid.resync = RESYNC_RENDERS;
+        self.sync_suggestions(cx);
         if !self.loaded {
             self.loaded = true;
             cx.notify();
@@ -243,9 +247,11 @@ impl WordbookPage {
             // Each visit starts at the top.
             self.scroll = ScrollHandle::new();
             self.grid.top.set(None);
+            self.st.dictation.suggestions().mark_seen();
             self.load(cx);
         } else {
             self.find.end();
+            self.suggestions = suggestions::Suggestions::default();
             self.edit = None;
             self.add_menu_open = false;
             self.selection = None;
@@ -256,6 +262,7 @@ impl WordbookPage {
 
     pub fn new(st: Arc<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         services::watch_config(&st, cx);
+        Self::watch_suggestions(&st, cx);
         let lang = st.cfg.get().general.lang();
         let add = cx.new(|cx| InputState::new(window, cx).placeholder(lang.tr(Tr::WordbookExampleHint)));
         let add_spoken = cx.new(|cx| InputState::new(window, cx).placeholder(lang.tr(Tr::WordbookSpokenExample)));
@@ -318,6 +325,7 @@ impl WordbookPage {
             deleting: false,
             delete_focus: cx.focus_handle(),
             find: find_words::FindWords::new(window, cx),
+            suggestions: suggestions::Suggestions::default(),
             edit_term,
             edit_spoken,
             edit: None,
@@ -773,7 +781,8 @@ impl WordbookPage {
                 .child(div().child(text(c.t(Tr::WordbookWordsPassedToAsr), 14., FontWeight::NORMAL, p.muted)))
                 .children(self.failure_banner(&c, cx))
                 .child(self.add_card(&c, cx))
-                .child(self.polish_option(&c))
+                .child(self.options_card(&c))
+                .children(self.suggestions_card(&c, window, cx))
                 .child(self.toolbar(&c, total, cx, &fades))
                 .child(if self.loaded { self.word_grid(&c, cx, &rows, &fades) } else { placeholder_grid(&p, window) }),
             Some(&self.scroll),
@@ -895,33 +904,34 @@ impl WordbookPage {
         add_card
     }
 
-    fn polish_option(&self, c: &Ctx) -> Div {
-        let p = c.p;
+    fn options_card(&self, c: &Ctx) -> Div {
+        let p = &c.p;
         let cfg = self.st.cfg.get();
-        let st = self.st.clone();
-        ui::card(&p)
-            .px(px(24.))
-            .py(px(16.))
-            .flex_row()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
+        let switch = |id, on, set: fn(&mut Config, bool)| {
+            let st = self.st.clone();
+            ui::switch(id, p, on, Rc::new(move |on, _, _| services::save_config(&st, |c| set(c, on))))
+        };
+        ui::card(p)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(text(c.t(Tr::WordbookSameSpelling), 14., FontWeight::MEDIUM, p.text))
-                    .child(ui::muted12(&p, c.t(Tr::WordbookWordsSentToPolish))),
+                ui::row_described_lines(
+                    p,
+                    c.t(Tr::WordbookSameSpelling),
+                    [c.t(Tr::WordbookWordsSentToPolish)],
+                    switch("wordbook-polish", cfg.wordbook_for_polish, |c, on| c.wordbook_for_polish = on),
+                    false,
+                )
+                .py(px(16.)),
             )
-            .child(ui::switch(
-                "wordbook-polish",
-                &p,
-                cfg.wordbook_for_polish,
-                Rc::new(move |on, _, _| {
-                    services::save_config(&st, |c| c.wordbook_for_polish = on);
-                }),
-            ))
+            .child(
+                ui::row_described_lines(
+                    p,
+                    c.t(Tr::WordbookSuggest),
+                    [c.t(Tr::WordbookSuggestHint), c.t(Tr::WordbookSuggestPrivate), c.t(Tr::WordbookSuggestNever)],
+                    switch("wordbook-suggest", cfg.wordbook_suggestions, |c, on| c.wordbook_suggestions = on),
+                    true,
+                )
+                .py(px(16.)),
+            )
     }
 
     fn toolbar(&self, c: &Ctx, total: Option<usize>, cx: &mut Context<Self>, fades: &SelectionFades) -> Div {
@@ -1310,8 +1320,14 @@ impl WordbookPage {
             "import" => self.import_from(arg.into(), cx),
             "export" => self.export_to(arg.into(), cx),
             "dismiss" => self.dismiss_failure(cx),
+            "suggest-add" => self.add_suggestion(arg, cx),
+            "suggest-remove" => self.remove_suggestion(arg),
             other => panic!("unknown wordbook probe {other:?}"),
         }
+    }
+
+    pub(super) fn suggested(&self) -> Vec<String> {
+        self.suggestions.terms()
     }
 
     pub(super) fn failure_name(&self) -> Option<&'static str> {

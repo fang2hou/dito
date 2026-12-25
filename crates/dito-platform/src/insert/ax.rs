@@ -184,6 +184,11 @@ impl AxElement {
         self.attribute("AXSelectedTextRange").filter(|value| value.type_of() == AXValueGetTypeID()).map(AxSelection)
     }
 
+    /// UTF-16 location and length of a range attribute.
+    pub(super) fn range(&self, name: &str) -> Option<(usize, usize)> {
+        self.attribute(name).filter(|value| value.type_of() == AXValueGetTypeID()).map(AxSelection)?.range()
+    }
+
     pub(super) fn attribute_names(&self) -> Option<Vec<String>> {
         let mut names: CFArrayRef = std::ptr::null();
         // SAFETY: `self` holds a live element and `names` is a valid out-pointer.

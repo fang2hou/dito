@@ -129,12 +129,12 @@ fn a_click_reaches_an_expanded_row_while_the_list_is_read_again() {
     assert!(rig.history(|page, _| page.expanded.contains(&id)), "the row shows its original text");
     for button in [copy, more] {
         rig.point_at(button);
-        rig.press(button);
+        rig.mouse_down(button);
         // Older than the row, so the row stays under the pointer.
         let added = rig.state().store.add_history(&dictation(9 * DAY)).unwrap();
         rig.history(HistoryPage::changed);
         wait_until("the list is read again", || rig.history(|page, _| page.list.data.item_index(added).is_some()));
-        rig.release(button);
+        rig.mouse_up(button);
     }
     assert!(confirms_copy(&mut rig, id));
     assert_eq!(menu(&mut rig), Some(id));

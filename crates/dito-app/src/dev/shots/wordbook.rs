@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use dito_core::config::{Appearance, DisplayLanguage};
 use dito_core::i18n::Lang;
 use dito_core::store::WordbookEntry;
+use dito_core::wordbook_learn::LearnedCandidate;
 use gpui_kit::*;
 
-use super::capture::{page_shot, resize_settings_window, theme_tag};
-use super::input::{click, on_settings_window, press_key};
+use super::capture::{page_shot, render_settings_window, resize_settings_window, save, theme_tag};
+use super::input::{click, hover, on_settings_window, press_key, redraw};
 use crate::services;
 use crate::settings::{self, Page};
 use crate::state::AppState;
@@ -257,6 +258,120 @@ pub async fn wordbook_spoken_form_shots(st: &Arc<AppState>, dir: &Path, cx: &mut
         // The next pass imports the list again, so the renamed entry goes first.
         probe(cx, "remove", "Race");
         cx.background_executor().timer(Duration::from_millis(300)).await;
+    }
+    services::save_config(st, |c| {
+        c.general.appearance = original.general.appearance;
+        c.general.display_language = original.general.display_language;
+    });
+}
+
+/// The corrections of `design:settings/wordbook/suggestions`, the first ones on top of the list.
+const FEW: [(Option<&str>, &str); 3] =
+    [(Some("ノースウインド"), "Northwind"), (Some("one on one"), "1on1"), (Some("ササキ"), "笹木")];
+const MANY: [(Option<&str>, &str); 8] = [
+    FEW[0],
+    FEW[1],
+    (Some("クーバネティス"), "Kubernetes"),
+    (Some("ファブリカン"), "Fabrikam"),
+    FEW[2],
+    (Some("クロード"), "Claude"),
+    (Some("バーセル"), "Vercel"),
+    (None, "GitHub"),
+];
+const SPECIAL: [(Option<&str>, &str); 3] = [
+    (Some("モーティング"), "MTG"),
+    (
+        Some("インフォーメーションテクノロジーソリューションズ株式会社"),
+        "インフォメーションテクノロジーソリューションズ株式会社",
+    ),
+    (None, "GitHub"),
+];
+
+fn suggest(st: &AppState, words: &[(Option<&str>, &str)]) {
+    let word = |&(heard, term): &(Option<&str>, &str)| LearnedCandidate {
+        term: term.to_owned(),
+        spoken_form: heard.map(str::to_owned),
+        lang: heard.map(|_| Lang::Ja),
+        seen_count: 1,
+    };
+    st.dictation.suggestions().clear();
+    st.dictation.suggestions().record(words.iter().rev().map(word).collect());
+}
+
+fn suggested(cx: &mut AsyncApp) -> Vec<String> {
+    cx.update(|cx| settings::handle(cx).map(|(_, view)| view.read(cx).wordbook_suggested(cx))).expect("settings window")
+}
+
+/// Opt-in: `DITO_SHOTS_ONLY=wordbooksuggestions`, with `--mock --data-dir <dir>`. The list of corrected words with a
+/// few, many and unusual ones, a tooltip, the keyboard focus, folding away after the switch, a word that cannot be saved, and the dot in the sidebar
+/// and on the rail.
+pub async fn wordbook_suggestion_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
+    let db = st.opts.data_dir.clone().expect("wordbook suggestion shots need --data-dir").join("dito.db");
+    let original = st.cfg.get();
+    st.store.add_word_entry("MTG", &["meeting".to_owned()], Some(Lang::Ja), 1).expect("add a known word");
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let tag = theme_tag(appearance);
+        let shot = |name: &str| format!("wordbook-suggestions-{name}-{tag}.png");
+        services::save_config(st, |c| {
+            c.general.appearance = appearance;
+            c.general.display_language = DisplayLanguage::Ja;
+        });
+        suggest(st, &FEW);
+        open_wordbook(st, cx);
+        cx.background_executor().timer(Duration::from_millis(900)).await;
+        page_shot(cx, dir, &shot("few")).await;
+        on_settings_window(cx, |window, cx, _| hover(window, cx, point(px(977.), px(676.))));
+        page_shot(cx, dir, &shot("tooltip")).await;
+        on_settings_window(cx, |window, cx, _| {
+            click(window, cx, point(px(600.), px(303.)));
+            redraw(window, cx);
+            press_key(window, cx, "tab");
+        });
+        page_shot(cx, dir, &shot("keyboard")).await;
+        on_settings_window(cx, |window, cx, _| window.blur(cx));
+        for (language, name) in [
+            (DisplayLanguage::En, "en"),
+            (DisplayLanguage::Zh, "zh"),
+            (DisplayLanguage::ZhHant, "zh-hant"),
+            (DisplayLanguage::Ko, "ko"),
+            (DisplayLanguage::Mn, "mn"),
+            (DisplayLanguage::Fr, "fr"),
+        ] {
+            services::save_config(st, |c| c.general.display_language = language);
+            page_shot(cx, dir, &shot(name)).await;
+        }
+        services::save_config(st, |c| c.general.display_language = DisplayLanguage::Ja);
+        suggest(st, &MANY);
+        cx.update(|cx| resize_settings_window(cx, 1120., 1000.));
+        page_shot(cx, dir, &shot("many")).await;
+        cx.update(|cx| resize_settings_window(cx, 1120., 860.));
+        suggest(st, &SPECIAL);
+        page_shot(cx, dir, &shot("special")).await;
+
+        let lock = DbLock::hold(&db, cx).await;
+        probe(cx, "suggest-add", "GitHub");
+        expect_failure(cx, Some("add"), Duration::from_secs(15)).await;
+        assert_eq!(suggested(cx).last().map(String::as_str), Some("GitHub"), "a word that was not saved stays");
+        page_shot(cx, dir, &shot("failed")).await;
+        drop(lock);
+        probe(cx, "dismiss", "");
+
+        suggest(st, &FEW);
+        cx.background_executor().timer(Duration::from_millis(500)).await;
+        services::save_config(st, |c| c.wordbook_suggestions = false);
+        cx.background_executor().timer(Duration::from_millis(90)).await;
+        if let Some(Ok(img)) = render_settings_window(cx) {
+            save(dir, &shot("folding"), img);
+        }
+        page_shot(cx, dir, &shot("off")).await;
+        assert!(suggested(cx).is_empty());
+        services::save_config(st, |c| c.wordbook_suggestions = true);
+
+        cx.update(|cx| settings::open(st.clone(), Page::Models, cx));
+        suggest(st, &FEW);
+        page_shot(cx, dir, &shot("dot")).await;
+        cx.update(|cx| resize_settings_window(cx, 900., 720.));
+        page_shot(cx, dir, &shot("dot-rail")).await;
     }
     services::save_config(st, |c| {
         c.general.appearance = original.general.appearance;

@@ -33,6 +33,7 @@ pub mod updater;
 pub use time::unix_seconds;
 pub mod word_finder;
 pub mod wordbook_learn;
+pub mod wordbook_suggestions;
 
 pub use audio::AudioClip;
 pub use config::{Config, ConfigStore};

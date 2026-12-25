@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Point, Window, point, px,
+    AnyWindowHandle, App, Context, ElementId, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, point, px,
 };
 
 use super::Settings;
@@ -91,20 +91,37 @@ impl SettingsRig {
         self.send(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
     }
 
-    pub(in crate::settings) fn press(&mut self, position: Point<Pixels>) {
+    pub(in crate::settings) fn mouse_down(&mut self, position: Point<Pixels>) {
         let button = MouseButton::Left;
         self.send(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
     }
 
-    pub(in crate::settings) fn release(&mut self, position: Point<Pixels>) {
+    pub(in crate::settings) fn mouse_up(&mut self, position: Point<Pixels>) {
         let button = MouseButton::Left;
         self.send(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
     }
 
     pub(in crate::settings) fn click(&mut self, position: Point<Pixels>) {
         self.point_at(position);
-        self.press(position);
-        self.release(position);
+        self.mouse_down(position);
+        self.mouse_up(position);
+    }
+
+    /// Presses and releases `key` in the active window, as it is drawn now.
+    pub(in crate::settings) fn press(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+        self.window
+            .update(&mut self.app.cx, |_, window, cx| {
+                window.activate_window();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.dispatch_event(PlatformInput::KeyDown(down), cx);
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        self.app.cx.run_until_parked();
     }
 
     /// Moves the pointer over the lower right quarter of the window, where a dialog has its answers, until `id` lights

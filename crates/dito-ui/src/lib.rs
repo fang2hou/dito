@@ -60,7 +60,7 @@ pub use banner::{BannerAction, BannerTone, banner, banner_with_tone, dismissible
 pub use button::{
     BtnKind, BtnSize, CONTROL_H, CircleAppearance, CircleSize, bare_icon_button, button, button_with, circle_control,
     circle_control_with_glyph, close_button, disabled_button, disabled_icon_button, disabled_icon_button_with,
-    icon_button, icon_button_with, status_disc,
+    icon_button, icon_button_with, labeled_icon_button, status_disc,
 };
 pub use callbacks::{Cb, CopyCb, IndexCb, ToggleCb, cbk, cbk_copy, cbk_idx, click_cb};
 pub use chip::{chip_surface, selection_ring, wordbook_chip_surface};

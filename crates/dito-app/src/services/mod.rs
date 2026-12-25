@@ -29,7 +29,8 @@ pub use local_models::follow_local_models;
 pub use meeting_notes::{ChatModelWatch, cloud_chat_model, follow_meeting_notes, meeting_notes_deps};
 pub use own_window_sink::{OwnWindowInserts, own_window_sink, serve_own_window_inserts};
 pub use queries::{
-    StatsSnapshot, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot, wordbook_words,
+    StatsSnapshot, SuggestedWord, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot,
+    wordbook_words,
 };
 pub use save_config::{save_config, try_save_config};
 pub use store_secret::{copy_secret, try_store_secret};

@@ -10,6 +10,7 @@ use super::progress::{ProcessingEstimate, StepTimes};
 use crate::error::ProviderResult;
 use crate::intent::{Decision, Intent};
 use crate::pipeline::{Output, PipelineError, PipelinePhase};
+use crate::wordbook_suggestions::WordbookSuggestions;
 
 pub(super) enum Msg {
     Cmd(Command),
@@ -22,6 +23,8 @@ pub(super) enum Msg {
     /// The wait of a recording whose capsule is held back is over.
     RevealCapsule(u64),
     Step(u64, StepResult),
+    /// The recording lasted longer than a typing chord, so the dictation before it is read back.
+    ReadBack(u64),
     /// Dito quits; answered once nothing of the current run is left to do.
     ShutDown(oneshot::Sender<()>),
 }
@@ -54,27 +57,16 @@ pub(super) fn lift(mute: &Mute) {
 #[derive(Clone)]
 pub struct DictationHandle {
     pub(super) tx: mpsc::UnboundedSender<Msg>,
-    hud: watch::Receiver<HudState>,
-    run_kind: watch::Receiver<RunKind>,
-    recording_started: watch::Receiver<Option<Instant>>,
-    processing: watch::Receiver<ProcessingEstimate>,
-    step_times: watch::Receiver<StepTimes>,
-    mute: Mute,
+    pub(super) hud: watch::Receiver<HudState>,
+    pub(super) run_kind: watch::Receiver<RunKind>,
+    pub(super) recording_started: watch::Receiver<Option<Instant>>,
+    pub(super) processing: watch::Receiver<ProcessingEstimate>,
+    pub(super) step_times: watch::Receiver<StepTimes>,
+    pub(super) mute: Mute,
+    pub(super) suggestions: Arc<WordbookSuggestions>,
 }
 
 impl DictationHandle {
-    pub(super) fn new(
-        tx: mpsc::UnboundedSender<Msg>,
-        hud: watch::Receiver<HudState>,
-        run_kind: watch::Receiver<RunKind>,
-        recording_started: watch::Receiver<Option<Instant>>,
-        processing: watch::Receiver<ProcessingEstimate>,
-        step_times: watch::Receiver<StepTimes>,
-        mute: Mute,
-    ) -> Self {
-        Self { tx, hud, run_kind, recording_started, processing, step_times, mute }
-    }
-
     pub fn send(&self, c: Command) {
         let _ = self.tx.send(Msg::Cmd(c));
     }
@@ -112,5 +104,10 @@ impl DictationHandle {
 
     pub fn step_times(&self) -> StepTimes {
         *self.step_times.borrow()
+    }
+
+    /// The words the user corrected in past dictations, waiting to be added to the wordbook or removed.
+    pub fn suggestions(&self) -> &Arc<WordbookSuggestions> {
+        &self.suggestions
     }
 }

@@ -38,6 +38,8 @@ pub struct Output {
     pub polished: Option<String>,
     pub polish_error: Option<ProviderError>,
     pub lang: Lang,
+    /// The language the spoken forms of the wordbook are matched in for the whole run ([`spoken_forms_lang`]).
+    pub spoken_lang: Option<Lang>,
     pub asr_ms: u64,
     /// How much audio the recognition timed by `asr_ms` covered: the whole clip, or only its tail when the rest was
     /// recognized while it was recorded.
@@ -115,7 +117,7 @@ pub async fn run(
 ) -> Result<Output, PipelineError> {
     reject_silent(job.clip)?;
     on_phase(PipelinePhase::Transcribing);
-    let (mut out, spoken_lang) = match job.pre.filter(|pre| !pre.segments.is_empty()) {
+    let mut out = match job.pre.filter(|pre| !pre.segments.is_empty()) {
         // The spans were cut in the live buffer; a clip whose lead-in was trimmed (Bluetooth) starts later than it.
         Some(pre) => match job.clip.live_to_trimmed_offset(pre.cut()) {
             Some(cut) => transcribe_rest(engines, cfg, job.clip, job.wordbook, pre, cut, cancel).await?,
@@ -131,7 +133,7 @@ pub async fn run(
         },
         None => transcribe(engines, cfg, job.clip, job.wordbook, cancel).await?,
     };
-    polish(engines, cfg, job, spoken_lang, on_phase, cancel, &mut out).await?;
+    polish(engines, cfg, job, on_phase, cancel, &mut out).await?;
     Ok(out)
 }
 
@@ -144,7 +146,7 @@ pub async fn transcribe_clip(
     cancel: &CancellationToken,
 ) -> Result<Output, PipelineError> {
     reject_silent(clip)?;
-    Ok(transcribe(engines, cfg, clip, wordbook, cancel).await?.0)
+    transcribe(engines, cfg, clip, wordbook, cancel).await
 }
 
 fn reject_silent(clip: &AudioClip) -> Result<(), PipelineError> {
@@ -189,15 +191,14 @@ async fn recognize(
     Ok(result)
 }
 
-/// The ASR stage, returning its output with the language its spoken forms are matched in for the rest of the run
-/// ([`spoken_forms_lang`]).
+/// The ASR stage for the whole clip.
 async fn transcribe(
     engines: &dyn Engines,
     cfg: &Config,
     clip: &AudioClip,
     wordbook: &[WordbookEntry],
     cancel: &CancellationToken,
-) -> Result<(Output, Option<Lang>), PipelineError> {
+) -> Result<Output, PipelineError> {
     let started = Instant::now();
     let transcript = recognize(engines, cfg, clip, wordbook, cancel).await?.map_err(PipelineError::Failed)?;
     let asr_ms = started.elapsed().as_millis() as u64;
@@ -216,7 +217,7 @@ async fn transcribe_rest(
     pre: &PreTranscript,
     cut: usize,
     cancel: &CancellationToken,
-) -> Result<(Output, Option<Lang>), PipelineError> {
+) -> Result<Output, PipelineError> {
     let started = Instant::now();
     let tail = AudioClip::new(clip.samples[cut..].to_vec());
     // Only a tail too short to hold a word is skipped. A quiet one is still sent: the whole clip would have reached
@@ -277,15 +278,14 @@ fn finish_transcript(
     wordbook: &[WordbookEntry],
     asr_ms: u64,
     asr_audio_ms: u64,
-) -> Result<(Output, Option<Lang>), PipelineError> {
+) -> Result<Output, PipelineError> {
     let lang = transcript_lang(reported, &raw);
     let spoken_lang = spoken_forms_lang(reported, &raw);
     let text = restore_written_forms(raw, wordbook, spoken_lang, "asr");
     if text.trim().is_empty() {
         return Err(PipelineError::Failed(ProviderError::new(ErrorKind::NoSpeech, "nothing was transcribed")));
     }
-    let out = Output { raw: text, polished: None, polish_error: None, lang, asr_ms, asr_audio_ms, polish_ms: 0 };
-    Ok((out, spoken_lang))
+    Ok(Output { raw: text, polished: None, polish_error: None, lang, spoken_lang, asr_ms, asr_audio_ms, polish_ms: 0 })
 }
 
 /// The language reported for the most audio, so a short span heard as another language does not decide for the
@@ -304,13 +304,11 @@ fn main_language<'a>(spans: impl Iterator<Item = (Option<&'a str>, usize)>) -> O
     votes.iter().rev().max_by_key(|(.., total)| *total).map(|(_, language, _)| *language)
 }
 
-/// Leaves `out` untouched when polishing is off. `spoken_lang` is the language the engine reported for the
-/// transcript, which the polished text is restored in again.
+/// Leaves `out` untouched when polishing is off.
 async fn polish(
     engines: &dyn Engines,
     cfg: &Config,
     job: &PipelineJob<'_>,
-    spoken_lang: Option<Lang>,
     on_phase: &(dyn Fn(PipelinePhase) + Send + Sync),
     cancel: &CancellationToken,
     out: &mut Output,
@@ -345,7 +343,7 @@ async fn polish(
     let resolved = resolve_polish_model(engines, cfg, cancel).await?;
     let result = polish_prompt(engines, cfg, cancel, resolved, &out.raw, &plain, contextual).await?;
     match result {
-        Ok(Some(text)) => out.polished = Some(restore_written_forms(text, job.wordbook, spoken_lang, "polish")),
+        Ok(Some(text)) => out.polished = Some(restore_written_forms(text, job.wordbook, out.spoken_lang, "polish")),
         Ok(None) => {}
         Err(error) => out.polish_error = Some(error),
     }

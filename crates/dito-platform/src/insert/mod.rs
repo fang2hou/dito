@@ -20,7 +20,7 @@ pub use focus::{has_text_target, warm_focus};
 pub use focus_warmer::MacFocusWarmer;
 pub use insert_error::InsertError;
 pub use pasteboard::{ClipboardSwap, copy_to_clipboard};
-pub use post_edit::{InsertAnchor, capture_insert_anchor, read_edited_span};
+pub use post_edit::MacCorrections;
 pub use selection::{FieldText, Selection, capture_selection};
 pub use selection_source::MacSelection;
 pub use terminals::is_terminal_app;

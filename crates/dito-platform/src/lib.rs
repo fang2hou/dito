@@ -4,7 +4,9 @@ pub mod audio;
 pub mod hotkey;
 pub mod insert;
 pub mod keymap;
+mod names;
 pub mod permissions;
+mod reading;
 pub mod system;
 pub mod updater;
 

@@ -1,21 +1,26 @@
 //! Reads back, through Accessibility only, the text Dito inserted once the user had a moment to correct it, for
-//! `dito_core::wordbook_learn`. Nothing here is wired into dictation yet: the suggestions it feeds wait for their
-//! screen in the design (ADR-0001).
+//! `dito_core::wordbook_learn` (ADR-0008).
 //!
 //! The anchor keeps no text of the field: only where the inserted span started and a hash of the few characters on
 //! each side of it. Reading back finds those hashes again near where they were and returns what lies between them,
-//! or nothing when the focus moved, the element changed, secure input came on, or the hashes no longer line up. It
-//! never copies, never touches the clipboard, and never reads a password field, a terminal or a terminal's input.
+//! or nothing when the focus moved, the element changed, secure input came on, an input method is still composing, or
+//! the hashes no longer line up. It never copies, never touches the clipboard, and never reads a password field, a terminal or a
+//! terminal's input.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
+use dito_core::controller::{CorrectionSource, InsertedSpan};
+use dito_core::i18n::Lang;
+use dito_core::wordbook_learn::Linguist;
 use objc2_app_kit::NSRunningApplication;
 
 use super::ax::AxElement;
 use super::focus::{is_trusted, own_pid, read_focus};
 use super::terminals::{is_terminal_app, secure_input_on};
 use super::verify::is_xterm_input;
+use crate::names::{ENGLISH, is_dictionary_word, is_ordinary, person_name};
+use crate::reading::latin_reading;
 use crate::with_autorelease_pool;
 
 /// Characters hashed on each side of the inserted span.
@@ -27,37 +32,54 @@ const MAX_GROWTH: usize = 64;
 /// A field longer than this is a document, not a place a dictation is fixed in, and is never read.
 const MAX_FIELD_UTF16: usize = 200_000;
 const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
+/// What an input method is composing, as AppKit fields report it.
+const MARKED_RANGE: &str = "AXTextInputMarkedRange";
+/// Seconds one question to the app may take. The reads run on a blocking pool thread, which an app that stopped
+/// answering must not hold for the default of several seconds each.
+const ANSWER_TIMEOUT: f32 = 1.0;
+
+/// Reads the inserted text again through Accessibility.
+pub struct MacCorrections;
+
+impl CorrectionSource for MacCorrections {
+    /// `None` without Accessibility, with secure input on, in a password field, a terminal or Dito itself, or when the
+    /// text before the caret is not `inserted` (the app rewrote it as it arrived).
+    fn mark(&self, inserted: &str) -> Option<Box<dyn InsertedSpan>> {
+        let anchor = with_autorelease_pool(|| capture(inserted))?;
+        Some(Box::new(anchor))
+    }
+}
+
+impl Linguist for MacCorrections {
+    fn reading(&self, text: &str, lang: Option<Lang>) -> Option<String> {
+        with_autorelease_pool(|| latin_reading(text, lang))
+    }
+
+    fn person_name(&self, text: &str, changed: &Range<usize>, lang: Option<Lang>) -> Option<Range<usize>> {
+        with_autorelease_pool(|| person_name(text, changed, lang))
+    }
+
+    fn is_ordinary(&self, text: &str, lang: Option<Lang>) -> bool {
+        with_autorelease_pool(|| is_ordinary(text, lang))
+    }
+
+    fn is_dictionary_word(&self, word: &str) -> bool {
+        with_autorelease_pool(|| is_dictionary_word(word, ENGLISH))
+    }
+}
 
 /// Where a dictation was inserted, to read it back after the user edits it. Holds no text of the field.
-#[derive(Debug)]
-pub struct InsertAnchor {
+struct InsertAnchor {
     pid: i32,
     bundle_id: String,
     element: AxElement,
     marks: SpanMarks,
 }
 
-impl InsertAnchor {
-    pub fn pid(&self) -> i32 {
-        self.pid
+impl InsertedSpan for InsertAnchor {
+    fn read_back(&self) -> Option<String> {
+        with_autorelease_pool(|| read_span(self))
     }
-
-    pub fn bundle_id(&self) -> &str {
-        &self.bundle_id
-    }
-}
-
-/// Marks the span just inserted, which must end at the caret of the focused field. `None` without Accessibility,
-/// with secure input on, in a password field, a terminal or Dito itself, or when the text before the caret is not
-/// `inserted` (the app rewrote it as it arrived).
-pub fn capture_insert_anchor(inserted: &str) -> Option<InsertAnchor> {
-    with_autorelease_pool(|| capture(inserted))
-}
-
-/// The text now where the anchored span was, as the user left it. `None` when the field cannot be read the same way
-/// as at capture, or the span cannot be found again for sure.
-pub fn read_edited_span(anchor: &InsertAnchor) -> Option<String> {
-    with_autorelease_pool(|| read_span(anchor))
 }
 
 fn capture(inserted: &str) -> Option<InsertAnchor> {
@@ -69,16 +91,17 @@ fn capture(inserted: &str) -> Option<InsertAnchor> {
         return None;
     }
     let bundle_id = bundle_id_of(target.pid)?;
-    if is_terminal_app(&bundle_id) || !is_readable(&target.element) {
+    let element = target.element.with_timeout(ANSWER_TIMEOUT);
+    if is_terminal_app(&bundle_id) || !is_readable(&element) {
         return None;
     }
-    let (caret, selected) = target.element.selection()?.range()?;
+    let (caret, selected) = element.selection()?.range()?;
     if selected != 0 {
         return None;
     }
-    let value = read_value(&target.element)?;
+    let value = read_value(&element)?;
     let marks = SpanMarks::capture(&value, caret, inserted)?;
-    Some(InsertAnchor { pid: target.pid, bundle_id, element: target.element, marks })
+    Some(InsertAnchor { pid: target.pid, bundle_id, element, marks })
 }
 
 fn read_span(anchor: &InsertAnchor) -> Option<String> {
@@ -90,6 +113,9 @@ fn read_span(anchor: &InsertAnchor) -> Option<String> {
         return None;
     }
     if bundle_id_of(anchor.pid).as_deref() != Some(anchor.bundle_id.as_str()) || !is_readable(&anchor.element) {
+        return None;
+    }
+    if anchor.element.range(MARKED_RANGE).is_some_and(|(_, composing)| composing > 0) {
         return None;
     }
     let value = read_value(&anchor.element)?;
