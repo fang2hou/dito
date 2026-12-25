@@ -47,7 +47,7 @@ impl Onboarding {
                 self.seen[1] = true;
                 self.seen[2] |= hold;
             }
-            HudState::Inserted if self.tried_ok => {
+            HudState::Inserted | HudState::NotPolished if self.tried_ok => {
                 self.seen[2] = true;
             }
             _ => {}

@@ -30,6 +30,16 @@ pub enum HistoryRerunError {
     Task(#[from] tokio::task::JoinError),
 }
 
+impl HistoryRerunError {
+    /// `None` when it was not an engine that failed.
+    pub fn kind(&self) -> Option<ErrorKind> {
+        match self {
+            Self::Provider(error) | Self::Pipeline(PipelineError::Failed(error)) => Some(error.kind),
+            _ => None,
+        }
+    }
+}
+
 pub async fn transcribe_again(
     engines: &dyn Engines,
     store: Arc<Store>,

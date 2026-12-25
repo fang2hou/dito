@@ -1,5 +1,6 @@
 //! The icon of the finished stage.
 
+use dito_core::controller::HudState;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -9,7 +10,7 @@ use crate::ui::Motion;
 use super::Scale;
 use super::timing::{self, OUTCOME_ICON_S};
 
-const CHECK_ICON: f32 = 18.;
+pub(super) const CHECK_ICON: f32 = 18.;
 pub(super) const COPY_ICON: f32 = 18.;
 
 fn check_trace(progress: f32) -> Vec<(f32, f32)> {
@@ -72,10 +73,21 @@ fn drawn_check(progress: f32, scale: Scale) -> AnyElement {
     .into_any_element()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Outcome {
     Inserted,
     Copied,
+}
+
+impl Outcome {
+    /// `None` while a run is still going, and for a run that ended without a result.
+    pub(super) fn of(state: &HudState) -> Option<Self> {
+        match state {
+            HudState::Inserted | HudState::NotPolished | HudState::Replaced => Some(Self::Inserted),
+            HudState::Copied | HudState::NotPolishedCopied => Some(Self::Copied),
+            _ => None,
+        }
+    }
 }
 
 /// The halo is fixed, so it is cached in the owning window's element state.

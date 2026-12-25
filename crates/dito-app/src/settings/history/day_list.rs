@@ -1,3 +1,4 @@
+use dito_core::error::ErrorKind;
 use dito_core::i18n::{Lang, Tr};
 use dito_core::intent::Intent;
 use dito_core::prompts::Prompts;
@@ -6,6 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use super::page::HistoryPage;
+use super::polish_failure;
 use crate::settings::Ctx;
 use crate::timefmt::{hhmm, local_day, ymd};
 use crate::ui::{self, text};
@@ -20,12 +22,24 @@ pub(super) struct HistoryRow {
     pub(super) result: Option<SharedString>,
     pub(super) final_text: SharedString,
     pub(super) error: Option<SharedString>,
+    /// Set for a dictation whose polishing failed, so its text is the original.
+    pub(super) not_polished: Option<SharedString>,
     pub(super) audio_path: Option<SharedString>,
     pub(super) source: Option<SharedString>,
     pub(super) target: SharedString,
     pub(super) time: SharedString,
     pub(super) command_tool: Option<Intent>,
     pub(super) command_outcome: Option<CommandOutcome>,
+}
+
+/// An error that names no kind, from an earlier version, gives no reason.
+fn not_polished(lang: Lang, entry: &HistoryEntry) -> Option<SharedString> {
+    if entry.kind != HistoryKind::Dictation || entry.polished.is_some() {
+        return None;
+    }
+    let reason = ErrorKind::decode(entry.error.as_deref()?)
+        .and_then(|(kind, _)| polish_failure::reason(kind, entry.engines.polish.as_deref()));
+    Some(polish_failure::line(lang, Tr::HistoryNotPolished, reason).into())
 }
 
 #[derive(Clone, PartialEq)]
@@ -49,6 +63,7 @@ impl HistorySnapshot {
             .into_iter()
             .map(|entry| {
                 let error = entry.error.as_deref().map(|error| ui::error_line(lang, error).into());
+                let not_polished = not_polished(lang, &entry);
                 let target = ui::history_target_label(lang, prompts, &entry.style, &entry.app);
                 let duration =
                     SharedString::from(format!("{}:{:02}", entry.duration_ms / 60_000, entry.duration_ms / 1000 % 60));
@@ -67,6 +82,7 @@ impl HistorySnapshot {
                     result,
                     final_text,
                     error,
+                    not_polished,
                     audio_path: entry.audio_path.map(SharedString::from),
                     source: entry.source.map(SharedString::from),
                     target,
@@ -232,5 +248,36 @@ mod tests {
 
         let after_midnight = HistorySnapshot::new(entries, Lang::En, &prompts, JST, day + 1);
         assert_eq!(headings(&after_midnight), [Lang::En.tr(Tr::HistoryYesterday), &ymd(day - 1), &ymd(day - 5)]);
+    }
+
+    #[test]
+    fn a_dictation_whose_polishing_failed_says_why_in_known_words_only() {
+        let line = |change: fn(&mut HistoryEntry)| {
+            let mut entry = entry(1, 0);
+            entry.engines.polish = Some("local:some-model".into());
+            change(&mut entry);
+            HistorySnapshot::new(vec![entry], Lang::En, &Prompts::default(), JST, 0).rows.remove(0).not_polished
+        };
+        let plain = Lang::En.tr(Tr::HistoryNotPolished);
+        let because = |reason: Tr| Some(format!("{plain} ({})", Lang::En.tr(reason)).into());
+
+        assert_eq!(line(|e| e.error = Some("Network: refused".into())), because(Tr::ErrorsConnectFailed));
+        assert_eq!(line(|e| e.error = Some("Auth: HTTP 401: key sk-1".into())), because(Tr::ErrorsAuthFailed));
+        assert_eq!(line(|e| e.error = Some("Timeout: waited".into())), because(Tr::ErrorsNoResponse));
+        assert_eq!(line(|e| e.error = Some("RateLimit: HTTP 429".into())), because(Tr::ErrorsTooManyRequests));
+        assert_eq!(line(|e| e.error = Some("ModelNotFound: HTTP 404".into())), because(Tr::ErrorsModelNotFound));
+        assert_eq!(line(|e| e.error = Some("BadResponse: empty".into())), because(Tr::ErrorsBadResponse));
+        assert_eq!(line(|e| e.error = Some("Unavailable: x".into())), because(Tr::HistoryReasonModelNotReady));
+
+        assert_eq!(line(|e| e.error = Some("Other: HTTP 500: you said hello".into())), Some(plain.into()));
+        assert_eq!(line(|e| e.error = Some("an error without a kind".into())), Some(plain.into()));
+
+        assert_eq!(line(|_| ()), None, "polishing was off");
+        let polished_since = |e: &mut HistoryEntry| {
+            (e.error, e.polished) = (Some("Network: refused".into()), Some("Hello.".into()));
+        };
+        assert_eq!(line(polished_since), None, "earlier versions kept the error of a row that was polished again");
+        let failed = |e: &mut HistoryEntry| (e.error, e.kind) = (Some("Auth: x".into()), HistoryKind::Failed);
+        assert_eq!(line(failed), None, "recognition failed, not polishing");
     }
 }

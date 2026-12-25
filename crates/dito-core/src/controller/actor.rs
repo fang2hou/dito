@@ -122,8 +122,7 @@ enum State {
     Delivering {
         /// The run whose shortcut went down meanwhile; in hold mode, releasing it again clears this.
         pending: Option<Start>,
-        /// A command's result went over the selection, which reads as `Replaced` instead of `Inserted`.
-        replaced: bool,
+        content: Content,
         /// The command whose result is being delivered; its history row is written with the outcome.
         run: Option<CommandRun>,
     },
@@ -132,6 +131,16 @@ enum State {
     Showing {
         clip: Option<(Arc<AudioClip>, Meta)>,
     },
+}
+
+/// What a delivery types, which decides the outcome the HUD shows for it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Text,
+    /// The original text of a dictation whose polishing failed.
+    Unpolished,
+    /// A command's result that goes over the selection.
+    Replacement,
 }
 
 impl State {
@@ -767,7 +776,8 @@ impl Actor {
         let method = self.deps.config.get().general.insert_method;
         let (sink, text) = (self.deps.env.sink.clone(), out.text().to_owned());
         trace_log!(?method, chars = text.chars().count(), "delivering at the cursor");
-        self.start_delivery(move || sink.deliver(&text, method), false, None);
+        let content = if out.polish_error.is_some() { Content::Unpolished } else { Content::Text };
+        self.start_delivery(move || sink.deliver(&text, method), content, None);
     }
 
     /// Runs `work` on the blocking pool and enters `Delivering`; its result comes back as `Msg::Delivered`. A command
@@ -775,7 +785,7 @@ impl Actor {
     fn start_delivery(
         &mut self,
         work: impl FnOnce() -> Delivery + Send + 'static,
-        replaced: bool,
+        content: Content,
         run: Option<CommandRun>,
     ) {
         let span = self.span.clone();
@@ -796,20 +806,29 @@ impl Actor {
             }
             .instrument(span),
         );
-        self.state = State::Delivering { pending: None, replaced, run };
+        self.state = State::Delivering { pending: None, content, run };
     }
 
     /// Starts the recording whose key press was held back during the insertion.
     fn delivered(&mut self, delivery: Delivery) {
-        let State::Delivering { pending, replaced, run } = &mut self.state else { return };
-        let (pending, replaced, run) = (pending.take(), *replaced, run.take());
+        let State::Delivering { pending, content, run } = &mut self.state else { return };
+        let (pending, content, run) = (pending.take(), *content, run.take());
         trace_log!(delivery = ?delivery, "delivery finished");
         if let Some(run) = run {
-            self.finish_delivered_command(run, &delivery, replaced);
+            self.finish_delivered_command(run, &delivery, content == Content::Replacement);
         }
         match delivery {
-            Delivery::Inserted if replaced => self.show_outcome(HudState::Replaced, SUCCESS_FLASH),
-            Delivery::Inserted => self.show_outcome(HudState::Inserted, SUCCESS_FLASH),
+            Delivery::Inserted => {
+                let hud = match content {
+                    Content::Text => HudState::Inserted,
+                    Content::Unpolished => HudState::NotPolished,
+                    Content::Replacement => HudState::Replaced,
+                };
+                self.show_outcome(hud, SUCCESS_FLASH);
+            }
+            Delivery::Copied if content == Content::Unpolished => {
+                self.show_outcome(HudState::NotPolishedCopied, COPIED_FLASH)
+            }
             Delivery::Copied => self.show_outcome(HudState::Copied, COPIED_FLASH),
             Delivery::Failed(detail) => self.show_error(ErrorKind::Other, detail, ErrorAction::CloseOnly, None),
         }

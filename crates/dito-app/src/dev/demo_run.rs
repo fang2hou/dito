@@ -22,7 +22,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
             }
             let s = hud.borrow_and_update().clone();
             seen.push(format!("{s:?}"));
-            if matches!(s, HudState::Inserted | HudState::Copied | HudState::Error { .. }) {
+            if delivered(&s) || matches!(s, HudState::Error { .. }) {
                 break Some(s);
             }
         };
@@ -43,7 +43,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
             ),
             None => println!("history: (empty)"),
         }
-        let ok = matches!(outcome, Some(HudState::Inserted | HudState::Copied));
+        let ok = outcome.as_ref().is_some_and(delivered);
         println!("demo-run: {}", if ok { "OK" } else { "FAILED" });
         cx.update(|cx| cx.quit());
         if !ok {
@@ -55,4 +55,8 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
 
 fn latest_history_entry(st: &AppState) -> Option<HistoryEntry> {
     st.store.list_history(&Default::default()).ok().and_then(|history| history.into_iter().next())
+}
+
+fn delivered(state: &HudState) -> bool {
+    matches!(state, HudState::Inserted | HudState::Copied | HudState::NotPolished | HudState::NotPolishedCopied)
 }

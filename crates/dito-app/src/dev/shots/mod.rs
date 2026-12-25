@@ -3,6 +3,7 @@ mod chat;
 mod cloud_speech_tiles;
 mod compare;
 mod demo;
+mod history;
 mod hud;
 mod inline_asr;
 mod input;
