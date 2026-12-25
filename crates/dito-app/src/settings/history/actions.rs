@@ -78,6 +78,9 @@ impl HistoryPage {
     }
 
     pub(super) fn copy(&self, text: &str) -> bool {
+        if !self.st.opts.uses_clipboard() {
+            return true;
+        }
         let copied = dito_platform::insert::copy_to_clipboard(text);
         if let Err(e) = &copied {
             tracing::warn!("copy failed: {e}");
