@@ -31,7 +31,7 @@ Item     NN.MM.K Name     one row group inside the board, e.g. 22.02.1 Microphon
 | 20–29 | `- Screens` | `20 Settings`, `21 HUD & Menu Bar`, `22 Onboarding` |
 | 30–39 | `- Brand` | `30 App Icon` |
 
-Section numbers follow visible order; remove retired sections and close their gaps.
+Board numbers follow visible order; remove retired boards and close their gaps. An item keeps its number when it moves to another group of its board, so the numbers inside a group rise but may skip.
 
 The numbered section is normally the board itself, not a Section node wrapped around a same-named frame. Use a transparent Section only to group multiple related boards, such as the Light and Dark motif boards. Rows, cells and other layout-only frames have no fill or stroke. Keep wrappers only when they own layout, clipping, theme, behavior or a meaningful group.
 
@@ -39,6 +39,7 @@ The numbered section is normally the board itself, not a Section node wrapped ar
 
 | Page | Sections |
 | --- | --- |
+| 01 Conventions | 01.01 Conventions, 01.02 New Item |
 | 10 Color | 10.01 Color, 10.02 Semantic Color |
 | 11 Type, Space & Components | 11.01 Type, Space & Components, 11.02 Icons, 11.03 Controls, 11.04 Token Reference, 11.05 Icon System |
 | 12 Motion | 12.00 Overview, 12.01 Motion Tokens, 12.02 Controls, 12.03 Slider, 12.04 Dropdown, 12.05 Tooltip Travel |
@@ -186,27 +187,7 @@ Documentation tables own one 8 pt rounded outer frame with a 1 pt inside border 
 - A component that brings its own background owns both colors. `21.09 HUD Buttons` (Kind: Cancel, Finish, Dismiss, Retry, Settings; State: Rest, Hover) and `Close Button` on `20.05` (State: Default, Hover) are the reference.
 - A hex value on an instance is allowed only where no variable matches yet; it is a gap to close, not a style.
 
-Wordbook settings on `20.02` use one shared word list without a language selector or filter. The add form contains a flexible word input and a right-aligned 36 pt Add button, with a 12 pt gap and bottom-aligned input and button. Enter adds the word; a successful insertion clears the form and refreshes the list, while blank or duplicate words add nothing. Show the unsupported-hotword notice only for a selected local ASR model without hotword support. Normal and loading examples use the same form, and loading does not disable editing, search or the polishing option. A failed add, delete, import or export shows one failure banner between the page description and the add form (`20.02.4`); Close dismisses it and the next successful action clears it.
-
-Wordbook selection starts when the circular marker revealed on hover is clicked (`20.02.1`). In both modes, hovering an unselected marker fills the inside of its outline. In selection mode (`20.02.5`), clicking anywhere on a word card toggles it. Deselecting the last word exits selection. Search preserves selections, including hidden words. The count is followed by neutral circular Exit and Delete actions. The compact confirmation dialog uses the solid danger fill and white label. Cancel keeps the selection, a successful batch exits selection, and a failed batch keeps it available for retry.
-
-Word selection motion on `20.02.6` uses the 160 ms hover timing with ease-out for ring reveal, inset hover, selection and exit. Pointer down keeps the current appearance. A click starts the selection transition from the hovered ring or the empty ring. A valid release blends the chip surface to `accent_soft` and its border to `accent`. The solid selected disc and check fade in as the unselected outline fades away. Exit fades the selected treatment and controls. The total and selected count crossfade on the same baseline over the same interval, with a softer midpoint to limit visual overlap. Interruptions retarget from the current value. Reduce Motion uses an 80 ms fade with fixed geometry.
-
-Stable selection actions on `20.02.7` reserve the localized width of at least three digits, measured with the count label font. For larger wordbooks, the total determines the number of reserved digits. The 10 pt gap follows that slot, so Exit and Delete do not move when the selected count or its opacity changes.
-
-Find words on `20.02.8` and `20.02.9`: the header action `解析して追加` opens a 620 pt dialog. Its first row holds the title on the left and a three-part switch on the right, `テキスト`, `ファイル` and `ほかの AI`, each segment as wide as its label plus 16 pt on each side (the shared segmented rule). The title names the chosen source (`テキストから単語を解析`, `ファイルから単語を解析`, `ほかの AI で単語を解析`) and takes the rest of the row, so title and switch stay on one line in Japanese, English and Chinese: in Japanese the switch is 267 pt and leaves the title 295 pt, where the longest title needs 214 pt; in English the switch is about 202 pt and the longest title needs 246 pt. Each source keeps what was entered while the dialog is open, and the dialog opens on `テキスト`.
-
-`テキスト` shows one 200 pt text area and `ファイル` one file row (Markdown, plain text, Word or PowerPoint), without field labels because the title names the source. The file row follows the application picker on `20.03.7`: a 72 pt surface with `未選択` and `ファイルを選ぶ`, then the system's 40 pt file icon, the 25 pt file name and `変更`; a file dropped on it is taken as the chosen file. Dito's text model does the work. When that model is a cloud model, both sources show a consent row that names it, and `解析する` stays disabled until the row is checked; the row starts unchecked every time the dialog opens. While looking, the switch and the source dim to the disabled opacity above the shared 8 pt progress bar, which counts finished blocks, and `中止` returns to the source. Dictation and commands come first: the search waits between blocks while one runs. Candidates use the wordbook's word chip in two columns inside a viewport of at most 230 pt that scrolls when the list is longer, with a 20 pt fade on an edge that has more beyond it; they leave out words already in the wordbook and start with the likely ones selected; the add button counts the selection. No candidates, an unreadable file or a model failure return to the source with a banner in the style of `20.02.4` above it, inside the dialog; a long message wraps inside the banner.
-
-`ほかの AI` on `20.02.9` is for files Dito cannot read, such as PDF and images. It has two steps: `プロンプトをコピー` copies one English prompt for every UI language, and the reply the other AI gives is pasted into the reply area; `候補を表示` is enabled once the area has text. Nothing is sent from Dito on this side, so it has no consent row. The reply is read leniently and checked strictly: code fences and words around the JSON are ignored, then the object must carry `dito_words` 1 and a `words` list of `term` and `likely`. An entry that is not a term, a repeat, or a word already in the wordbook is left out. A reply that cannot be read, has another shape, or leaves nothing new to add stays on the step with its text kept and a banner naming the cause. Otherwise the candidates open as on `20.02.8`, selected where the reply marks them likely, with one muted line counting the entries left out when there are any.
-
-Spoken forms on `20.02.10`: the add form has a second row under the word input, with the spoken forms (optional, comma-separated, ASCII or Japanese commas) and a language scope select 132 pt wide (`すべて`, `日本語`, `英語`, `中国語`, starting at `すべて`), and a muted 12 pt hint under it. Enter in either input or Add still adds a plain term when the spoken forms are empty; a successful insertion clears the form.
-
-Word chips keep a uniform 48 pt height so the virtualized grid stays fixed-pitch. A plain word is one centered line. A word with spoken forms stacks the term, followed by muted language text when it is scoped (never a filled badge), above one truncated muted line of its spoken forms. Outside selection mode, clicking a chip body opens the Edit word dialog and clicking the circular marker enters selection mode as before. Search matches written terms and spoken forms.
-
-The Edit word dialog is 620 pt: its title, a description, the term, the spoken forms with a hint, the language select 180 pt wide with a hint, then `キャンセル` and `保存`, which is disabled while the term is blank. Enter saves, from the dialog itself as from its inputs, and Escape closes the language menu first, then the dialog. Saving to a term another entry already has keeps the dialog open with a banner in the style of `20.02.4`. A save that is still running when the dialog closes is written all the same, and the list follows it.
-
-Replacement combines the entered spoken forms with the automatic derivation for terms with a digit, a symbol or mixed case, so `1on1` is still written for `one on one` with `ワンオンワン` entered. An entered form matches in either ASCII case with a space, a hyphen and a no-break space interchangeable, needs word edges only where its first or last character is not Japanese, Chinese or Korean, and takes precedence over a derived rule on the same span. It applies to transcripts in its scoped language, which is the language the engine reported: a transcript the engine reported in another language takes only forms for every language, and one without a reported language is read by its script. A term already written stays as it is, also when one of its forms is the start of it. Replacement runs after speech recognition, again after polishing (a dictation, a history entry polished again, a meeting paragraph), and on each meeting utterance, whatever the engine and the `wordbook_for_polish` setting. Import and export keep plain lines as they are and write a term with spoken forms as `term = spoken forms`, with `[ja]`, `[en]` or `[zh]` after the term for a scope. A term that holds a backslash or an equals sign, or that ends like a language tag while it has no scope, is written with a backslash before that character.
+Wordbook settings are on `20.02`. Its notes hold every rule.
 
 Startup failure on `20.10` is the one window Dito opens when it cannot read its settings or data. It shows the file path and the reason, and never changes the file by itself. For an unreadable settings file, `初期設定に戻す` keeps the broken file as a backup beside it, writes default settings and continues launching; history, the wordbook and Keychain keys stay as they are. Data written by a newer Dito offers no reset, only the request to update.
 
@@ -234,11 +215,12 @@ Layer names derived from UI copy use the English string of the same i18n key. Co
 - Each board is one top-level frame owning its background and content layout. Do not add a same-named Section or decorative frame around it. A multi-board Section is transparent and has no border or decorative radius.
 - Board: white, radius 24 with 60% corner smoothing, padding 64, auto layout. Retain a distinct presentation background where the examples require it. Top-left: plain section number (12, gold), one title (32, without the section number), one-line purpose (15, muted). Category pills such as Foundation are unnecessary because the page already provides that context.
 - Corner smoothing is for documentation boards only, because they are canvas, not product UI. Screen frames and everything inside them keep plain radii, since GPUI draws only circular corners.
-- Item: title (20), optional one-line note, then rows. Each frame sits in a cell with a small caption above it.
+- A screen board starts with a small contents list, then the groups Page, Features, States and dialogs, and Motion, two items side by side. Keep a board under about 8000 pt high.
+- Item: title (20), one line that says what it is, then the drawings with a small caption above each. `01.02 New Item` is the pattern.
 - Light on the left, dark on the right. When a row holds only one theme, a small gold "Light" or "Dark" label sits above the row and the captions drop the theme.
 - Captions are 3 to 5 words. Longer explanation goes in the Notes card.
 - Storyboards run left to right in time order.
-- A note card (360 wide, 1–3 lines) closes the first row of an item on the right. It sits under an outlined gold "Notes" tag and stretches to the row's height, so its top and bottom line up with the frames beside it. The card is white with a 1 px Gray 02 border and radius 16. Never let a note float alone in a corner.
+- One note card (360 wide) closes an item on the right, with the headings Entry, Behaviour, Edge cases and Failure and without the empty ones. It sits under an outlined gold "Notes" tag and stretches to the height of the drawings beside it, or grows past them when its text is longer. The card is white with a 1 px Gray 02 border and radius 16. Never let a note float alone in a corner.
 - Documentation styling comes from this file's existing boards and palette (outlined gold tags, white cards with a Gray 02 border, Gold headings). Don't bring in generic web patterns such as colored side stripes or filled badges.
 - Nothing floats on the canvas.
 - Background bounds must follow content changes. After adding, removing or resizing cards, labels or examples, inspect every affected ancestor up to the board. Let auto-layout boards hug their content; resize fixed presentation boards explicitly. A multi-board group must still contain its boards, without adding a second painted surface.
@@ -251,7 +233,7 @@ Layer names derived from UI copy use the English string of the same i18n key. Co
 | --- | --- | --- |
 | Board purpose | What the section covers | One line |
 | Item note | The rule a reader needs before looking | One line |
-| Note card | Key values, token names, edge cases | 1–3 lines |
+| Note card | Entry, Behaviour, Edge cases, Failure: rules, key values and token names, each stated once in the file | One rule per paragraph |
 | Copy card | Only strings that no drawing shows, as the i18n key and the Japanese value. Translations live in `messages.toml`, never in the design file. No card when every string is drawn | One line per string |
 | Annotation on a layer | What the element does on click / hover, or how it moves | One sentence |
 
@@ -306,13 +288,27 @@ Engineering background: `docs/ARCHITECTURE.md` and the ADRs in `docs/adr/`.
 
 ## 10. Workflow
 
-1. Decide where the change belongs: a shared component (`11`, `12`) or one screen's section. Edit it there and nowhere else.
-2. Add the section at the end of its page with the next number; build it from an existing board.
-3. Copy comes from `messages.toml`; settle new copy in design before adding a key.
-4. Shared component motion goes on `12 Motion`; screen-specific motion stays in that screen's sections.
-5. Add annotations to interactive or animated layers.
-6. Recheck content groups and boards. Keep layout-only frames transparent and resize each board to contain its current contents with the intended padding; shared-component boards are included.
-7. Render light, dark and localized screens, then the entire affected section including its bottom edge. Verify solved bounds and check for clipping, overflow and backgrounds left at their previous size before saving.
+### Adding a drawing
+
+1. Pick the place on `00.01 Index`. A shared control goes on `11.03` and its motion on `12`; everything else goes on the board of its screen. A new page of a window gets a new board with the next number.
+2. Copy the frame on `01.02 New Item` into the matching group of the board: Page, Features, States and dialogs, or Motion. Give it the next free item number and add it to the contents list at the top.
+3. Draw Light on the left and Dark on the right from shared components, with states below in the same columns. Screen text is Japanese and equals the `ja` value in `messages.toml`; settle new text here before adding a key.
+4. Write the notes in English under Entry, Behaviour, Edge cases and Failure. One rule per paragraph, with exact values and token names. Annotate layers that react or move.
+5. If code or docs need to name the item, add its id to `design/sections.toml`. A new board also goes into the section map above and on `00.01`.
+
+Leave out:
+
+- translations: they live in `messages.toml`
+- a rule another item states: write its number instead, such as "the banner of 20.02.4"
+- history, reasons for a change, and "old" versions: delete what the new drawing replaces
+
+Save without a snapshot:
+
+- `figcraft-cli run edit.json --in design/dito.figcraft --out design/dito.figcraft --in-place` edits the file without the app and adds no version.
+- The app autosaves versions into the file. After saving there, close the tab, find them with `version.list` and remove them with `version.delete` through the same command.
+- `unzip -l design/dito.figcraft | grep versions/` must print nothing.
+
+Before handing over, render the whole board in both themes and look at it to its bottom edge, and `14.02` too when a localized screen changes. Then run `mise run check:design`, `mise run check:design-refs` and `./scripts/check.sh fast`.
 
 ### File check
 
