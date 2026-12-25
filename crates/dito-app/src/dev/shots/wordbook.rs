@@ -11,7 +11,7 @@ use dito_core::wordbook_learn::LearnedCandidate;
 use gpui_kit::*;
 
 use super::capture::{page_shot, render_settings_window, resize_settings_window, save, theme_tag};
-use super::input::{click, on_settings_window, press_key};
+use super::input::{click, hover, on_settings_window, press_key, redraw};
 use crate::services;
 use crate::settings::{self, Page};
 use crate::state::AppState;
@@ -303,7 +303,7 @@ fn suggested(cx: &mut AsyncApp) -> Vec<String> {
 }
 
 /// Opt-in: `DITO_SHOTS_ONLY=wordbooksuggestions`, with `--mock --data-dir <dir>`. The list of corrected words with a
-/// few, many and unusual ones, folding away after the switch, a word that cannot be saved, and the dot in the sidebar
+/// few, many and unusual ones, a tooltip, the keyboard focus, folding away after the switch, a word that cannot be saved, and the dot in the sidebar
 /// and on the rail.
 pub async fn wordbook_suggestion_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     let db = st.opts.data_dir.clone().expect("wordbook suggestion shots need --data-dir").join("dito.db");
@@ -320,6 +320,14 @@ pub async fn wordbook_suggestion_shots(st: &Arc<AppState>, dir: &Path, cx: &mut 
         open_wordbook(st, cx);
         cx.background_executor().timer(Duration::from_millis(900)).await;
         page_shot(cx, dir, &shot("few")).await;
+        on_settings_window(cx, |window, cx, _| hover(window, cx, point(px(977.), px(676.))));
+        page_shot(cx, dir, &shot("tooltip")).await;
+        on_settings_window(cx, |window, cx, _| {
+            click(window, cx, point(px(600.), px(303.)));
+            redraw(window, cx);
+            press_key(window, cx, "tab");
+        });
+        page_shot(cx, dir, &shot("keyboard")).await;
         for (language, name) in [
             (DisplayLanguage::En, "en"),
             (DisplayLanguage::Zh, "zh"),
