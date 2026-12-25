@@ -11,7 +11,7 @@
 //! around it, and an English form matches next to such a sentence, while a longer word stays (`meetings` is not
 //! `meeting`). A katakana form also stays out of the end of a longer katakana word: a form that says `line` is not
 //! written inside the word for `online`. It does match the start of one, as product names are often said in front of
-//! another word. Of two rules that match the same span, the user's wins.
+//! another word, and right after a form that was just written, where one product name follows another. Of two rules that match the same span, the user's wins.
 //!
 //! A derived rule comes from the shape of its term, so it cannot tell the term from the same ordinary words: with
 //! `R&D` in the wordbook, `r and d` is always restored. Ordinary words stay as they are because a rule is derived
@@ -110,7 +110,9 @@ impl SpokenForms {
             if at < resume || !anywhere && (!first.is_ascii() || starts_inside_word(text, at)) {
                 continue;
             }
-            let Some((end, written)) = self.longest(text, at, lang) else {
+            let written_before = out.iter().flat_map(|out| out.chars().rev());
+            let goes_on = at != copied && ends_in_katakana(text[copied..at].chars().rev().chain(written_before));
+            let Some((end, written)) = self.longest(text, at, goes_on, lang) else {
                 continue;
             };
             if &text[at..end] != written {
@@ -131,15 +133,15 @@ impl SpokenForms {
     }
 
     /// What is written at `at`: the longest, then one the user entered over one derived from a term, then one
-    /// already written as its term, then the longer term.
-    fn longest<'a>(&'a self, text: &str, at: usize, lang: Option<Lang>) -> Option<(usize, &'a str)> {
+    /// already written as its term, then the longer term. `goes_on` says that a katakana word before `at` goes on there.
+    fn longest<'a>(&'a self, text: &str, at: usize, goes_on: bool, lang: Option<Lang>) -> Option<(usize, &'a str)> {
         let before = text[..at].chars().next_back();
         let (end, written, _) = self
             .rules
             .iter()
             .rev()
             .filter(|rule| rule.lang.is_none_or(|scoped| Some(scoped) == lang))
-            .flat_map(|rule| rule.ends(text, at, before))
+            .flat_map(|rule| rule.ends(text, at, before, goes_on))
             .max_by_key(|&(end, written, explicit)| (end - at, explicit, &text[at..end] == written, written.len()))?;
         Some((end, written))
     }
@@ -175,17 +177,23 @@ impl Rule {
 
     /// Where a spelling of the term ends at `at` and where the term as already written ends: each end with the
     /// term to write and whether the user entered the rule. `before` is the character ahead of `at`.
-    fn ends<'a>(&'a self, text: &str, at: usize, before: Option<char>) -> impl Iterator<Item = (usize, &'a str, bool)> {
+    fn ends<'a>(
+        &'a self,
+        text: &str,
+        at: usize,
+        before: Option<char>,
+        goes_on: bool,
+    ) -> impl Iterator<Item = (usize, &'a str, bool)> {
         let written = self.written.as_str();
-        self.matching(text, at, before)
+        self.matching(text, at, before, goes_on)
             .into_iter()
             .chain(self.already_written(text, at, before))
             .map(move |end| (end, written, self.explicit))
     }
 
     /// The farthest end of a spelling of the term that starts at `at` and ends a word, if there is one.
-    fn matching(&self, text: &str, at: usize, before: Option<char>) -> Option<usize> {
-        if before.is_some_and(|before| self.starts_inside_word(before)) {
+    fn matching(&self, text: &str, at: usize, before: Option<char>, goes_on: bool) -> Option<usize> {
+        if before.is_some_and(|before| self.starts_inside_word(before)) || (goes_on && self.starts_in_katakana()) {
             return None;
         }
         match &self.pattern {
@@ -215,12 +223,14 @@ impl Rule {
         (!inside).then_some(end)
     }
 
+    fn starts_in_katakana(&self) -> bool {
+        matches!(&self.pattern, Pattern::Spoken(phrase) if phrase.starts_with(is_katakana))
+    }
+
     /// Whether a spelling of the rule right after `before` would only be the end of another word. One that begins with
-    /// Japanese, Chinese or Korean characters may follow anything, as they are written without spaces, except that
-    /// katakana goes on from katakana.
+    /// Japanese, Chinese or Korean characters may follow anything, as they are written without spaces.
     fn starts_inside_word(&self, before: char) -> bool {
         match &self.pattern {
-            Pattern::Spoken(phrase) if phrase.starts_with(is_katakana) => is_katakana(before),
             Pattern::Spoken(phrase) if !phrase.starts_with(word_edge) => false,
             _ => is_word_char(before),
         }
@@ -515,6 +525,12 @@ fn is_word_char(c: char) -> bool {
     !unspaced && (c.is_alphanumeric() || matches!(c, '\u{0300}'..='\u{036F}'))
 }
 
+/// Whether text, given from its end, ends in a katakana word. A long vowel mark belongs to the word before it, which
+/// may be hiragana.
+fn ends_in_katakana(mut backwards: impl Iterator<Item = char>) -> bool {
+    backwards.find(|c| !matches!(c, '\u{30FC}' | '\u{FF70}')).is_some_and(is_katakana)
+}
+
 /// A katakana letter or the long vowel mark, not the middle dot between two words.
 fn is_katakana(c: char) -> bool {
     matches!(c, '\u{30A1}'..='\u{30FA}' | '\u{30FC}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
@@ -763,8 +779,47 @@ mod tests {
             ("サポート・ラインで送ります", "サポート・LINEで送ります"),
             ("クロードコードを使います", "Claudeコードを使います"),
             ("オンライン会議のガイドラインです", "オンライン会議のガイドラインです"),
+            ("サーバーラインです", "サーバーラインです"),
         ] {
             assert_eq!(said(text, &wordbook, Some(Lang::Ja)), written);
+        }
+    }
+
+    #[test]
+    fn a_katakana_form_is_written_after_a_drawn_out_hiragana_word() {
+        let wordbook =
+            entries(&[("LINE", &["ライン"], None), ("Claude", &["クロード"], None), ("MTG", &["ミーティング"], None)]);
+        for (text, written) in [
+            ("えークロードを使います", "えーClaudeを使います"),
+            ("あーラインで送ります", "あーLINEで送ります"),
+            ("ねーーミーティングです", "ねーーMTGです"),
+        ] {
+            assert_eq!(said(text, &wordbook, Some(Lang::Ja)), written);
+        }
+    }
+
+    #[test]
+    fn neighboring_katakana_forms_are_all_written_the_first_time() {
+        let wordbook = entries(&[
+            ("GitHub", &["ギットハブ"], None),
+            ("Actions", &["アクションズ"], None),
+            ("Docker", &["ドッカー"], None),
+            ("Compose", &["コンポーズ"], None),
+            ("Claude", &["クロード"], None),
+            ("Opus", &["オーパス"], None),
+            ("LINE", &["ライン"], None),
+        ]);
+        for (text, written) in [
+            ("ギットハブアクションズを使います", "GitHubActionsを使います"),
+            ("ドッカーコンポーズを使います", "DockerComposeを使います"),
+            ("クロードオーパスを使います", "ClaudeOpusを使います"),
+            ("クロードーラインを使います", "ClaudeーLINEを使います"),
+            ("オンラインドッカーを使います", "オンラインドッカーを使います"),
+            ("えークロードオーパスとオンラインです", "えーClaudeOpusとオンラインです"),
+        ] {
+            let once = said(text, &wordbook, Some(Lang::Ja));
+            assert_eq!(once, written);
+            assert_eq!(said(&once, &wordbook, Some(Lang::Ja)), once, "restoring twice changes nothing more");
         }
     }
 
