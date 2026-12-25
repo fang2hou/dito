@@ -84,8 +84,7 @@ async fn read_back(
         let edited = span.read_back()?;
         let existing = store.wordbook_entries(None).ok()?;
         let Dictated { raw, inserted, lang } = dictated;
-        let reading = |text: &str| source.reading(text, lang);
-        Some(extract_candidates(&raw, &inserted, &edited, &existing, lang, &reading))
+        Some(extract_candidates(&raw, &inserted, &edited, &existing, lang, &*source))
     });
     // The error of a task that panicked quotes the panic, which can hold the text, so it is not logged.
     let found = learning.await.ok()??;

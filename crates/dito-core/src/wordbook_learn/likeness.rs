@@ -72,9 +72,9 @@ impl Replacement<'_> {
             (false, true) if old.han && !self.new.chars().any(char::is_uppercase) => false,
             (false, true) => reading(self.old).is_some_and(|heard| stands_for(&phonetic(&heard), self.new)),
             (false, false) => {
-                let turned_to_katakana = old.han && !new.han;
+                // Katakana in place of katakana is another spelling, or another loanword that sounds the same.
                 !old.hiragana
-                    && !turned_to_katakana
+                    && new.han
                     && !old.hangul
                     && !new.hangul
                     && !swaps_interchangeable(self.old, self.new)
@@ -110,15 +110,15 @@ impl Replacement<'_> {
 }
 
 #[derive(Default)]
-struct Scripts {
-    han: bool,
-    hiragana: bool,
+pub(super) struct Scripts {
+    pub han: bool,
+    pub hiragana: bool,
     katakana: bool,
     hangul: bool,
 }
 
 impl Scripts {
-    fn of(text: &str) -> Self {
+    pub fn of(text: &str) -> Self {
         let mut found = Self::default();
         for c in text.chars() {
             match script_of(c) {

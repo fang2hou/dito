@@ -1,5 +1,5 @@
 //! Wordbook suggestions learned from the corrections a user makes to an inserted dictation: a katakana reading fixed
-//! to `Dito`, `one on one` to `1on1`, one Han character of a surname changed. The platform reads back the inserted
+//! to `Dito`, `one on one` to `1on1`, one Han character of a name changed. The platform reads back the inserted
 //! span once the user had a moment to fix it; this module compares the two texts and keeps only small, term-shaped
 //! replacements, together with the phrase speech recognition heard when the raw transcript holds it, so an approved
 //! suggestion becomes a wordbook entry with that phrase as its spoken form.
@@ -11,18 +11,34 @@
 //! regions changed, or more than 40% of the tokens of either text, unless the whole dictation was one or two words
 //! fixed as a whole. Text written before or after the dictation is not part of the edit. A replacement must be one to
 //! three tokens on each side, its term two to forty characters with a letter in it, and a spoken form two characters
-//! or more, and it must sound or be spelled like what it replaces ([`likeness`]). Anything shaped like a link, an
+//! or more, and it must sound or be spelled like what it replaces ([`likeness`]). Han characters in place of others
+//! are learned only as the whole name of a person, as most such edits pick another word that sounds the same.
+//!
+//! A spoken form is replaced by its term wherever a later dictation holds it, so a form that could be an ordinary word
+//! is left out: the term alone is only a hint to speech recognition and rewrites nothing. Anything shaped like a link, an
 //! address, a path, a number or a secret is dropped, judged on the whole run of Latin text around it.
 
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::i18n::Lang;
+use crate::spoken_forms;
 use crate::store::WordbookEntry;
 
 mod likeness;
 
-use likeness::Replacement;
+use likeness::{Replacement, Scripts};
+
+/// What the system knows about Japanese, Chinese and English text. The methods may block.
+pub trait Linguist {
+    /// How Japanese, Chinese or Korean text sounds, in lowercase Latin letters.
+    fn reading(&self, text: &str, lang: Option<Lang>) -> Option<String>;
+    /// The whole name of a person that the Han characters at `changed` are part of. `None` unless it is certainly a
+    /// name with these ends.
+    fn person_name(&self, text: &str, changed: &Range<usize>, lang: Option<Lang>) -> Option<Range<usize>>;
+    /// Whether English or Chinese text consists of ordinary words. `false` for text it cannot judge.
+    fn is_ordinary(&self, text: &str, lang: Option<Lang>) -> bool;
+}
 
 /// The share of tokens an edit may change before it counts as rewriting rather than a fix.
 const MAX_CHANGED_SHARE: f64 = 0.4;
@@ -81,23 +97,24 @@ impl LearnedCandidate {
         wordbook.iter().find(|entry| same_term(&entry.term, &self.term))
     }
 
-    /// The spoken form, when `entry` does not have it.
+    /// The spoken form, when `entry` does not have it and its language lets it count in a dictation like this one.
     pub fn new_form_for(&self, entry: &WordbookEntry) -> Option<&str> {
-        self.spoken_form.as_deref().filter(|form| !entry.spoken.iter().any(|known| same_term(known, form)))
+        let counts = entry.lang.is_none() || entry.lang == self.lang;
+        self.spoken_form.as_deref().filter(|form| counts && !entry.spoken.iter().any(|known| same_term(known, form)))
     }
 }
 
 /// The terms learned from what the user fixed in `inserted` to make it `edited`, the text in the field afterwards.
 /// `raw_transcript` is what speech recognition wrote before polish and the wordbook: a replaced phrase found in it
 /// becomes the spoken form, or what polish made that phrase from. A term already in `existing` comes back only with a
-/// spoken form its entry lacks. `reading` gives the Latin transcription of Japanese, Chinese or Korean text.
+/// spoken form its entry lacks.
 pub fn extract_candidates(
     raw_transcript: &str,
     inserted: &str,
     edited: &str,
     existing: &[WordbookEntry],
     lang: Option<Lang>,
-    reading: &dyn Fn(&str) -> Option<String>,
+    linguist: &dyn Linguist,
 ) -> Vec<LearnedCandidate> {
     if inserted == edited {
         return Vec::new();
@@ -114,10 +131,10 @@ pub fn extract_candidates(
     if !short_fix && changed_too_much(&before, &after, &hunks, added) {
         return Vec::new();
     }
-    let edit = Edit { raw: raw_transcript, inserted, edited, before: &before, after: &after, reading };
+    let edit = Edit { raw: raw_transcript, inserted, edited, before: &before, after: &after, lang, linguist };
     let mut found: Vec<LearnedCandidate> = Vec::new();
     for hunk in hunks {
-        let Some(candidate) = edit.candidate(hunk, existing, lang) else { continue };
+        let Some(candidate) = edit.candidate(hunk, existing) else { continue };
         if !found.iter().any(|known| same_term(&known.term, &candidate.term)) {
             found.push(candidate);
         }
@@ -131,13 +148,20 @@ struct Edit<'a> {
     edited: &'a str,
     before: &'a [Token<'a>],
     after: &'a [Token<'a>],
-    reading: &'a dyn Fn(&str) -> Option<String>,
+    lang: Option<Lang>,
+    linguist: &'a dyn Linguist,
 }
 
 impl Edit<'_> {
-    fn candidate(&self, hunk: Hunk, existing: &[WordbookEntry], lang: Option<Lang>) -> Option<LearnedCandidate> {
+    fn candidate(&self, hunk: Hunk, existing: &[WordbookEntry]) -> Option<LearnedCandidate> {
         let (before, after) = (self.before, self.after);
-        let hunk = widen_han(before, after, hunk);
+        let name = self.whole_name(&hunk);
+        let is_name = name.is_some();
+        let has_han = |tokens: &[Token<'_>]| tokens.iter().any(|token| token.script == Script::Han);
+        if !is_name && has_han(&before[hunk.before.clone()]) && has_han(&after[hunk.after.clone()]) {
+            return None;
+        }
+        let hunk = name.unwrap_or(hunk);
         let (old_units, new_units) = (units(&before[hunk.before.clone()]), units(&after[hunk.after.clone()]));
         if old_units == 0 || new_units == 0 || old_units > MAX_SPAN_UNITS || new_units > MAX_SPAN_UNITS {
             return None;
@@ -159,6 +183,7 @@ impl Edit<'_> {
             || spoken == term
             || !is_term_shaped(term)
             || rewrites_a_known_term
+            || self.is_everyday_english(term)
             || !self.is_same_word(spoken, term, new_bytes.start)
         {
             return None;
@@ -167,9 +192,9 @@ impl Edit<'_> {
             form.chars().count() >= MIN_TERM_CHARS
                 && !same_letters(form, term)
                 && (*form == spoken || self.is_same_word(form, term, new_bytes.start))
+                && !self.could_be_another_word(form, term, is_name)
         });
-        let heard = heard.map(str::to_owned);
-        let found = LearnedCandidate::new(term.to_owned(), heard, lang);
+        let found = LearnedCandidate::new(term.to_owned(), heard.map(str::to_owned), self.lang);
         match found.entry_in(existing) {
             None => Some(found),
             Some(entry) => {
@@ -179,6 +204,51 @@ impl Edit<'_> {
         }
     }
 
+    /// The changed Han characters with the rest of the name they are part of, which the edit left alone.
+    fn whole_name(&self, hunk: &Hunk) -> Option<Hunk> {
+        let changed = &self.after[hunk.after.clone()];
+        if hunk.before.is_empty() || changed.is_empty() || changed.iter().any(|token| token.script != Script::Han) {
+            return None;
+        }
+        let changed = byte_range(self.after, &hunk.after, self.edited.len());
+        let name = self.linguist.person_name(self.edited, &changed, self.lang)?;
+        let starts_in = |range: Range<usize>| self.after.iter().filter(|token| range.contains(&token.start)).count();
+        let (left, right) = (starts_in(name.start..changed.start), starts_in(changed.end..name.end));
+        let whole = Hunk {
+            before: hunk.before.start.checked_sub(left)?..hunk.before.end + right,
+            after: hunk.after.start - left..hunk.after.end + right,
+        };
+        let kept = |before: Range<usize>, after: Range<usize>| match (self.before.get(before), self.after.get(after)) {
+            (Some(before), Some(after)) => before.iter().map(|t| t.text).eq(after.iter().map(|t| t.text)),
+            _ => false,
+        };
+        let same = kept(whole.before.start..hunk.before.start, whole.after.start..hunk.after.start)
+            && kept(hunk.before.end..whole.before.end, hunk.after.end..whole.after.end);
+        same.then_some(whole)
+    }
+
+    /// A lowercase word of the dictionary names nothing, in any language.
+    fn is_everyday_english(&self, term: &str) -> bool {
+        term.chars().all(|c| c.is_ascii_lowercase() || c == ' ') && self.linguist.is_ordinary(term, self.lang)
+    }
+
+    /// Whether writing `term` wherever `form` was heard could change another word: a form in Han characters or
+    /// hiragana, which match inside other words, an ordinary English or Chinese word, and katakana for a word that is
+    /// not a name.
+    fn could_be_another_word(&self, form: &str, term: &str, is_name: bool) -> bool {
+        let (heard, written) = (Scripts::of(form), Scripts::of(term));
+        // The Edit word dialog separates forms at commas.
+        if form.contains([',', '\u{3001}', '\u{FF0C}'])
+            || heard.hiragana
+            || (heard.han && (written.han || self.lang != Some(Lang::Zh)))
+            || (written.han && !is_name)
+        {
+            return true;
+        }
+        let restored_anyway = spoken_forms::normalize(form, &[term.to_owned()]) == term;
+        !restored_anyway && self.linguist.is_ordinary(form, self.lang)
+    }
+
     fn is_same_word(&self, old: &str, term: &str, term_start: usize) -> bool {
         Replacement {
             old,
@@ -186,7 +256,7 @@ impl Edit<'_> {
             opens_sentence: opens_sentence(&self.edited[..term_start]),
             in_cjk_text: self.after.iter().any(|token| token.script.is_cjk()),
         }
-        .is_same_word(self.reading)
+        .is_same_word(&|text| self.linguist.reading(text, self.lang))
     }
 
     /// What speech recognition wrote where the inserted text says `spoken`: the same phrase, or the one polish turned
@@ -488,32 +558,6 @@ fn units(tokens: &[Token<'_>]) -> usize {
     count
 }
 
-/// A fix to one Han character names nothing by itself, so the replacement takes in one unchanged Han neighbor, from
-/// the side where the run of Han characters ends sooner: a surname fixed at either end of it stays whole.
-fn widen_han(a: &[Token<'_>], b: &[Token<'_>], hunk: Hunk) -> Hunk {
-    let (old, new) = (&a[hunk.before.clone()], &b[hunk.after.clone()]);
-    if old.is_empty() || new.len() != 1 || new[0].script != Script::Han {
-        return hunk;
-    }
-    let shared_han = |ai: Option<usize>, bi: Option<usize>| match (ai.and_then(|i| a.get(i)), bi.and_then(|i| b.get(i)))
-    {
-        (Some(x), Some(y)) => x.script == Script::Han && x.text == y.text,
-        _ => false,
-    };
-    let left =
-        (1..).take_while(|&k| shared_han(hunk.before.start.checked_sub(k), hunk.after.start.checked_sub(k))).count();
-    let right = (0..).take_while(|&k| shared_han(Some(hunk.before.end + k), Some(hunk.after.end + k))).count();
-    let mut widened = hunk;
-    if right > 0 && (left == 0 || right <= left) {
-        widened.before.end += 1;
-        widened.after.end += 1;
-    } else if left > 0 {
-        widened.before.start -= 1;
-        widened.after.start -= 1;
-    }
-    widened
-}
-
 fn byte_range(tokens: &[Token<'_>], span: &Range<usize>, text_len: usize) -> Range<usize> {
     let start = tokens.get(span.start).map_or(text_len, |token| token.start);
     let end =
@@ -622,22 +666,47 @@ impl CandidateQueue {
 mod tests {
     use super::*;
 
-    /// Stands in for the system's readings, for the words below.
-    fn reading(text: &str) -> Option<String> {
-        let reading = match text {
-            "ディト" => "dito",
-            "クエン" => "kuen",
-            "奎文" => "kuiwen",
-            "ミーティング" => "mitingu",
-            "田中" | "田仲" => "tanaka",
-            "畑中" => "hatanaka",
-            _ => return None,
-        };
-        Some(reading.to_owned())
+    /// Stands in for the system, for the words below.
+    struct FewWords;
+
+    impl Linguist for FewWords {
+        fn reading(&self, text: &str, _: Option<Lang>) -> Option<String> {
+            let reading = match text {
+                "ディト" => "dito",
+                "クエン" => "kuen",
+                "奎文" => "kuiwen",
+                "可乐" => "kele",
+                "ミーティング" => "mitingu",
+                "ササキ" | "笹木" | "佐々木" => "sasaki",
+                "田中" | "田仲" => "tanaka",
+                "意外" | "以外" => "igai",
+                "データ" => "deta",
+                "データー" => "deta",
+                "李静" | "李婧" => "lijing",
+                _ => return None,
+            };
+            Some(reading.to_owned())
+        }
+
+        fn person_name(&self, text: &str, changed: &Range<usize>, _: Option<Lang>) -> Option<Range<usize>> {
+            ["田仲さん", "笹木さん", "李婧说"].iter().find_map(|name| {
+                let start = text.find(name)?;
+                let whole = start..start + "李婧".len();
+                (whole.start <= changed.start && changed.end <= whole.end).then_some(whole)
+            })
+        }
+
+        fn is_ordinary(&self, text: &str, _: Option<Lang>) -> bool {
+            ["cloud", "ditto", "可乐", "one on one", "meeting"].contains(&text)
+        }
+    }
+
+    fn learn_in(lang: Lang, raw: &str, inserted: &str, edited: &str) -> Vec<LearnedCandidate> {
+        extract_candidates(raw, inserted, edited, &[], Some(lang), &FewWords)
     }
 
     fn learn(raw: &str, inserted: &str, edited: &str) -> Vec<LearnedCandidate> {
-        extract_candidates(raw, inserted, edited, &[], Some(Lang::Ja), &reading)
+        learn_in(Lang::Ja, raw, inserted, edited)
     }
 
     fn one(raw: &str, inserted: &str, edited: &str) -> (String, Option<String>) {
@@ -700,15 +769,60 @@ mod tests {
     #[test]
     fn a_chinese_transliteration_fixed_to_a_latin_name_is_learned() {
         let text = "我们用奎文模型做了测试";
-        assert_eq!(one(text, text, "我们用Qwen模型做了测试"), ("Qwen".into(), Some("奎文".into())));
+        let found = learn_in(Lang::Zh, text, text, "我们用Qwen模型做了测试");
+        assert_eq!((found[0].term.as_str(), found[0].spoken_form.as_deref()), ("Qwen", Some("奎文")));
     }
 
     #[test]
-    fn a_fixed_han_character_takes_in_the_rest_of_the_name() {
-        let text = "田中さんに確認します";
-        assert_eq!(one(text, text, "田仲さんに確認します"), ("田仲".into(), Some("田中".into())));
-        let text = "明日は畑中さんに確認します";
-        assert_eq!(one(text, text, "明日は田中さんに確認します"), ("田中".into(), Some("畑中".into())));
+    fn a_name_in_other_han_characters_is_learned_whole_and_never_with_a_spoken_form() {
+        let text = "明日は田中さんに確認します";
+        assert_eq!(one(text, text, "明日は田仲さんに確認します"), ("田仲".into(), None));
+        let text = "我记得李静说过这件事";
+        assert_eq!(one(text, text, "我记得李婧说过这件事"), ("李婧".into(), None));
+        assert_eq!(
+            one("明日はササキさんに確認します", "明日は佐々木さんに確認します", "明日は笹木さんに確認します"),
+            ("笹木".into(), Some("ササキ".into())),
+            "what was heard is not the word polish wrote"
+        );
+        nothing("これは意外の方法です", "これは以外の方法です");
+        nothing("明日は田中が確認します", "明日は田仲が確認します");
+    }
+
+    #[test]
+    fn katakana_is_a_spoken_form_of_a_name_and_not_of_an_ordinary_word() {
+        let text = "明日はササキさんに確認します";
+        assert_eq!(one(text, text, "明日は笹木さんに確認します"), ("笹木".into(), Some("ササキ".into())));
+        let text = "明日はササキが確認します";
+        assert_eq!(one(text, text, "明日は笹木が確認します"), ("笹木".into(), None));
+        nothing("データを確認してから送ります", "データーを確認してから送ります");
+    }
+
+    #[test]
+    fn an_ordinary_word_is_never_a_spoken_form() {
+        let text = "I asked cloud to write the summary";
+        assert_eq!(one(text, text, "I asked Claude to write the summary"), ("Claude".into(), None));
+        let text = "我们用可乐写了一个总结";
+        let found = learn_in(Lang::Zh, text, text, "我们用Kele写了一个总结");
+        assert_eq!((found[0].term.as_str(), found[0].spoken_form.as_deref()), ("Kele", None));
+        nothing("明日のミーティングに出ます", "明日のmeetingに出ます");
+        let text = "let's have a one, on one tomorrow morning after the standup";
+        assert_eq!(one(text, text, "let's have a 1on1 tomorrow morning after the standup"), ("1on1".into(), None));
+    }
+
+    #[test]
+    fn a_known_word_is_not_offered_when_nothing_would_change() {
+        let text = "明日は田中さんに確認します";
+        let edited = "明日は田仲さんに確認します";
+        let known = [WordbookEntry::plain("田仲")];
+        assert!(extract_candidates(text, text, edited, &known, Some(Lang::Ja), &FewWords).is_empty());
+
+        let text = "明日のミーティングに出ます";
+        let offered = |scope| {
+            let known = [WordbookEntry { term: "MTG".into(), spoken: vec!["meeting".into()], lang: scope }];
+            !extract_candidates(text, text, "明日のMTGに出ます", &known, Some(Lang::Ja), &FewWords).is_empty()
+        };
+        assert!(offered(None) && offered(Some(Lang::Ja)));
+        assert!(!offered(Some(Lang::En)), "a form of an English entry does not count in Japanese");
     }
 
     #[test]
@@ -761,7 +875,7 @@ mod tests {
             "Ditoで入力すると速いです",
             &[],
             Some(Lang::Ja),
-            &reading,
+            &FewWords,
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].spoken_form, None);
@@ -840,9 +954,9 @@ mod tests {
         let text = "ディトで入力すると速いです";
         let edited = "Ditoで入力すると速いです";
         let known = [WordbookEntry { term: "dito".into(), spoken: vec!["ディト".into()], lang: None }];
-        assert!(extract_candidates(text, text, edited, &known, None, &reading).is_empty());
-        assert!(extract_candidates("", text, edited, &[WordbookEntry::plain("Dito")], None, &reading).is_empty());
-        let found = extract_candidates(text, text, edited, &[WordbookEntry::plain("Dito")], Some(Lang::Ja), &reading);
+        assert!(extract_candidates(text, text, edited, &known, None, &FewWords).is_empty());
+        assert!(extract_candidates("", text, edited, &[WordbookEntry::plain("Dito")], None, &FewWords).is_empty());
+        let found = extract_candidates(text, text, edited, &[WordbookEntry::plain("Dito")], Some(Lang::Ja), &FewWords);
         assert_eq!(
             found,
             vec![LearnedCandidate {
@@ -892,8 +1006,14 @@ mod tests {
     fn a_term_the_wordbook_wrote_is_not_replaced_by_another() {
         let text = "please open Dito before the call today";
         let known = [WordbookEntry::plain("Dito")];
-        let found =
-            extract_candidates(text, text, "please open Ditto before the call today", &known, Some(Lang::En), &reading);
+        let found = extract_candidates(
+            text,
+            text,
+            "please open Ditto before the call today",
+            &known,
+            Some(Lang::En),
+            &FewWords,
+        );
         assert!(found.is_empty(), "the app corrected a name it does not know: {found:?}");
     }
 

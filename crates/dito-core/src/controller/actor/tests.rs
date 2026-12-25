@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,6 +19,7 @@ use crate::provider::{AsrRequest, Router, TextModel, TextRequest, Transcriber, T
 use crate::store::{CommandOutcome, HistoryFilter, InstructionOrigin, SourceKind, ToolChoice};
 use crate::surrounding::Surrounding;
 use crate::transcription::{EnergyDetectors, VoiceDetector, VoiceDetectors};
+use crate::wordbook_learn::Linguist;
 
 struct FakeRecorder {
     fail: bool,
@@ -444,8 +446,16 @@ impl CorrectionSource for FakeCorrections {
         self.marked.lock().unwrap().push(inserted.into());
         Some(Box::new(FakeSpan { edited: *self.edited.lock().unwrap(), reads: self.reads.clone() }))
     }
+}
+impl Linguist for FakeCorrections {
     fn reading(&self, text: &str, _: Option<Lang>) -> Option<String> {
         (text == "ディト").then(|| "dito".into())
+    }
+    fn person_name(&self, _: &str, _: &Range<usize>, _: Option<Lang>) -> Option<Range<usize>> {
+        None
+    }
+    fn is_ordinary(&self, _: &str, _: Option<Lang>) -> bool {
+        false
     }
 }
 

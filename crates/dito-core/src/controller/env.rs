@@ -8,10 +8,10 @@ use super::recorder_error::RecorderError;
 use crate::audio::AudioClip;
 use crate::config::{ConfigStore, InsertMethod};
 use crate::factory::Engines;
-use crate::i18n::Lang;
 use crate::store::Store;
 use crate::surrounding::Surrounding;
 use crate::transcription::{TranscriptionStatus, VoiceDetectors};
+use crate::wordbook_learn::Linguist;
 
 pub trait Recorder: Send + Sync {
     fn start(&self) -> Result<(), RecorderError>;
@@ -100,15 +100,12 @@ pub trait CapturedSelection: Send + Sync {
     fn replace(&self, text: &str, method: InsertMethod) -> Delivery;
 }
 
-/// Reads a dictation again where it was inserted, to learn the words the user corrected. Both calls block.
-pub trait CorrectionSource: Send + Sync {
+/// Reads a dictation again where it was inserted, to learn the words the user corrected. Every call blocks.
+pub trait CorrectionSource: Linguist + Send + Sync {
     /// Remembers where `inserted` stands, right after its insertion, without keeping any text of the field. `None`
     /// where it is not certain, and in a field that is never read: a password field, a terminal, or any field during
     /// secure keyboard entry.
     fn mark(&self, inserted: &str) -> Option<Box<dyn InsertedSpan>>;
-    /// The reading of Japanese, Chinese or Korean text in lowercase Latin letters, to tell a misheard word from
-    /// another one.
-    fn reading(&self, text: &str, lang: Option<Lang>) -> Option<String>;
 }
 
 pub trait InsertedSpan: Send {

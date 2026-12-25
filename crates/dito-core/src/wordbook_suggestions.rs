@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::sync::watch;
 
 use crate::config::ConfigStore;
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, WordbookEntry};
 use crate::wordbook_learn::{CandidateQueue, LearnedCandidate};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,19 +57,7 @@ impl WordbookSuggestions {
     /// Writes the word to the wordbook and takes it off the list, where it stays when the write fails. A word the
     /// wordbook already has gains the spoken form and keeps its language. Blocking.
     pub fn add(&self, store: &Store, word: &LearnedCandidate, now: i64) -> Result<(), StoreError> {
-        let wordbook = store.wordbook_entries(None)?;
-        match word.entry_in(&wordbook) {
-            None => {
-                store.add_word_entry(&word.term, word.spoken_form.as_slice(), word.lang, now)?;
-            }
-            Some(entry) => {
-                if let Some(form) = word.new_form_for(entry) {
-                    let mut spoken = entry.spoken.clone();
-                    spoken.push(form.to_owned());
-                    store.update_word_entry(&entry.term, &entry.term, &spoken, entry.lang, now)?;
-                }
-            }
-        }
+        write(store, word, &store.wordbook_entries(None)?, now)?;
         let mut queue = self.queue();
         queue.take(&word.term);
         self.publish(&queue, false);
@@ -103,11 +91,28 @@ impl WordbookSuggestions {
     }
 }
 
+/// `wordbook` was read a moment ago: an entry deleted since then is written as a new one.
+fn write(store: &Store, word: &LearnedCandidate, wordbook: &[WordbookEntry], now: i64) -> Result<(), StoreError> {
+    let is_kept = match word.entry_in(wordbook) {
+        Some(entry) => match word.new_form_for(entry) {
+            Some(form) => {
+                let spoken = [entry.spoken.as_slice(), &[form.to_owned()]].concat();
+                store.update_word_entry(&entry.term, &entry.term, &spoken, entry.lang, now)?
+            }
+            None => true,
+        },
+        None => false,
+    };
+    if !is_kept {
+        store.add_word_entry(&word.term, word.spoken_form.as_slice(), word.lang, now)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::i18n::Lang;
-    use crate::store::WordbookEntry;
 
     fn candidate(term: &str) -> LearnedCandidate {
         LearnedCandidate { term: term.into(), spoken_form: None, lang: None, seen_count: 1 }
@@ -144,7 +149,7 @@ mod tests {
     fn a_known_word_gains_the_heard_form_and_keeps_its_language() {
         let (suggestions, _config, _dir) = suggestions();
         let store = Store::open_in_memory().unwrap();
-        store.add_word_entry("MTG", &["meeting".into()], Some(Lang::En), 1).unwrap();
+        store.add_word_entry("MTG", &["meeting".into()], Some(Lang::Ja), 1).unwrap();
         let heard =
             LearnedCandidate {
                 spoken_form: Some("ミーティング".into()), lang: Some(Lang::Ja), ..candidate("mtg")
@@ -154,10 +159,24 @@ mod tests {
         let expected = WordbookEntry {
             term: "MTG".into(),
             spoken: vec!["meeting".into(), "ミーティング".into()],
-            lang: Some(Lang::En),
+            lang: Some(Lang::Ja),
         };
         assert_eq!(store.wordbook_entries(None).unwrap(), [expected]);
         assert!(suggestions.subscribe().borrow().words.is_empty());
+    }
+
+    #[test]
+    fn a_known_word_deleted_meanwhile_is_added_again() {
+        let store = Store::open_in_memory().unwrap();
+        let heard =
+            LearnedCandidate {
+                spoken_form: Some("ミーティング".into()), lang: Some(Lang::Ja), ..candidate("MTG")
+            };
+        let read_before = [WordbookEntry::plain("MTG")];
+        write(&store, &heard, &read_before, 1).unwrap();
+        let expected =
+            WordbookEntry { term: "MTG".into(), spoken: vec!["ミーティング".into()], lang: Some(Lang::Ja) };
+        assert_eq!(store.wordbook_entries(None).unwrap(), [expected]);
     }
 
     #[test]

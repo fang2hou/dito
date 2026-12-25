@@ -12,12 +12,14 @@ use std::ops::Range;
 
 use dito_core::controller::{CorrectionSource, InsertedSpan};
 use dito_core::i18n::Lang;
+use dito_core::wordbook_learn::Linguist;
 use objc2_app_kit::NSRunningApplication;
 
 use super::ax::AxElement;
 use super::focus::{is_trusted, own_pid, read_focus};
 use super::terminals::{is_terminal_app, secure_input_on};
 use super::verify::is_xterm_input;
+use crate::names::{is_ordinary, person_name};
 use crate::reading::latin_reading;
 use crate::with_autorelease_pool;
 
@@ -46,9 +48,19 @@ impl CorrectionSource for MacCorrections {
         let anchor = with_autorelease_pool(|| capture(inserted))?;
         Some(Box::new(anchor))
     }
+}
 
+impl Linguist for MacCorrections {
     fn reading(&self, text: &str, lang: Option<Lang>) -> Option<String> {
         with_autorelease_pool(|| latin_reading(text, lang))
+    }
+
+    fn person_name(&self, text: &str, changed: &Range<usize>, lang: Option<Lang>) -> Option<Range<usize>> {
+        with_autorelease_pool(|| person_name(text, changed, lang))
+    }
+
+    fn is_ordinary(&self, text: &str, lang: Option<Lang>) -> bool {
+        with_autorelease_pool(|| is_ordinary(text, lang))
     }
 }
 
