@@ -47,6 +47,10 @@ impl Settings {
         self.wordbook.update(cx, |d, cx| d.probe(case, arg, window, cx));
     }
 
+    pub fn wordbook_suggested(&self, cx: &App) -> Vec<String> {
+        self.wordbook.read(cx).suggested()
+    }
+
     pub fn wordbook_failure(&self, cx: &App) -> Option<&'static str> {
         self.wordbook.read(cx).failure_name()
     }

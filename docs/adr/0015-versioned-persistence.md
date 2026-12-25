@@ -44,6 +44,7 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 23 | `hf_endpoint`, an optional top-level `https://` base URL that model files are downloaded from before Hugging Face. Absent means Hugging Face only. Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice |
 | 24 | `polish.escalation` is removed, because tiered polish left the app before any screen could set it up. The rest of `polish` keeps its values, and the backup keeps a table written by hand |
 | 25 | `general` gains `cursor_text_to_cloud` (off: a cloud text model gets no text from around the cursor or the selection). Nothing is rewritten; the version bump lets older builds, which always send that text, report `NewerSchema` instead of dropping the choice |
+| 26 | `wordbook_suggestions` at the top level (on, also for a file from before it: an inserted dictation is read back once to suggest the words the user corrected). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice of a user who switched it off |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
 

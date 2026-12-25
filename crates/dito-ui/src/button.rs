@@ -4,6 +4,7 @@ use gpui_kit::*;
 use super::callbacks::{Cb, click_cb};
 use super::hover::{hover_fill, hover_tracker};
 use super::primitives::icon;
+use super::tooltip::{tip_above, tip_label};
 use super::typography;
 use crate::Ic;
 use crate::Palette;
@@ -156,6 +157,19 @@ fn button_impl(
 
 pub fn icon_button(id: impl Into<ElementId>, p: &Palette, ic: Ic, active: bool, on_click: Cb) -> Stateful<Div> {
     icon_button_with(id, p, ic, active, CircleSize::Regular, on_click)
+}
+
+/// An icon button that says what it does in a tooltip and to assistive technology.
+pub fn labeled_icon_button(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    ic: Ic,
+    label: SharedString,
+    on_click: Cb,
+) -> Stateful<Div> {
+    let id = id.into();
+    tip_label(id.clone(), label.clone());
+    icon_button(id.clone(), p, ic, false, on_click).role(Role::Button).aria_label(label).child(tip_above(p, &id))
 }
 
 pub fn disabled_icon_button(id: impl Into<ElementId>, p: &Palette, ic: Ic) -> Stateful<Div> {

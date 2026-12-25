@@ -1,22 +1,25 @@
 use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::config::{Config, ConfigStore, DEFAULT_ASR_LOCAL, DEFAULT_TEXT_LOCAL, InsertMethod, Source};
 use crate::controller::{
-    CapturedSelection, Env, FocusWarmer, Frontmost, MusicMute, MuteSession, Recorder, RecorderError, ResultWrite,
-    SampleTap, SelectionSource, Sink,
+    CapturedSelection, CorrectionSource, Env, FocusWarmer, Frontmost, InsertedSpan, MusicMute, MuteSession, Recorder,
+    RecorderError, ResultWrite, SampleTap, SelectionSource, Sink,
 };
 use crate::error::{ProviderError, ProviderResult};
 use crate::factory::{Engines, FixedEngines};
 use crate::health::EngineStatus;
+use crate::i18n::Lang;
 use crate::intent::{Decision, Intent};
 use crate::provider::mock::{MockRouter, MockTextModel, MockTranscriber, decision};
 use crate::provider::{AsrRequest, Router, TextModel, TextRequest, Transcriber, Transcript};
 use crate::store::{CommandOutcome, HistoryFilter, InstructionOrigin, SourceKind, ToolChoice};
 use crate::surrounding::Surrounding;
 use crate::transcription::{EnergyDetectors, VoiceDetector, VoiceDetectors};
+use crate::wordbook_learn::Linguist;
 
 struct FakeRecorder {
     fail: bool,
@@ -427,6 +430,50 @@ impl MusicMute for FakeMusicMute {
     }
 }
 
+/// An app whose field holds `edited` once the user is done with an inserted dictation.
+#[derive(Default)]
+struct FakeCorrections {
+    /// `None`: another field has the focus, or the text is not found again.
+    edited: Mutex<Option<&'static str>>,
+    marked: Mutex<Vec<String>>,
+    reads: Arc<AtomicUsize>,
+    /// Held by a test to make the app stop answering.
+    answering: Mutex<()>,
+}
+impl CorrectionSource for FakeCorrections {
+    fn mark(&self, inserted: &str) -> Option<Box<dyn InsertedSpan>> {
+        drop(self.answering.lock());
+        self.marked.lock().unwrap().push(inserted.into());
+        Some(Box::new(FakeSpan { edited: *self.edited.lock().unwrap(), reads: self.reads.clone() }))
+    }
+}
+impl Linguist for FakeCorrections {
+    fn reading(&self, text: &str, _: Option<Lang>) -> Option<String> {
+        (text == "ディト").then(|| "dito".into())
+    }
+    fn person_name(&self, _: &str, _: &Range<usize>, _: Option<Lang>) -> Option<Range<usize>> {
+        None
+    }
+    fn is_ordinary(&self, _: &str, _: Option<Lang>) -> bool {
+        false
+    }
+
+    fn is_dictionary_word(&self, _: &str) -> bool {
+        false
+    }
+}
+
+struct FakeSpan {
+    edited: Option<&'static str>,
+    reads: Arc<AtomicUsize>,
+}
+impl InsertedSpan for FakeSpan {
+    fn read_back(&self) -> Option<String> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.edited.map(Into::into)
+    }
+}
+
 struct RigOptions {
     mic_fails: bool,
     no_insertion_target: bool,
@@ -458,6 +505,7 @@ struct RigOptions {
     /// Leading samples the recorder trims from a stopped recording, as on Bluetooth.
     lead_trimmed: usize,
     cursor_contexts: Vec<Option<Surrounding>>,
+    edited: Option<&'static str>,
 }
 
 /// Everything dictation needs to recognize spans while recording.
@@ -498,6 +546,7 @@ impl Default for RigOptions {
             meeting: None,
             lead_trimmed: 0,
             cursor_contexts: Vec::new(),
+            edited: None,
         }
     }
 }
@@ -521,6 +570,7 @@ struct Rig {
     opening: Arc<Mutex<()>>,
     cursor_reads: Arc<AtomicUsize>,
     gate: Option<GateControl>,
+    corrections: Arc<FakeCorrections>,
     /// The live buffer of a recorder built with `tap`.
     live: Arc<Mutex<Vec<f32>>>,
     /// How many voice detectors were made.
@@ -590,6 +640,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     let router = Arc::new(options.router);
     engines.router = router.clone();
     let warm_ups = Arc::new(WarmUps::default());
+    let corrections = Arc::new(FakeCorrections { edited: Mutex::new(options.edited), ..Default::default() });
     let h = spawn(Deps {
         env: Env {
             recorder: Arc::new(FakeRecorder {
@@ -619,6 +670,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 cursor_contexts: options.cursor_contexts,
                 cursor_reads: cursor_reads.clone(),
             }),
+            corrections: corrections.clone(),
         },
         config: config.clone(),
         store: store.clone(),
@@ -644,6 +696,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         surrounding_asked,
         cursor_reads,
         gate: gate_control,
+        corrections,
         live,
         detectors,
         _dir: dir,
@@ -2817,3 +2870,4 @@ async fn text_around_a_selection_read_for_a_local_model_never_reaches_a_cloud_on
 }
 
 mod chord_hold;
+mod read_back;

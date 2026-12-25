@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use dito_core::store::{HistoryEntry, HistoryFilter, Period, Stats, Store, WordbookEntry, shown_days};
+use dito_core::wordbook_learn::LearnedCandidate;
 
 use crate::state::AppState;
 use crate::timefmt::day_start;
@@ -76,18 +77,41 @@ pub struct WordbookWords {
     /// The entries whose term or one of its spoken forms matches the search.
     pub matching: Vec<WordbookEntry>,
     pub total: usize,
+    /// What the user corrected in past dictations and the wordbook does not hold yet.
+    pub suggested: Vec<SuggestedWord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuggestedWord {
+    pub word: LearnedCandidate,
+    /// Whether the wordbook has the word already, without the heard form.
+    pub known: bool,
 }
 
 pub async fn wordbook_words(st: Arc<AppState>, query: String) -> Result<WordbookWords> {
     let store = st.store.clone();
+    let corrected = st.dictation.suggestions().subscribe().borrow().words.clone();
     st.rt
-        .spawn_blocking(move || wordbook_snapshot(&store, &query))
+        .spawn_blocking(move || wordbook_snapshot(&store, &query, corrected))
         .await
         .map_err(|e| anyhow::anyhow!("wordbook query task failed: {e}"))?
 }
 
-fn wordbook_snapshot(store: &Store, query: &str) -> Result<WordbookWords> {
-    Ok(WordbookWords { matching: store.wordbook_entries(Some(query))?, total: store.word_count()? })
+fn wordbook_snapshot(store: &Store, query: &str, corrected: Vec<LearnedCandidate>) -> Result<WordbookWords> {
+    let suggested = if corrected.is_empty() {
+        Vec::new()
+    } else {
+        let wordbook = store.wordbook_entries(None)?;
+        corrected
+            .into_iter()
+            .filter_map(|word| {
+                let entry = word.entry_in(&wordbook);
+                let adds_something = entry.is_none_or(|entry| word.new_form_for(entry).is_some());
+                adds_something.then_some(SuggestedWord { known: entry.is_some(), word })
+            })
+            .collect()
+    };
+    Ok(WordbookWords { matching: store.wordbook_entries(Some(query))?, total: store.word_count()?, suggested })
 }
 
 pub fn aws_profiles() -> Vec<String> {
@@ -131,14 +155,31 @@ mod tests {
             store.add_word(word, 1).unwrap();
         }
         store.add_word_entry("MTG", &["meeting".to_string()], None, 1).unwrap();
-        let snapshot = wordbook_snapshot(&store, "alpha").unwrap();
+        let snapshot = wordbook_snapshot(&store, "alpha", Vec::new()).unwrap();
         assert_eq!(snapshot.total, 4);
         assert_eq!(
             snapshot.matching.iter().map(|entry| entry.term.as_str()).collect::<Vec<_>>(),
             ["alpha", "alphabet"]
         );
-        let snapshot = wordbook_snapshot(&store, "meeting").unwrap();
+        let snapshot = wordbook_snapshot(&store, "meeting", Vec::new()).unwrap();
         assert_eq!((snapshot.total, snapshot.matching.len()), (4, 1));
+    }
+
+    #[test]
+    fn a_suggestion_shows_only_while_the_wordbook_lacks_it() {
+        let corrected = |term: &str| LearnedCandidate {
+            term: term.into(),
+            spoken_form: Some("heard".into()),
+            lang: None,
+            seen_count: 1,
+        };
+        let store = Store::open_in_memory().unwrap();
+        store.add_word("Known", 1).unwrap();
+        store.add_word_entry("Covered", &["heard".to_string()], None, 1).unwrap();
+        let words = ["New", "Known", "Covered"].map(corrected).to_vec();
+        let suggested = wordbook_snapshot(&store, "", words).unwrap().suggested;
+        let shown: Vec<_> = suggested.iter().map(|s| (s.word.term.as_str(), s.known)).collect();
+        assert_eq!(shown, [("New", false), ("Known", true)]);
     }
 
     #[test]

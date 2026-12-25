@@ -8,7 +8,7 @@ use dito_audio::{AutoOverrides, Capture, LiveCapture};
 use dito_core::audio::AudioClip;
 use dito_core::config::{ConfigStore, default_data_dir};
 use dito_core::controller::{
-    self, Deps, DictationHandle, Env, Recorder, RecorderError, SampleTap, SelectionSource, Sink,
+    self, CorrectionSource, Deps, DictationHandle, Env, Recorder, RecorderError, SampleTap, SelectionSource, Sink,
 };
 use dito_core::factory::{EngineFactory, Engines};
 use dito_core::local_api::{self, LocalApi};
@@ -19,10 +19,11 @@ use dito_core::transcription::{self, TranscriptionDeps, TranscriptionHandle, Voi
 #[cfg(not(feature = "runtimes"))]
 use dito_local::NoRuntime;
 use dito_local::{LocalEngines, ModelManager, RuntimeLoader};
+use dito_platform::insert::MacCorrections;
 use dito_platform::{KeychainSecrets, MacFrontmost, MacMusicMute, MacSink, Permission, Player, Status, permissions};
 use gpui_kit::Global;
 
-use crate::dev::log_sink::LogSink;
+use crate::dev::log_sink::{LogSink, NoCorrections};
 #[cfg(feature = "mock")]
 use crate::dev::mock_router::KeywordRouter;
 #[cfg(feature = "mock")]
@@ -132,6 +133,7 @@ impl AppState {
                 focus_warmer: Arc::new(MacFocusWarmer),
                 music_mute: Arc::new(MacMusicMute),
                 selection: pick_selection(&opts),
+                corrections: pick_corrections(&opts),
             },
             config: cfg.clone(),
             store: store.clone(),
@@ -294,6 +296,11 @@ fn pick_selection(opts: &Opts) -> Arc<dyn SelectionSource> {
     }
     let _ = opts;
     Arc::new(MacSelection)
+}
+
+/// The mock app types into no other app, so there is nothing to read again.
+fn pick_corrections(opts: &Opts) -> Arc<dyn CorrectionSource> {
+    if opts.mock || opts.log_sink { Arc::new(NoCorrections) } else { Arc::new(MacCorrections) }
 }
 
 struct AuthorizedCapture(Arc<Capture>);

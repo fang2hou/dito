@@ -12,7 +12,7 @@ use super::super::env::{CapturedSelection, Delivery};
 use super::super::handle::{Msg, StepResult};
 use super::super::hud::{Choice, ErrorAction, HudState, ResultWrite, RunKind};
 use super::super::progress::{Models, ProcessingEstimate};
-use super::{Actor, Content, Meta, State, load_wordbook};
+use super::{Actor, Content, Meta, Origin, State, load_wordbook};
 use crate::audio::AudioClip;
 use crate::command::{Heard, Tool, ToolContext, needs_text};
 use crate::config::{Config, EngineLabels, RecordMode};
@@ -300,6 +300,7 @@ impl Actor {
     /// read again, because the run goes on with the buttons' own paths.
     fn abandon_recording(&mut self) -> Option<CommandRun> {
         let mut run = self.take_listening(false)?.command?;
+        self.read_back_now();
         self.reread_selection(&mut run);
         Some(run)
     }
@@ -455,7 +456,7 @@ impl Actor {
             self.epoch += 1;
             run.record.result = Some(text.clone());
             let sink = self.deps.env.sink.clone();
-            self.start_delivery(move || sink.copy(&text), Content::Text, Some(run));
+            self.start_delivery(move || sink.copy(&text), Content::Text, Origin::Command(Box::new(run)));
         }
     }
 
@@ -619,12 +620,14 @@ impl Actor {
         run.record.result = Some(text.clone());
         trace_log!(?method, replaces_selection, chars = text.chars().count(), "delivering the result");
         match selection {
-            Some(selection) => {
-                self.start_delivery(move || selection.replace(&text, method), Content::Replacement, Some(run))
-            }
+            Some(selection) => self.start_delivery(
+                move || selection.replace(&text, method),
+                Content::Replacement,
+                Origin::Command(Box::new(run)),
+            ),
             None => {
                 let sink = self.deps.env.sink.clone();
-                self.start_delivery(move || sink.deliver(&text, method), Content::Text, Some(run));
+                self.start_delivery(move || sink.deliver(&text, method), Content::Text, Origin::Command(Box::new(run)));
             }
         }
         self.set_hud(HudState::Working);

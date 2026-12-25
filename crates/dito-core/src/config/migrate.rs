@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 25;
+pub const SCHEMA_VERSION: u32 = 26;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -44,6 +44,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     hf_endpoint,
     remove_polish_escalation,
     cursor_text_to_cloud,
+    wordbook_suggestions,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -506,6 +507,10 @@ fn remove_polish_escalation(table: &mut Table) {
 /// build, which always sends that text, refuse the file instead of dropping the setting.
 fn cursor_text_to_cloud(_table: &mut Table) {}
 
+/// 25 to 26: `wordbook_suggestions` (absent: on, also for a file from before it), so nothing is rewritten; the version
+/// bump lets an older build refuse the file instead of dropping the choice of a user who switched it off.
+fn wordbook_suggestions(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -596,6 +601,21 @@ mod tests {
         store.update(|c| c.text_model.source = Source::Local).unwrap();
         store.update(|c| c.text_model.source = Source::Provider).unwrap();
         assert!(ConfigStore::open(&path).unwrap().get().uses_surrounding_text());
+    }
+
+    #[test]
+    fn a_file_from_version_twenty_five_suggests_corrected_words_until_the_user_switches_it_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "schema_version = 25\nonboarded = true\nwordbook_for_polish = true\n";
+        std::fs::write(&path, original).unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        assert!(store.get().wordbook_suggestions && store.get().wordbook_for_polish);
+        assert!(Config::default().wordbook_suggestions, "and so does a new installation");
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v25.bak")).unwrap(), original);
+
+        store.update(|c| c.wordbook_suggestions = false).unwrap();
+        assert!(!ConfigStore::open(&path).unwrap().get().wordbook_suggestions);
     }
 
     #[test]

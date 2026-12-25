@@ -145,11 +145,11 @@ impl GeneralPage {
             } else {
                 (Ic::Plus, Tr::GeneralAddSecondShortcut)
             };
-            shortcut_button(
-                c,
+            ui::labeled_icon_button(
                 ElementId::from((target.id(), 1usize)),
+                &c.p,
                 icon,
-                label,
+                c.t(label),
                 cbk(cx, move |this: &mut Self, _, cx| {
                     if this.st.hotkeys.capture.borrow().is_waiting_for(secondary) {
                         this.st.hotkeys.cancel_capture();
@@ -182,11 +182,11 @@ impl GeneralPage {
             self.fading.set(true);
         }
         (set || opacity > 0.).then(|| {
-            let button = shortcut_button(
-                c,
+            let button = ui::labeled_icon_button(
                 ElementId::from("command-shortcut-reset"),
+                &c.p,
                 Ic::Reset,
-                Tr::GeneralRestoreDefault,
+                c.t(Tr::GeneralRestoreDefault),
                 cbk(cx, |this: &mut Self, _, cx| {
                     if this.capture.is_waiting_for(ShortcutTarget::Command)
                         || this.capture.is_waiting_for(ShortcutTarget::SecondaryCommand)
@@ -275,15 +275,6 @@ impl GeneralPage {
             .child(text(label, 15., FontWeight::BOLD, p.text).line_height(relative(1.)))
             .into_any_element()
     }
-}
-
-fn shortcut_button(c: &Ctx, id: ElementId, icon: Ic, label: Tr, on_click: ui::Cb) -> Stateful<Div> {
-    let label = c.t(label);
-    ui::tip_label(id.clone(), label.clone());
-    ui::icon_button(id.clone(), &c.p, icon, false, on_click)
-        .role(Role::Button)
-        .aria_label(label)
-        .child(ui::tip_above(&c.p, &id))
 }
 
 /// The bubble that says which shortcut a refused combination already belongs to.
