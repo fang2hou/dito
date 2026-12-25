@@ -202,6 +202,20 @@ pub fn render_with_scope<R>(scope: ScopeHandle, f: impl FnOnce() -> R) -> R {
     out
 }
 
+/// [`with_motion_scope`] for what a virtual list draws once the build under [`render_with_scope`] has returned. It
+/// counts as drawn by the next build, which ends before the list draws it again and would forget its hover otherwise.
+pub fn with_motion_scope_after_build<R>(scope: ScopeHandle, f: impl FnOnce() -> R) -> R {
+    let registry = scope.registry();
+    if let Some(reg) = &registry {
+        reg.borrow_mut().build += 1;
+    }
+    let out = with_motion_scope(scope, f);
+    if let Some(reg) = registry {
+        reg.borrow_mut().build -= 1;
+    }
+    out
+}
+
 pub(super) fn ambient_registry() -> Option<Rc<RefCell<Registry>>> {
     motion_scope().registry()
 }
@@ -227,6 +241,27 @@ mod tests {
         assert!(is_hovered_in(&scope.handle(), &id), "hovered while drawn");
         super::render_with_scope(scope.handle(), || {});
         assert!(!is_hovered_in(&scope.handle(), &id), "a build without the control forgets its hover");
+    }
+
+    #[test]
+    fn a_row_drawn_after_its_build_keeps_its_hover_until_a_list_leaves_it_out() {
+        let scope = MotionScope::new();
+        let id = ElementId::from("row-button");
+        let build = || super::render_with_scope(scope.handle(), || {});
+        let draw_row = || {
+            super::with_motion_scope_after_build(scope.handle(), || drop(crate::hover::hover_tracker(id.clone())));
+        };
+        build();
+        draw_row();
+        scope.handle().registry().unwrap().borrow_mut().hovered.insert(id.clone(), true);
+        for _ in 0..3 {
+            build();
+            assert!(is_hovered_in(&scope.handle(), &id), "the build ends before the list draws the row again");
+            draw_row();
+        }
+        build();
+        build();
+        assert!(!is_hovered_in(&scope.handle(), &id), "the list no longer draws the row");
     }
 
     #[test]

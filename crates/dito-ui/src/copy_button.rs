@@ -166,6 +166,12 @@ fn begin_run(scope: &ScopeHandle, id: &ElementId) {
     reg.copies.insert(id.clone(), run);
 }
 
+/// Whether the copy button `id` of `scope` has confirmed a copy.
+#[cfg(feature = "screenshots")]
+pub fn has_confirmed_copy(scope: &ScopeHandle, id: &ElementId) -> bool {
+    scope.registry().is_some_and(|reg| reg.borrow().copies.contains_key(id))
+}
+
 pub fn copy_button(id: impl Into<ElementId>, p: &Palette, on_copy: CopyCb) -> Stateful<Div> {
     copy_button_with(id, p, CircleSize::Regular, on_copy)
 }

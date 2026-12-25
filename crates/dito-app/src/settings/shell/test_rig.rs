@@ -1,10 +1,11 @@
 //! The settings window in a [`TestApp`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseMoveEvent,
-    PlatformInput, Window, point, px,
+    AnyWindowHandle, App, Context, ElementId, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, Window, point, px,
 };
 
 use super::Settings;
@@ -72,6 +73,38 @@ impl SettingsRig {
 
     pub(in crate::settings) fn show(&mut self, page: Page) {
         self.update(|settings, _, cx| settings.set_page(page, cx));
+    }
+
+    /// Runs the timers that end within `time`.
+    pub(in crate::settings) fn pass(&mut self, time: Duration) {
+        self.app.cx.executor().advance_clock(time);
+        self.app.cx.run_until_parked();
+    }
+
+    /// One pointer event as macOS sends it. The window draws what it changed before the next one.
+    fn send(&mut self, event: PlatformInput) {
+        self.window.update(&mut self.app.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        self.app.cx.run_until_parked();
+    }
+
+    pub(in crate::settings) fn point_at(&mut self, position: Point<Pixels>) {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+    }
+
+    pub(in crate::settings) fn mouse_down(&mut self, position: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.send(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
+    }
+
+    pub(in crate::settings) fn mouse_up(&mut self, position: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
+    }
+
+    pub(in crate::settings) fn click(&mut self, position: Point<Pixels>) {
+        self.point_at(position);
+        self.mouse_down(position);
+        self.mouse_up(position);
     }
 
     /// Presses and releases `key` in the active window, as it is drawn now.

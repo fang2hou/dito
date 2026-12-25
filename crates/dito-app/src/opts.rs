@@ -29,6 +29,11 @@ impl Opts {
         !(self.mock || self.is_headless())
     }
 
+    /// An automated run must not replace what the person using the Mac has copied.
+    pub fn uses_clipboard(&self) -> bool {
+        !self.is_headless()
+    }
+
     pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self> {
         let mut o = Opts::default();
         let mut it = args.into_iter();

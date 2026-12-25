@@ -90,8 +90,12 @@ impl HistoryPage {
         }
         let p = c.p;
         let lang = c.lang;
+        // The list builds its rows while it lays out, after this render and its scope have ended.
+        let scope = ui::motion_scope();
         let build = cx.processor(move |this, index: usize, window, cx| {
-            this.day_item(&Ctx { p, lang }, cx, &snapshot, index, window)
+            ui::with_motion_scope_after_build(scope.clone(), || {
+                this.day_item(&Ctx { p, lang }, cx, &snapshot, index, window)
+            })
         });
         list(self.list_state.clone(), build).flex_1().min_h(px(0.)).into_any_element()
     }

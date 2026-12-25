@@ -68,6 +68,8 @@ pub use choice_surface::choice_surface;
 pub use code_block::{code_block, code_block_with};
 pub use config_tiles::{ConfigTile, TilePlus, TileRowState, cbk_id, cbk_move, tile_row};
 pub use context_help::context_help;
+#[cfg(feature = "screenshots")]
+pub use copy_button::has_confirmed_copy;
 pub use copy_button::{copy_button, copy_button_with, ghost_copy_button};
 pub use dialog::{
     ConfirmStyle, DialogAnswer, ToolDialogHeader, confirm_dialog, confirm_dialog_with_header, dialog_button,
@@ -107,7 +109,9 @@ pub use progress_bar::progress_bar;
 pub use radio::radio;
 pub use recording_dot::{DotState, halo_at, recording_dot};
 pub use requests::Requests;
-pub use scope::{MotionScope, ScopeHandle, motion_scope, render_with_scope, with_motion_scope};
+pub use scope::{
+    MotionScope, ScopeHandle, motion_scope, render_with_scope, with_motion_scope, with_motion_scope_after_build,
+};
 pub use scroll_thumb::{ScrollExtent, overlay_thumb};
 pub use segmented::{SegContent, SegOption, SegStyle, seg, seg_with};
 pub use select::{SelectItem, select, select_form, select_form_disabled, select_items, select_multi, select_trigger};
