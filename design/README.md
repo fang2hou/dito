@@ -215,8 +215,8 @@ Layer names derived from UI copy use the English string of the same i18n key. Co
 - Each board is one top-level frame owning its background and content layout. Do not add a same-named Section or decorative frame around it. A multi-board Section is transparent and has no border or decorative radius.
 - Board: white, radius 24 with 60% corner smoothing, padding 64, auto layout. Retain a distinct presentation background where the examples require it. Top-left: plain section number (12, gold), one title (32, without the section number), one-line purpose (15, muted). Category pills such as Foundation are unnecessary because the page already provides that context.
 - Corner smoothing is for documentation boards only, because they are canvas, not product UI. Screen frames and everything inside them keep plain radii, since GPUI draws only circular corners.
-- A screen board starts with a small contents list, then the groups Page, Features, States and dialogs, and Motion, two items side by side. Keep a board under about 8000 pt high.
-- Item: title (20), one line that says what it is, then the drawings with a small caption above each. `01.02 New Item` is the pattern.
+- A screen board starts with a small contents list, then the groups Page, Features, States and dialogs, and Motion. Items run from left to right, then down, with numbers rising and 96 pt between them; small items can share a row, and the first feature can stand beside the page. Keep a board under about 8000 pt high.
+- Item: title (20), one line that says what it is, then the drawings with a small caption above each. Widths follow the drawings, never a fixed column: Dark stands 40 pt right of Light and the notes 40 pt right of Dark. A storyboard too wide for that puts Light above Dark. `01.02 New Item` is the pattern.
 - Light on the left, dark on the right. When a row holds only one theme, a small gold "Light" or "Dark" label sits above the row and the captions drop the theme.
 - Captions are 3 to 5 words. Longer explanation goes in the Notes card.
 - Storyboards run left to right in time order.
@@ -292,7 +292,7 @@ Engineering background: `docs/ARCHITECTURE.md` and the ADRs in `docs/adr/`.
 
 1. Pick the place on `00.01 Index`. A shared control goes on `11.03` and its motion on `12`; everything else goes on the board of its screen. A new page of a window gets a new board with the next number.
 2. Copy the frame on `01.02 New Item` into the matching group of the board: Page, Features, States and dialogs, or Motion. Give it the next free item number and add it to the contents list at the top.
-3. Draw Light on the left and Dark on the right from shared components, with states below in the same columns. Screen text is Japanese and equals the `ja` value in `messages.toml`; settle new text here before adding a key.
+3. Draw from shared components: Light, Dark 40 pt to its right, then the notes 40 pt right of Dark. Widths follow the drawings. States go below in the same two columns. Screen text is Japanese and equals the `ja` value in `messages.toml`; settle new text here before adding a key.
 4. Write the notes in English under Entry, Behaviour, Edge cases and Failure. One rule per paragraph, with exact values and token names. Annotate layers that react or move.
 5. If code or docs need to name the item, add its id to `design/sections.toml`. A new board also goes into the section map above and on `00.01`.
 
@@ -307,6 +307,7 @@ Save without a snapshot:
 - `figcraft-cli run edit.json --in design/dito.figcraft --out design/dito.figcraft --in-place` edits the file without the app and adds no version.
 - The app autosaves versions into the file. After saving there, close the tab, find them with `version.list` and remove them with `version.delete` through the same command.
 - `unzip -l design/dito.figcraft | grep versions/` must print nothing.
+- FigCraft saves the file at almost twice its size. Pack it again before committing: `d=$(mktemp -d) && unzip -q design/dito.figcraft -d "$d" && (cd "$d" && zip -9qrDX out.zip .) && mv "$d/out.zip" design/dito.figcraft`
 
 Before handing over, render the whole board in both themes and look at it to its bottom edge, and `14.02` too when a localized screen changes. Then run `mise run check:design`, `mise run check:design-refs` and `./scripts/check.sh fast`.
 
