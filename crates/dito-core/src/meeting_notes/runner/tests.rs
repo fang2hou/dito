@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use super::*;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::meeting_notes::Item;
+use crate::meeting_notes::prompt::tests::UNREADABLE_MEMOS;
 use crate::provider::{ChatDelta, ChatRequest, TextRequest, Thinking};
 use crate::store::{Sources, Speaker};
 use crate::transcription::SessionState;
@@ -572,32 +573,34 @@ async fn the_trail_merges_consecutive_topics_and_retires_at_the_memo_watermark()
 
 #[tokio::test]
 async fn a_failed_chunk_keeps_the_last_watermark_and_retries_only_uncovered_speech() {
-    let mut rig = Rig::start(true);
-    rig.model.memo_replies.lock().unwrap().extend(["DECIDED: first good memo\nEND", "DECIDED: partial"]);
-    let paragraph = "あ".repeat(3_100);
-    for i in 0..3 {
-        rig.say(i * 120_000, &format!("segment-{i} {paragraph}"));
-    }
-    rig.until("the failed second chunk", |r| r.handle.view().stale.memo).await;
-    let view = rig.handle.view();
-    assert_eq!((view.stale.hint, view.stale.memo), (false, true));
-    let memo = view.notes.unwrap().memo;
-    assert_eq!(memo.covered_ms, 2_000);
-    assert_eq!(memo.decided[0].text, "first good memo");
+    for reply in ["DECIDED: partial", UNREADABLE_MEMOS[1]] {
+        let mut rig = Rig::start(true);
+        rig.model.memo_replies.lock().unwrap().extend(["DECIDED: first good memo\nEND", reply]);
+        let paragraph = "あ".repeat(3_100);
+        for i in 0..3 {
+            rig.say(i * 120_000, &format!("segment-{i} {paragraph}"));
+        }
+        rig.until("the failed second chunk", |r| r.handle.view().stale.memo).await;
+        let view = rig.handle.view();
+        assert_eq!((view.stale.hint, view.stale.memo), (false, true));
+        let memo = view.notes.unwrap().memo;
+        assert_eq!(memo.covered_ms, 2_000);
+        assert_eq!(memo.decided[0].text, "first good memo");
 
-    rig.until("the resumed memo", |r| {
-        let view = r.handle.view();
-        !view.stale.memo && view.notes.is_some_and(|n| n.memo.covered_ms == 242_000)
-    })
-    .await;
-    let requests = rig.model.requests.lock().unwrap();
-    let memos: Vec<_> = requests.iter().filter(|r| r.messages[0].content.contains(MEMO)).map(last_user).collect();
-    assert_eq!(memos.len(), 4);
-    for (request, expected) in memos.iter().zip([0, 1, 1, 2]) {
-        assert!(request.contains(&format!("segment-{expected}")));
-        assert_eq!((0..3).filter(|i| request.contains(&format!("segment-{i}"))).count(), 1);
+        rig.until("the resumed memo", |r| {
+            let view = r.handle.view();
+            !view.stale.memo && view.notes.is_some_and(|n| n.memo.covered_ms == 242_000)
+        })
+        .await;
+        let requests = rig.model.requests.lock().unwrap();
+        let memos: Vec<_> = requests.iter().filter(|r| r.messages[0].content.contains(MEMO)).map(last_user).collect();
+        assert_eq!(memos.len(), 4);
+        for (request, expected) in memos.iter().zip([0, 1, 1, 2]) {
+            assert!(request.contains(&format!("segment-{expected}")));
+            assert_eq!((0..3).filter(|i| request.contains(&format!("segment-{i}"))).count(), 1);
+        }
+        assert!(memos[2].contains("first good memo"));
     }
-    assert!(memos[2].contains("first good memo"));
 }
 
 #[tokio::test]

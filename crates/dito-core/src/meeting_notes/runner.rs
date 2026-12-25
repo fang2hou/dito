@@ -156,8 +156,9 @@ pub struct NotesView {
     /// The recording has ended and only the final memo may still be running.
     pub ended: bool,
     pub left: Left,
-    /// The cloud model that may get what the memo leaves out, `Some(None)` when only a model on this Mac may. Settled
-    /// when the recording ends, so a model chosen after that waits until the user asks.
+    /// The cloud model that may get what the memo leaves out, `Some(None)` when only a model on this Mac may. A run
+    /// that is there when the user ends the recording settles on the model in use then. One that starts later may send
+    /// to no cloud model unless the user asked for it.
     pub agreed: Option<Option<String>>,
     /// Counts publications, so a view redraws only for news.
     pub seq: u64,
@@ -223,15 +224,22 @@ pub(super) fn spawn(
         _ => NotesPhase::Waiting,
     };
     let agreed = match &purpose {
-        Purpose::Live => None,
-        Purpose::Read => Some(None),
+        Purpose::Live if records(&deps.status.borrow(), meeting) => None,
+        Purpose::Live | Purpose::Read => Some(None),
         Purpose::Finish { cloud } => Some(cloud.clone()),
     };
     let initial =
         NotesView { phase, notes: seed.clone(), stale: Stale::default(), ended, left: Left::default(), agreed, seq: 0 };
     let (tx, rx) = watch::channel(initial);
     let cancel = CancellationToken::new();
-    tokio::spawn(actor(deps, meeting, purpose, seed, turn, tx, cancel.clone()));
+    let cancelled = cancel.clone();
+    tokio::spawn(async move {
+        tokio::select! {
+            biased;
+            () = mark_ended(&deps, meeting, &tx) => unreachable!("the status watcher never completes"),
+            () = actor(&deps, meeting, purpose, seed, turn, &tx, cancelled) => {}
+        }
+    });
     NotesHandle { view: rx, _end: cancel.drop_guard() }
 }
 
@@ -243,12 +251,12 @@ fn publish(tx: &watch::Sender<NotesView>, update: impl FnOnce(&mut NotesView)) {
 }
 
 async fn actor(
-    deps: NotesDeps,
+    deps: &NotesDeps,
     meeting: i64,
     purpose: Purpose,
     seed: Option<Notes>,
     turn: Arc<Mutex<()>>,
-    view: watch::Sender<NotesView>,
+    view: &watch::Sender<NotesView>,
     cancel: CancellationToken,
 ) {
     let seed = match seed {
@@ -259,7 +267,7 @@ async fn actor(
                 () = cancel.cancelled() => return,
             };
             if let Some(notes) = &loaded {
-                publish(&view, |v| {
+                publish(view, |v| {
                     if v.phase == NotesPhase::Waiting {
                         v.phase = NotesPhase::Ready;
                     }
@@ -282,10 +290,10 @@ async fn actor(
         let ending = active.is_none();
         let ended = view.borrow().ended;
         if !records(&current, meeting) {
-            settle(&view, &deps);
+            settle(view, deps);
         }
         if ending && !ended {
-            publish(&view, |v| v.ended = true);
+            publish(view, |v| v.ended = true);
         }
         if ending && live {
             live = false;
@@ -310,7 +318,7 @@ async fn actor(
                     Ok(Err(error)) => {
                         tracing::warn!("meeting notes could not read the meeting: {error}");
                         if ending {
-                            publish(&view, |v| {
+                            publish(view, |v| {
                                 v.phase = NotesPhase::Ready;
                                 v.stale.memo = true;
                                 v.left = Left::Speech;
@@ -329,7 +337,7 @@ async fn actor(
                     continue;
                 }
                 if reading {
-                    publish(&view, |v| v.left = Left::of(&context, &run.notes.memo));
+                    publish(view, |v| v.left = Left::of(&context, &run.notes.memo));
                     return;
                 }
                 let covered_ms = context.covered_ms();
@@ -339,7 +347,7 @@ async fn actor(
 
                 if let Some(job) = run.scheduler.next(&poll) {
                     run.start(job, &poll, &context);
-                    publish(&view, |v| v.phase = NotesPhase::Working { loading_model: deps.source.loading() });
+                    publish(view, |v| v.phase = NotesPhase::Working { loading_model: deps.source.loading() });
                     let input = JobInput { job, context: &context, window: &window };
                     let gives_way = ending && deps.source.cloud().is_none();
                     let result = loop {
@@ -356,30 +364,29 @@ async fn actor(
                                 cancel.cancelled().await;
                                 chat_cancel.cancel();
                             } => return,
-                            result = run.write(&input, &deps, &view, &chat_cancel) => break result,
+                            result = run.write(&input, deps, view, &chat_cancel) => break result,
                             () = async {
                                 dictation_begun(&mut dictation).await;
                                 chat_cancel.cancel();
                             }, if gives_way => {}
-                            () = mark_ended(&mut status, meeting, &view, &deps) => unreachable!("the status watcher never completes"),
                         }
                     };
                     if matches!(result, Err(Failure::OtherModel)) {
-                        publish(&view, |v| {
+                        publish(view, |v| {
                             v.phase = NotesPhase::Ready;
                             v.left = Left::of(&context, &run.notes.memo);
                         });
                         return;
                     }
                     let memo_written = matches!(job, Job::Memo { .. }) && result.is_ok();
-                    run.finish(job, begun.elapsed(), fingerprint, result, &view);
+                    run.finish(job, begun.elapsed(), fingerprint, result, view);
                     if memo_written {
                         saved::save(&deps.store, meeting, &run.notes).await;
                     }
                     continue;
                 }
                 if ending && !run.scheduler.final_pending(&poll) {
-                    publish(&view, |v| {
+                    publish(view, |v| {
                         if matches!(v.phase, NotesPhase::Working { .. }) {
                             v.phase = NotesPhase::Ready;
                         }
@@ -528,13 +535,10 @@ fn settle(view: &watch::Sender<NotesView>, deps: &NotesDeps) {
     }
 }
 
-/// Follows the end of the recording while a request runs, which can take minutes after it.
-async fn mark_ended(
-    status: &mut watch::Receiver<TranscriptionStatus>,
-    meeting: i64,
-    view: &watch::Sender<NotesView>,
-    deps: &NotesDeps,
-) {
+/// Follows the end of the recording beside the run, whatever that is waiting for: a request can take minutes, and the
+/// user may choose another model meanwhile.
+async fn mark_ended(deps: &NotesDeps, meeting: i64, view: &watch::Sender<NotesView>) {
+    let mut status = deps.status.clone();
     if view.borrow().agreed.is_none() && status.wait_for(|s| !records(s, meeting)).await.is_ok() {
         settle(view, deps);
     }

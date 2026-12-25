@@ -142,8 +142,13 @@ fn warm(st: &Arc<AppState>, id: String) {
     st.rt.spawn(async move { local.warm(&id).await });
 }
 
-/// `false` while a model is still in use. A model the settings keep loaded, for dictation or the chat, stays.
+/// `false` while a model is still in use, or a dictation or a command is going on: a command lets go of the model
+/// between its steps, and a model that is unloading refuses it. A model the settings keep loaded, for dictation or the
+/// chat, stays.
 fn release(st: &AppState) -> bool {
+    if st.dictation.hud().borrow().is_busy() {
+        return false;
+    }
     let released = st.chat_model.idle_models(&st.cfg.get()).iter().all(|id| st.local.release(id));
     if released {
         st.chat_model.set_notes_model(None);

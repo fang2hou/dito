@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::chat::Limits;
 use crate::controller::HudState;
+use crate::meeting_notes::prompt::tests::UNREADABLE_MEMOS;
 use crate::meeting_notes::runner::tests::{Scripted, deps, recording};
 use crate::meeting_notes::{Left, ModelFuture, NotesModel, NotesModelSource, Stale, Unavailable};
 use crate::store::{Sources, Speaker, Store};
@@ -550,6 +551,98 @@ async fn a_chat_model_chosen_after_the_end_gets_nothing_until_the_user_asks() {
                 rig.notes.write(rig.deps(), meeting, Some(after.into()));
                 rig.until("the rest", || rig.saved_ms(meeting) == Some(182_000)).await;
             }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_run_opened_after_the_user_ended_the_recording_sends_to_no_cloud_model() {
+    let finishing = |rig: &Rig, id| rig.status.send_modify(|s| s.state = SessionState::Finishing { id });
+
+    // The local model could not start, and the panel's own button leads to the settings.
+    let failed = Rig::new(None);
+    *failed.chat.broken.lock().unwrap() = true;
+    let meeting = failed.meeting();
+    failed.say_long(meeting, 2);
+    failed.record(meeting).await;
+    let mut view = failed.notes.open(failed.deps(), meeting);
+    view.wait_for(|v| matches!(v.phase, NotesPhase::Unavailable(_))).await.unwrap();
+    finishing(&failed, meeting);
+    failed.wait(20).await;
+    *failed.chat.broken.lock().unwrap() = false;
+    failed.choose(Some("cloud"));
+    assert!(!failed.notes.holds(meeting), "the page opens the notes again");
+
+    // The first meeting has the same id in every store. The user ends it, switches, and comes back to the panel.
+    let switched = Rig::new(None);
+    switched.say_long(switched.meeting(), 2);
+    switched.record(meeting).await;
+    switched.notes.open(switched.deps(), meeting);
+    switched.until("a request", || switched.requests() > 0).await;
+    finishing(&switched, meeting);
+    switched.choose(Some("cloud"));
+    switched.notes.close(meeting);
+
+    // The panel was closed when the user ended the meeting. The model never changed.
+    let closed = Rig::new(Some("cloud"));
+    closed.say_long(closed.meeting(), 2);
+    closed.record(meeting).await;
+    finishing(&closed, meeting);
+
+    for (what, rig) in [("failed", failed), ("switched", switched), ("closed", closed)] {
+        rig.wait(60).await;
+        let asked = rig.requests();
+        let mut view = rig.notes.open(rig.deps(), meeting);
+        rig.wait(40).await;
+        rig.end();
+        let shown = settled(&mut view).await;
+        assert!(!shown.may_send_to(Some("cloud")), "the panel names the model first");
+        assert_eq!((shown.phase, shown.left, shown.stale), (NotesPhase::Ready, Left::Speech, Stale::default()));
+        rig.wait(100).await;
+        assert_eq!(rig.requests(), asked, "{what}");
+        rig.notes.write(rig.deps(), meeting, Some("cloud".into()));
+        rig.until("the memo", || rig.saved_ms(meeting) == Some(62_000)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_last_speech_is_written_by_a_local_model_or_the_cloud_model_of_an_open_panel() {
+    for (cloud, open_before) in [(None, true), (None, false), (Some("cloud"), true)] {
+        let rig = Rig::new(cloud);
+        let meeting = rig.meeting();
+        rig.record(meeting).await;
+        if open_before {
+            rig.notes.open(rig.deps(), meeting);
+            rig.wait(30).await;
+        }
+        rig.status.send_modify(|s| s.state = SessionState::Finishing { id: meeting });
+        rig.wait(30).await;
+        rig.notes.open(rig.deps(), meeting);
+        rig.say_long(meeting, 2);
+        rig.end();
+        rig.until("the last memo", || rig.saved_ms(meeting) == Some(62_000)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_reply_that_cannot_be_read_is_a_failure_and_moves_nothing() {
+    for reply in UNREADABLE_MEMOS {
+        for earlier in [false, true] {
+            let rig = Rig::new(None);
+            let meeting = rig.meeting();
+            if earlier {
+                rig.say(meeting, 0, "a decision");
+                rig.notes.write(rig.deps(), meeting, None);
+                rig.until("the first memo", || rig.saved_ms(meeting) == Some(2_000) && rig.over(meeting)).await;
+            }
+            let before = rig.store.load_meeting_notes(meeting).unwrap().map(|saved| (saved.memo, saved.covered_ms));
+            rig.say(meeting, 60_000, "what was decided");
+            rig.chat.model.replies(&[reply]);
+            let view = settled(&mut rig.notes.write(rig.deps(), meeting, None)).await;
+            assert!(view.stale.memo, "the panel offers another try: {reply}");
+            assert_eq!(view.left, Left::Speech);
+            let after = rig.store.load_meeting_notes(meeting).unwrap().map(|saved| (saved.memo, saved.covered_ms));
+            assert_eq!(after, before, "{reply}");
         }
     }
 }
