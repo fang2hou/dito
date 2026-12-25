@@ -683,6 +683,7 @@ mod tests {
                 "データ" => "deta",
                 "データー" => "deta",
                 "李静" | "李婧" => "lijing",
+                "事件" | "时间" => "shijian",
                 _ => return None,
             };
             Some(reading.to_owned())
@@ -785,6 +786,7 @@ mod tests {
             "what was heard is not the word polish wrote"
         );
         nothing("これは意外の方法です", "これは以外の方法です");
+        nothing("请确认一下事件和地点", "请确认一下时间和地点");
         nothing("明日は田中が確認します", "明日は田仲が確認します");
     }
 

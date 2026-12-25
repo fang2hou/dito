@@ -50,6 +50,7 @@ const CORRECTIONS: &[(Lang, &str, &str, &str, Option<&str>)] = &[
         Some("ディト"),
     ),
     (Ja, "cloudのモデルを使います。", "Claudeのモデルを使います。", "Claude", None),
+    (Zh, "我们用小米手机做了测试。", "我们用Xiaomi手机做了测试。", "Xiaomi", None),
     (Zh, "我们用奎文模型做了测试。", "我们用Qwen模型做了测试。", "Qwen", Some("奎文")),
     (Zh, "请把资料发给张伟。", "请把资料发给章伟。", "章伟", None),
     (
@@ -227,6 +228,7 @@ const HOMOPHONES: &[(Lang, &str, &str)] = &[
     (Ja, "公開しています。", "後悔しています。"),
     (Ja, "期間システムです。", "基幹システムです。"),
     (Ja, "感謝さんに説明します。", "患者さんに説明します。"),
+    (Ja, "汽車さんに説明します。", "記者さんに説明します。"),
     (Ja, "鋭業部長に相談します。", "営業部長に相談します。"),
     (Zh, "这个任务必需完成。", "这个任务必须完成。"),
     (Zh, "请确认事件。", "请确认时间。"),
@@ -244,6 +246,15 @@ const HOMOPHONES: &[(Lang, &str, &str)] = &[
     (Zh, "数据以经更新。", "数据已经更新。"),
     (Zh, "这个问题有影象。", "这个问题有影响。"),
     (Zh, "我们再高锋处等。", "我们再高峰处等。"),
+    (Zh, "这个问题和高锋有关。", "这个问题和高峰有关。"),
+    (Zh, "毛力已经确认了。", "毛利已经确认了。"),
+];
+
+/// Names with an end that is not certain.
+const UNCLEAR_NAMES: &[(Lang, &str, &str)] = &[
+    (Ja, "明日は伊藤健一さんに確認します。", "明日は伊藤賢一さんに確認します。"),
+    (Ja, "明日田中さんに確認します。", "明日田仲さんに確認します。"),
+    (Zh, "请张伟明确认一下。", "请章伟明确认一下。"),
 ];
 
 /// A name as recognition wrote it and as the user left it, with the same sound.
@@ -278,7 +289,14 @@ const CHINESE_PLACES: &[(&str, &[&str])] = &[
     ("start", &["{}说可以。", "{}明天来公司。", "{}负责这个项目。"]),
     (
         "middle",
-        &["明天和{}开会。", "我已经跟{}说过了。", "这个需求找{}确认。", "请联系{}处理。", "我觉得{}的方案更好。"],
+        &[
+            "明天和{}开会。",
+            "我已经跟{}说过了。",
+            "这个需求找{}确认。",
+            "请联系{}处理。",
+            "我觉得{}的方案更好。",
+            "明天{}来。",
+        ],
     ),
     ("end", &["请把资料发给{}。", "这件事你问一下{}。", "负责人是{}。"]),
     ("title", &["请{}老师确认一下。", "{}经理已经同意了。"]),
@@ -356,6 +374,13 @@ fn a_corrected_name_is_suggested_whole_wherever_it_stands() {
         let counts = found_names(lang, names, places);
         println!("{lang:?} {counts:?}");
         assert!(counts.iter().all(|(_, hits, all)| hits * 4 >= all * 3), "{lang:?} {counts:?}");
+    }
+}
+
+#[test]
+fn a_name_is_not_suggested_when_its_ends_are_unclear() {
+    for &(lang, inserted, edited) in UNCLEAR_NAMES {
+        assert_eq!(learned(lang, inserted, edited), [], "{edited}");
     }
 }
 
