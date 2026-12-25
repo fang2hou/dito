@@ -48,6 +48,14 @@ struct Row {
     leaving: Option<Leaving>,
 }
 
+/// The focus of a row's buttons. That of the row holds both, so a row reached with the keyboard scrolls into view.
+struct RowFocus {
+    row: FocusHandle,
+    remove: FocusHandle,
+    add: FocusHandle,
+    _reveal: Subscription,
+}
+
 /// How a row that is no longer suggested goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leaving {
@@ -289,20 +297,18 @@ impl WordbookPage {
         )
     }
 
-    /// Contains the focus of the row's buttons, so a row reached with the keyboard scrolls into view.
-    fn row_focus(&self, id: &ElementId, term: &str, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+    fn row_focus(&self, id: &ElementId, term: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<RowFocus> {
         let (page, term) = (cx.weak_entity(), term.to_owned());
-        let row = window.use_keyed_state(ElementId::from((id.clone(), "focus")), cx, |window, cx| {
-            let handle = cx.focus_handle();
-            let reveal = window.on_focus_in(&handle, cx, move |_, cx| {
+        window.use_keyed_state(ElementId::from((id.clone(), "focus")), cx, |window, cx| {
+            let row = cx.focus_handle();
+            let reveal = window.on_focus_in(&row, cx, move |_, cx| {
                 let _ = page.update(cx, |page, cx| {
                     page.suggestions.reveal(&term);
                     cx.notify();
                 });
             });
-            (handle, reveal)
-        });
-        row.read(cx).0.clone()
+            RowFocus { row, remove: cx.focus_handle(), add: cx.focus_handle(), _reveal: reveal }
+        })
     }
 
     fn suggestion_row(&self, c: &Ctx, id: &ElementId, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -321,14 +327,16 @@ impl WordbookPage {
             this.pass_focus_on(&term, window, cx);
             this.add_suggestion(&term, cx);
         });
-        let button = |name: &'static str, icon: Ic, label: Tr, on_click: ui::Cb| {
-            ui::labeled_icon_button(ElementId::from((id.clone(), name)), p, icon, c.t(label), on_click)
-                .tab_index(0)
-                .tab_stop(row.leaving.is_none())
-                .focus_visible(|style| style.border_color(p.accent))
+        let focus = self.row_focus(id, row.term(), window, cx).read(cx);
+        let button = |focus: &FocusHandle, name: &'static str, icon: Ic, label: Tr, on_click: ui::Cb| {
+            let id = ElementId::from((id.clone(), name));
+            let has_ring = focus.is_focused(window) && window.last_input_was_keyboard();
+            let button = ui::labeled_icon_button(id.clone(), p, icon, c.t(label), on_click)
+                .track_focus(&focus.clone().tab_stop(row.leaving.is_none()));
+            ui::with_ring(button, (id, "ring"), has_ring, ui::CONTROL_H / 2., p.border_strong, p.accent)
         };
         div()
-            .track_focus(&self.row_focus(id, row.term(), window, cx))
+            .track_focus(&focus.row)
             .w_full()
             .flex()
             .items_center()
@@ -349,8 +357,8 @@ impl WordbookPage {
                     .flex_none()
                     .flex()
                     .gap(px(BUTTON_GAP))
-                    .child(button("remove", Ic::X, Tr::WordbookSuggestRemove, on_remove))
-                    .child(button("add", Ic::Plus, Tr::WordbookAdd, on_add)),
+                    .child(button(&focus.remove, "remove", Ic::X, Tr::WordbookSuggestRemove, on_remove))
+                    .child(button(&focus.add, "add", Ic::Plus, Tr::WordbookAdd, on_add)),
             )
     }
 }
