@@ -40,4 +40,8 @@ impl Linguist for NoCorrections {
     fn is_ordinary(&self, _: &str, _: Option<Lang>) -> bool {
         false
     }
+
+    fn is_dictionary_word(&self, _: &str) -> bool {
+        false
+    }
 }

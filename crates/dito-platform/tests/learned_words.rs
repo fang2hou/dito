@@ -2,6 +2,7 @@
 //! rewrites are not.
 #![cfg(target_os = "macos")]
 
+use std::io::{Write, stderr};
 use std::ptr::null_mut;
 
 use dito_core::i18n::Lang;
@@ -45,7 +46,7 @@ const CORRECTIONS: &[(Lang, &str, &str, &str, Option<&str>)] = &[
     (Ja, "ファブリカンの担当者に連絡します。", "Fabrikamの担当者に連絡します。", "Fabrikam", Some("ファブリカン")),
     (Ja, "明日のミーティングに出ます。", "明日のMTGに出ます。", "MTG", Some("ミーティング")),
     (Ja, "クロードに聞いてみました。", "Claudeに聞いてみました。", "Claude", Some("クロード")),
-    (Ja, "ギットハブに上げておきます。", "GitHubに上げておきます。", "GitHub", Some("ギットハブ")),
+    (Ja, "ギットハブに上げておきます。", "GitHubに上げておきます。", "GitHub", None),
     (Ja, "バーセルで公開しました。", "Vercelで公開しました。", "Vercel", Some("バーセル")),
     (Ja, "ポストグレスを更新しました。", "Postgresを更新しました。", "Postgres", Some("ポストグレス")),
     (
@@ -327,6 +328,38 @@ const JAPANESE_PLACES: &[(&str, &[&str])] = &[
     ("end", &["資料の担当は{}さん。", "この件の相談先は{}課長です。"]),
 ];
 
+/// Katakana that is an ordinary word, a term it may be corrected to, and a later sentence with the ordinary word.
+const LOANWORDS: &[(&str, &str, &str)] = &[
+    ("テスト", "Test", "テストをします。"),
+    ("モデル", "Model", "モデルを選びます。"),
+    ("モデル", "Model 3", "モデルを選びます。"),
+    ("コード", "Code", "コードを書きます。"),
+    ("カーソル", "Cursor", "カーソルを動かします。"),
+    ("カーソル", "Cursor AI", "カーソルを動かします。"),
+    ("ラスト", "Rust", "ラスト一件です。"),
+    ("ズーム", "Zoom", "画面をズームします。"),
+    ("ゴー", "Go", "ゴールを決めます。"),
+    ("スラック", "Slack", "スラックスを買います。"),
+    ("アップル", "Apple", "アップルパイを食べます。"),
+    ("ミート", "Meet", "ミートボールを食べます。"),
+    ("タスク", "Tasks", "タスクを終えます。"),
+    ("ノーション", "Notion", "ノーションが広まりました。"),
+    ("コードレビュー", "Code Review", "コードレビューをします。"),
+    ("ミーティングルーム", "MeetingRoom", "ミーティングルームを予約します。"),
+    ("データベース", "DataBase", "データベースを更新します。"),
+];
+/// Katakana for a name that is no dictionary word, or only next to a part that is none.
+const LATIN_NAMES: &[(&str, &str)] = &[
+    ("フィグマ", "Figma"),
+    ("ジラ", "Jira"),
+    ("バーセル", "Vercel"),
+    ("データドッグ", "Datadog"),
+    ("クロード", "Claude"),
+    ("ジェミニ", "Gemini"),
+    ("クロードコード", "Claude Code"),
+    ("ネクストジェイエス", "Next.js"),
+];
+
 /// Later dictations that use the words the corrections replaced, as ordinary words.
 const LATER: &[(Lang, &str)] = &[
     (Ja, "意外な結果でした。"),
@@ -357,7 +390,6 @@ fn at_places<'a>(
     })
 }
 
-/// How many names are found at each place. A suggestion that is not the whole name, or that has a spoken form, fails.
 /// macOS downloads the model with its Chinese language data, so a Mac may lack it, as the CI runner does.
 fn has_chinese_name_model() -> bool {
     let (scheme, text) = (NSString::from_str("NameType"), NSString::from_str("我和张伟开会。"));
@@ -374,6 +406,7 @@ fn has_chinese_name_model() -> bool {
     tag.is_some_and(|tag| tag.to_string() == "PersonalName")
 }
 
+/// How many names are found at each place. A suggestion that is not the whole name, or that has a spoken form, fails.
 fn found_names(lang: Lang, names: &[(&str, &str)], places: &[(&str, &[&str])]) -> Vec<(String, usize, usize)> {
     let mut counts: Vec<(String, usize, usize)> = Vec::new();
     for (place, inserted, edited, name) in at_places(names, places) {
@@ -395,6 +428,11 @@ fn a_corrected_name_is_suggested_whole_wherever_it_stands() {
         let counts = found_names(lang, names, places);
         println!("{lang:?} {counts:?}");
         let can_find = lang == Ja || has_chinese_name_model();
+        if !can_find {
+            // Written past the test harness, which hides the output of a test that passes.
+            writeln!(stderr(), "skipped: this Mac lacks the Chinese name model, so found names are not counted")
+                .unwrap();
+        }
         assert!(!can_find || counts.iter().all(|(_, hits, all)| hits * 4 >= all * 3), "{lang:?} {counts:?}");
     }
 }
@@ -441,6 +479,23 @@ fn no_added_suggestion_changes_an_ordinary_sentence() {
         // The one word that is meant to change: who writes `MTG` for it wants that everywhere.
         let expected = text.replace("ミーティング", "MTG");
         assert_eq!(normalize_entries(text, &wordbook, Some(lang)), expected);
+    }
+}
+
+#[test]
+fn katakana_is_a_spoken_form_only_for_a_term_that_is_no_dictionary_word() {
+    let corrected = |heard: &str, term: &str| {
+        learned(Ja, &format!("今日は{heard}の話をします。"), &format!("今日は{term}の話をします。"))
+    };
+    for &(heard, term, later) in LOANWORDS {
+        let found = corrected(heard, term);
+        let spoken: Vec<String> = found.iter().filter_map(|(_, form)| form.clone()).collect();
+        let added = WordbookEntry { term: term.into(), spoken, lang: Some(Ja) };
+        assert_eq!(normalize_entries(later, &[added], Some(Ja)), later);
+        assert_eq!(found, [(term.to_owned(), None)]);
+    }
+    for &(heard, name) in LATIN_NAMES {
+        assert_eq!(corrected(heard, name), [(name.to_owned(), Some(heard.to_owned()))]);
     }
 }
 

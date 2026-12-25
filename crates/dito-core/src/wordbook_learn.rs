@@ -38,6 +38,8 @@ pub trait Linguist {
     fn person_name(&self, text: &str, changed: &Range<usize>, lang: Option<Lang>) -> Option<Range<usize>>;
     /// Whether English or Chinese text consists of ordinary words. `false` for text it cannot judge.
     fn is_ordinary(&self, text: &str, lang: Option<Lang>) -> bool;
+    /// Whether a lowercase English word is in the dictionary other than as a name. `true` without a dictionary.
+    fn is_dictionary_word(&self, word: &str) -> bool;
 }
 
 /// The share of tokens an edit may change before it counts as rewriting rather than a fix.
@@ -193,6 +195,7 @@ impl Edit<'_> {
                 && !same_letters(form, term)
                 && (*form == spoken || self.is_same_word(form, term, new_bytes.start))
                 && !self.could_be_another_word(form, term, is_name)
+                && !self.sounds_like_a_dictionary_word(form, term, new_bytes.start)
         });
         let found = LearnedCandidate::new(term.to_owned(), heard.map(str::to_owned), self.lang);
         match found.entry_in(existing) {
@@ -249,6 +252,22 @@ impl Edit<'_> {
         !restored_anyway && self.linguist.is_ordinary(form, self.lang)
     }
 
+    /// Whether a katakana form is how an ordinary English word in `term`, or several in a row, would be said. The
+    /// system knows no katakana loanwords, but it knows the word they come from.
+    fn sounds_like_a_dictionary_word(&self, form: &str, term: &str, term_start: usize) -> bool {
+        if !Scripts::of(form).katakana {
+            return false;
+        }
+        let words = latin_words(term);
+        let is_ordinary: Vec<bool> =
+            words.iter().map(|word| self.linguist.is_dictionary_word(&term[word.clone()].to_lowercase())).collect();
+        (0..words.len()).any(|first| {
+            (first..words.len())
+                .take_while(|&last| is_ordinary[last])
+                .any(|last| self.is_same_word(form, &term[words[first].start..words[last].end], term_start))
+        })
+    }
+
     fn is_same_word(&self, old: &str, term: &str, term_start: usize) -> bool {
         Replacement {
             old,
@@ -282,6 +301,25 @@ fn opens_sentence(text_before: &str) -> bool {
         Some('.' | '!' | '?' | ':') => sentence.len() < text_before.len(),
         Some(_) => false,
     }
+}
+
+/// The words of a Latin term, also those joined with a capital: `Git` and `Hub`, `VS` and `Code`.
+fn latin_words(term: &str) -> Vec<Range<usize>> {
+    let chars: Vec<(usize, char)> = term.char_indices().collect();
+    let mut words: Vec<Range<usize>> = Vec::new();
+    for (i, &(at, c)) in chars.iter().enumerate() {
+        if !c.is_ascii_alphabetic() {
+            continue;
+        }
+        let end = at + c.len_utf8();
+        let is_lowercase = |i: usize| chars.get(i).is_some_and(|(_, c)| c.is_ascii_lowercase());
+        let opens = c.is_ascii_uppercase() && (i.checked_sub(1).is_some_and(is_lowercase) || is_lowercase(i + 1));
+        match words.last_mut() {
+            Some(word) if word.end == at && !opens => word.end = end,
+            _ => words.push(at..end),
+        }
+    }
+    words
 }
 
 fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
@@ -677,6 +715,8 @@ mod tests {
                 "奎文" => "kuiwen",
                 "可乐" => "kele",
                 "ミーティング" => "mitingu",
+                "ミーティングルーム" => "mitinguru-mu",
+                "テスト" => "tesuto",
                 "ササキ" | "笹木" | "佐々木" => "sasaki",
                 "田中" | "田仲" => "tanaka",
                 "意外" | "以外" => "igai",
@@ -699,6 +739,10 @@ mod tests {
 
         fn is_ordinary(&self, text: &str, _: Option<Lang>) -> bool {
             ["cloud", "ditto", "可乐", "one on one", "meeting"].contains(&text)
+        }
+
+        fn is_dictionary_word(&self, word: &str) -> bool {
+            ["test", "meeting", "room"].contains(&word)
         }
     }
 
@@ -809,6 +853,28 @@ mod tests {
         nothing("明日のミーティングに出ます", "明日のmeetingに出ます");
         let text = "let's have a one, on one tomorrow morning after the standup";
         assert_eq!(one(text, text, "let's have a 1on1 tomorrow morning after the standup"), ("1on1".into(), None));
+    }
+
+    #[test]
+    fn katakana_that_says_a_dictionary_word_is_never_a_spoken_form() {
+        let form = |heard: &str, term: &str| {
+            one(&format!("今日は{heard}を見ます"), &format!("今日は{heard}を見ます"), &format!("今日は{term}を見ます"))
+                .1
+        };
+        assert_eq!(form("テスト", "Test"), None);
+        assert_eq!(form("ミーティングルーム", "MeetingRoom"), None);
+        assert_eq!(form("ミーティングルーム", "Meeting Room"), None);
+        assert_eq!(form("ミーティング", "Meeting.js"), None, "one word of the term is enough");
+        assert_eq!(form("ディト", "Dito").as_deref(), Some("ディト"));
+    }
+
+    #[test]
+    fn the_words_of_a_term_are_found_at_spaces_symbols_and_capitals() {
+        let words = |term: &'static str| latin_words(term).into_iter().map(|word| &term[word]).collect::<Vec<_>>();
+        assert_eq!(words("GitHub Actions"), ["Git", "Hub", "Actions"]);
+        assert_eq!(words("VSCode"), ["VS", "Code"]);
+        assert_eq!(words("Next.js 14"), ["Next", "js"]);
+        assert_eq!(words("MTG"), ["MTG"]);
     }
 
     #[test]

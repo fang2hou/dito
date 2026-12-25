@@ -21,6 +21,7 @@ unsafe extern "C" {
     static NLTagSchemeLemma: &'static NSString;
 }
 
+pub(crate) const ENGLISH: &str = "en";
 const UNIT_WORD: isize = 0;
 const OMIT_PUNCTUATION: usize = 1 << 1;
 const OMIT_WHITESPACE: usize = 1 << 2;
@@ -168,13 +169,30 @@ fn chinese_name(text: &str, changed: &Range<usize>) -> Option<Range<usize>> {
 
 /// Whether text that is replaced wherever it stands would also be replaced in ordinary sentences: an English phrase of
 /// dictionary words, or Chinese that is a word or an ordinary phrase and not a foreign name spelled by sound, which the
-/// tokenizer splits. Japanese has no such answer.
+/// tokenizer splits. Japanese has no such answer. English counts as ordinary on a Mac without its word data.
 pub(crate) fn is_ordinary(text: &str, lang: Option<Lang>) -> bool {
     if text.contains(is_han) {
         return lang == Some(Lang::Zh) && is_ordinary_chinese(text);
     }
-    let known = tags(text, Scheme::Lemma, "en");
-    text.is_ascii() && !known.is_empty() && known.iter().map(|(word, _)| word.len()).sum::<usize>() == letters(text)
+    is_ordinary_latin(text, ENGLISH)
+}
+
+fn is_ordinary_latin(text: &str, language: &str) -> bool {
+    text.is_ascii()
+        && lemmas(text, language).is_none_or(|known| {
+            !known.is_empty() && known.iter().map(|(word, _)| word.len()).sum::<usize>() == letters(text)
+        })
+}
+
+/// Whether a lowercase word is one of `language` and not a name. True on a Mac without its word data. The lemma of a name such as `claude` starts with a capital.
+pub(crate) fn is_dictionary_word(word: &str, language: &str) -> bool {
+    lemmas(word, language)
+        .is_none_or(|known| known.iter().any(|(_, lemma)| lemma.starts_with(|c: char| c.is_ascii_lowercase())))
+}
+
+/// The dictionary forms of the words of `text`, `None` when the system lacks them for the language.
+fn lemmas(text: &str, language: &str) -> Option<Vec<(Range<usize>, String)>> {
+    (!tags("the", Scheme::Lemma, language).is_empty()).then(|| tags(text, Scheme::Lemma, language))
 }
 
 fn is_ordinary_chinese(text: &str) -> bool {
@@ -247,4 +265,20 @@ fn tags(text: &str, scheme: Scheme, language: &str) -> Vec<(Range<usize>, String
     }
     drop(collect);
     found.into_inner()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_word_is_ordinary_when_the_system_has_no_word_data() {
+        // macOS has none for Japanese, so it stands in for a Mac without the English data.
+        for (language, is_unknown_word_ordinary) in [(ENGLISH, false), ("ja", true)] {
+            assert_eq!(is_dictionary_word("figma", language), is_unknown_word_ordinary, "{language}");
+            assert_eq!(is_ordinary_latin("versel", language), is_unknown_word_ordinary, "{language}");
+        }
+        assert!(is_dictionary_word("rust", ENGLISH));
+        assert!(!is_dictionary_word("claude", ENGLISH), "the lemma is a name");
+    }
 }

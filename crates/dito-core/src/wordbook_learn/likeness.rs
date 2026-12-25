@@ -113,7 +113,7 @@ impl Replacement<'_> {
 pub(super) struct Scripts {
     pub han: bool,
     pub hiragana: bool,
-    katakana: bool,
+    pub katakana: bool,
     hangul: bool,
 }
 

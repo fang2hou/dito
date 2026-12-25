@@ -19,7 +19,7 @@ use super::ax::AxElement;
 use super::focus::{is_trusted, own_pid, read_focus};
 use super::terminals::{is_terminal_app, secure_input_on};
 use super::verify::is_xterm_input;
-use crate::names::{is_ordinary, person_name};
+use crate::names::{ENGLISH, is_dictionary_word, is_ordinary, person_name};
 use crate::reading::latin_reading;
 use crate::with_autorelease_pool;
 
@@ -61,6 +61,10 @@ impl Linguist for MacCorrections {
 
     fn is_ordinary(&self, text: &str, lang: Option<Lang>) -> bool {
         with_autorelease_pool(|| is_ordinary(text, lang))
+    }
+
+    fn is_dictionary_word(&self, word: &str) -> bool {
+        with_autorelease_pool(|| is_dictionary_word(word, ENGLISH))
     }
 }
 
