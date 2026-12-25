@@ -328,6 +328,7 @@ pub async fn wordbook_suggestion_shots(st: &Arc<AppState>, dir: &Path, cx: &mut 
             press_key(window, cx, "tab");
         });
         page_shot(cx, dir, &shot("keyboard")).await;
+        on_settings_window(cx, |window, cx, _| window.blur(cx));
         for (language, name) in [
             (DisplayLanguage::En, "en"),
             (DisplayLanguage::Zh, "zh"),
