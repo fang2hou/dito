@@ -7,6 +7,7 @@ use async_trait::async_trait;
 use super::*;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::meeting_notes::Item;
+use crate::meeting_notes::prompt::tests::UNREADABLE_MEMOS;
 use crate::provider::{ChatDelta, ChatRequest, TextRequest, Thinking};
 use crate::store::{Sources, Speaker};
 use crate::transcription::SessionState;
@@ -14,13 +15,13 @@ use crate::transcription::SessionState;
 /// Answers a hint with a topic and a memo with one line per group, in the language the request names,
 /// and keeps every request.
 #[derive(Default)]
-struct Scripted {
-    requests: Mutex<Vec<ChatRequest>>,
-    fail: AtomicBool,
+pub(in crate::meeting_notes) struct Scripted {
+    pub requests: Mutex<Vec<ChatRequest>>,
+    pub fail: AtomicBool,
     topic: Mutex<Option<String>>,
     memo_replies: Mutex<VecDeque<&'static str>>,
-    memo_delay_ms: AtomicU32,
-    in_flight: AtomicUsize,
+    pub memo_delay_ms: AtomicU32,
+    pub in_flight: AtomicUsize,
     /// Tokens the model reasons for unless thinking is off, out of the same `max_tokens` as the reply, as Bedrock's
     /// adaptive thinking does. The configured limit stands in for an unset one.
     thinking_tokens: AtomicU32,
@@ -40,11 +41,16 @@ impl Scripted {
         self.requests.lock().unwrap().iter().filter(|r| r.messages[0].content.contains(needle)).count()
     }
 
-    fn memos(&self) -> usize {
+    pub fn memos(&self) -> usize {
         self.count(MEMO)
     }
 
-    fn hints(&self) -> usize {
+    /// The replies to the next memo requests.
+    pub fn replies(&self, replies: &[&'static str]) {
+        self.memo_replies.lock().unwrap().extend(replies);
+    }
+
+    pub fn hints(&self) -> usize {
         self.count(HINT)
     }
 }
@@ -109,11 +115,15 @@ struct Source {
 const CLOUD_CONFIGURED: u32 = 3_000;
 
 impl NotesModelSource for Source {
+    fn cloud(&self) -> Option<String> {
+        (!self.local).then(|| "cloud".into())
+    }
+
     fn model(&self) -> ModelFuture<'_> {
         Box::pin(async {
             let (limits, thinking_off) = if self.local { (Limits::local(None), true) } else { (Limits::CLOUD, false) };
             let max_tokens = (!self.local).then_some(CLOUD_CONFIGURED);
-            Ok(NotesModel { model: self.model.clone(), limits, local: self.local, thinking_off, max_tokens })
+            Ok(NotesModel { model: self.model.clone(), limits, cloud: self.cloud(), thinking_off, max_tokens })
         })
     }
 }
@@ -128,10 +138,10 @@ struct Rig {
 }
 
 const HINT_INTERVAL: Duration = Duration::from_millis(150);
-const CADENCE: Cadence =
+pub(in crate::meeting_notes) const CADENCE: Cadence =
     Cadence { look_every: Duration::from_millis(15), hint_every: HINT_INTERVAL, final_gap: Duration::from_millis(25) };
 
-fn recording(id: i64, paused: bool, closed: usize) -> TranscriptionStatus {
+pub(in crate::meeting_notes) fn recording(id: i64, paused: bool, closed: usize) -> TranscriptionStatus {
     TranscriptionStatus {
         state: SessionState::Recording {
             id,
@@ -142,6 +152,24 @@ fn recording(id: i64, paused: bool, closed: usize) -> TranscriptionStatus {
         },
         closed,
         ..Default::default()
+    }
+}
+
+pub(in crate::meeting_notes) fn deps(
+    store: &Arc<Store>,
+    status: watch::Receiver<TranscriptionStatus>,
+    source: Arc<dyn NotesModelSource>,
+) -> NotesDeps {
+    NotesDeps {
+        store: store.clone(),
+        status,
+        dictation: watch::channel(HudState::Hidden).1,
+        source,
+        me: "自分".into(),
+        others: "相手".into(),
+        prior: None,
+        offset_secs: 0,
+        cadence: CADENCE,
     }
 }
 
@@ -161,40 +189,17 @@ impl Rig {
         let said = store.get_transcript(id).unwrap().unwrap().paragraphs.len();
         let (status, rx) = watch::channel(recording(id, false, said));
         let model = Arc::new(Scripted::default());
-        let handle = spawn(
-            NotesDeps {
-                store: store.clone(),
-                status: rx,
-                source: Arc::new(Source { model: model.clone(), local }),
-                me: "自分".into(),
-                others: "相手".into(),
-                prior: None,
-                offset_secs: 0,
-                cadence: CADENCE,
-            },
-            id,
-            seed,
-        );
+        let deps = deps(&store, rx, Arc::new(Source { model: model.clone(), local }));
+        let handle = spawn(deps, id, Purpose::Live, seed, Arc::default());
         Self { store, id, status, model, handle, said }
     }
 
-    /// A second panel on the same meeting, as the page opens after the first one closed.
+    /// A second run on the ended meeting, as a press on the button starts one.
     fn reopen(&mut self) {
         let model = Arc::new(Scripted::default());
-        self.handle = spawn(
-            NotesDeps {
-                store: self.store.clone(),
-                status: self.status.subscribe(),
-                source: Arc::new(Source { model: model.clone(), local: true }),
-                me: "自分".into(),
-                others: "相手".into(),
-                prior: None,
-                offset_secs: 0,
-                cadence: CADENCE,
-            },
-            self.id,
-            None,
-        );
+        let source = Arc::new(Source { model: model.clone(), local: true });
+        let deps = deps(&self.store, self.status.subscribe(), source);
+        self.handle = spawn(deps, self.id, Purpose::Finish { cloud: None }, None, Arc::default());
         self.model = model;
     }
 
@@ -467,12 +472,16 @@ async fn dropping_the_handle_ends_the_work_even_mid_request() {
     let mut rig = Rig::start(true);
     struct SlowSource(Arc<AtomicUsize>);
     impl NotesModelSource for SlowSource {
+        fn cloud(&self) -> Option<String> {
+            None
+        }
+
         fn model(&self) -> ModelFuture<'_> {
             Box::pin(async {
                 Ok(NotesModel {
                     model: Arc::new(Slow(self.0.clone())),
                     limits: Limits::local(None),
-                    local: true,
+                    cloud: None,
                     thinking_off: true,
                     max_tokens: None,
                 })
@@ -482,18 +491,11 @@ async fn dropping_the_handle_ends_the_work_even_mid_request() {
     drop(std::mem::replace(
         &mut rig.handle,
         spawn(
-            NotesDeps {
-                store: rig.store.clone(),
-                status: rig.status.subscribe(),
-                source: Arc::new(SlowSource(dropped.clone())),
-                me: String::new(),
-                others: String::new(),
-                prior: None,
-                offset_secs: 0,
-                cadence: CADENCE,
-            },
+            deps(&rig.store, rig.status.subscribe(), Arc::new(SlowSource(dropped.clone()))),
             rig.id,
+            Purpose::Live,
             None,
+            Arc::default(),
         ),
     ));
     rig.say(0, "最初の発言です。");
@@ -571,37 +573,39 @@ async fn the_trail_merges_consecutive_topics_and_retires_at_the_memo_watermark()
 
 #[tokio::test]
 async fn a_failed_chunk_keeps_the_last_watermark_and_retries_only_uncovered_speech() {
-    let mut rig = Rig::start(true);
-    rig.model.memo_replies.lock().unwrap().extend(["DECIDED: first good memo\nEND", "DECIDED: partial"]);
-    let paragraph = "あ".repeat(3_100);
-    for i in 0..3 {
-        rig.say(i * 120_000, &format!("segment-{i} {paragraph}"));
-    }
-    rig.until("the failed second chunk", |r| r.handle.view().stale.memo).await;
-    let view = rig.handle.view();
-    assert_eq!((view.stale.hint, view.stale.memo), (false, true));
-    let memo = view.notes.unwrap().memo;
-    assert_eq!(memo.covered_ms, 2_000);
-    assert_eq!(memo.decided[0].text, "first good memo");
+    for reply in ["DECIDED: partial", UNREADABLE_MEMOS[1]] {
+        let mut rig = Rig::start(true);
+        rig.model.memo_replies.lock().unwrap().extend(["DECIDED: first good memo\nEND", reply]);
+        let paragraph = "あ".repeat(3_100);
+        for i in 0..3 {
+            rig.say(i * 120_000, &format!("segment-{i} {paragraph}"));
+        }
+        rig.until("the failed second chunk", |r| r.handle.view().stale.memo).await;
+        let view = rig.handle.view();
+        assert_eq!((view.stale.hint, view.stale.memo), (false, true));
+        let memo = view.notes.unwrap().memo;
+        assert_eq!(memo.covered_ms, 2_000);
+        assert_eq!(memo.decided[0].text, "first good memo");
 
-    rig.until("the resumed memo", |r| {
-        let view = r.handle.view();
-        !view.stale.memo && view.notes.is_some_and(|n| n.memo.covered_ms == 242_000)
-    })
-    .await;
-    let requests = rig.model.requests.lock().unwrap();
-    let memos: Vec<_> = requests.iter().filter(|r| r.messages[0].content.contains(MEMO)).map(last_user).collect();
-    assert_eq!(memos.len(), 4);
-    for (request, expected) in memos.iter().zip([0, 1, 1, 2]) {
-        assert!(request.contains(&format!("segment-{expected}")));
-        assert_eq!((0..3).filter(|i| request.contains(&format!("segment-{i}"))).count(), 1);
+        rig.until("the resumed memo", |r| {
+            let view = r.handle.view();
+            !view.stale.memo && view.notes.is_some_and(|n| n.memo.covered_ms == 242_000)
+        })
+        .await;
+        let requests = rig.model.requests.lock().unwrap();
+        let memos: Vec<_> = requests.iter().filter(|r| r.messages[0].content.contains(MEMO)).map(last_user).collect();
+        assert_eq!(memos.len(), 4);
+        for (request, expected) in memos.iter().zip([0, 1, 1, 2]) {
+            assert!(request.contains(&format!("segment-{expected}")));
+            assert_eq!((0..3).filter(|i| request.contains(&format!("segment-{i}"))).count(), 1);
+        }
+        assert!(memos[2].contains("first good memo"));
     }
-    assert!(memos[2].contains("first good memo"));
 }
 
 #[tokio::test]
 async fn a_bad_final_memo_never_replaces_the_previous_memo_or_retries() {
-    for reply in ["", "DECIDED: cut off", "#Purpose#\nEND", "END"] {
+    for reply in ["", "DECIDED: cut off", "#Purpose#\nEND"] {
         let first = Memo {
             decided: vec![Item { at: None, text: "Keep this decision".into() }],
             span_ms: Some((0, 2_000)),
@@ -690,7 +694,7 @@ async fn each_kind_has_its_own_timeout_wherever_the_model_runs() {
         let ready = NotesModel {
             model: Arc::new(Hanging),
             limits: Limits::CLOUD,
-            local,
+            cloud: (!local).then(String::new),
             thinking_off: false,
             max_tokens: None,
         };

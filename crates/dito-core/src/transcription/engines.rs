@@ -2,17 +2,12 @@
 //! paragraph. The session holds none of them in between, so a model that was replaced can leave memory (ADR-0002).
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::config::{Config, ConfigStore, EngineConfig, Source};
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
-use crate::health::EngineStatus;
+use crate::health::{EngineStatus, wait_while_stopping};
 use crate::provider::{TextModel, Transcriber};
-
-/// A stopped worker gets a few seconds to exit, and a model stopped while it loads ends with its load.
-const STOP_LIMIT: Duration = Duration::from_secs(30);
-const STOP_POLL: Duration = Duration::from_millis(50);
 
 pub(super) struct CurrentEngines {
     pub engines: Arc<dyn Engines>,
@@ -93,12 +88,7 @@ impl CurrentEngines {
     {
         let status = |cfg: &Config| (stage.status)(self.engines.as_ref(), cfg);
         loop {
-            let stopped = async {
-                while status(&self.config.get()) == Some(EngineStatus::Stopping) {
-                    tokio::time::sleep(STOP_POLL).await;
-                }
-            };
-            let _ = tokio::time::timeout(STOP_LIMIT, stopped).await;
+            wait_while_stopping(|| status(&self.config.get()) == Some(EngineStatus::Stopping)).await;
             let cfg = self.config.get();
             let model = stage.local_model(&cfg);
             if let Some(failed) = stage.failed.lock().expect("failed load mutex poisoned").as_ref()
@@ -130,6 +120,7 @@ pub(super) mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use super::*;
     use crate::error::{ErrorKind, ProviderError};

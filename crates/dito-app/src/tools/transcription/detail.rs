@@ -200,7 +200,7 @@ fn copy_all(c: &Ctx, cx: &mut Context<TranscriptionPage>) -> impl IntoElement {
         .child(ui::tip_above(&c.p, &copy_id))
 }
 
-/// The header of a finished transcript: the way back, copy, and delete.
+/// The header of a finished transcript: the way back, copy, the notes and delete.
 fn finished_head(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<TranscriptionPage>) -> Div {
     let p = &c.p;
     let copy_id = ElementId::from("transcript-copy-all");
@@ -217,7 +217,7 @@ fn finished_head(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<Transcripti
                     .aria_label(copy_all)
                     .child(ui::tip_above(p, &copy_id)),
             )
-            .children(page.notes.open.then(|| notes_toggle(page, c, cx)))
+            .child(notes_toggle(page, c, cx))
             .child(delete_button(page, c, cx)),
     )
 }

@@ -1,15 +1,16 @@
-//! The panel of the live meeting notes: the title, the notes or the conversation, and the question field
-//! (`design:tools/recording/live-notes`, 23.02.8).
+//! The panel of the meeting notes: the title, the notes or the conversation, and the question field, while a meeting
+//! records (`design:tools/recording/live-notes`) and after it (`design:tools/detail/meeting-notes`).
 
 use std::fmt::Write as _;
 
 use dito_core::i18n::{Lang, Tr, fmt};
-use dito_core::meeting_notes::{Hint, Item, MAX_TRAIL, Memo, Notes, NotesPhase, NotesView, Unavailable};
+use dito_core::meeting_notes::{Hint, Item, Left, MAX_TRAIL, Memo, Notes, NotesPhase, NotesView, Unavailable};
 use dito_core::store::{Author, ChatMessageRow, MessageState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
 use crate::assets::Ic;
+use crate::services;
 use crate::settings::Ctx;
 use crate::theme::Palette;
 use crate::timefmt::hhmm;
@@ -190,10 +191,9 @@ fn notes_body(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<TranscriptionP
         }
     }
     let mut column = div().w_full().flex().flex_col().gap(px(10.));
-    let message = |tr: Tr| text(c.t(tr), 12., FontWeight::NORMAL, p.muted).line_height(px(20.));
     if let NotesPhase::Unavailable(Unavailable::ModelFailed(_)) = view.phase {
-        column =
-            column.child(div().flex().flex_col().gap(px(12.)).child(message(Tr::TranscriptionNotesModelFailed)).child(
+        column = column.child(
+            div().flex().flex_col().gap(px(12.)).child(message(c.t(Tr::TranscriptionNotesModelFailed), c)).child(
                 div().flex().child(ui::button(
                     "meeting-notes-model-settings",
                     &p,
@@ -202,23 +202,94 @@ fn notes_body(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<TranscriptionP
                     None,
                     ui::cbk(cx, |page, _, cx| page.open_chat_model_settings(cx)),
                 )),
-            ));
-    } else if topics.is_none() && memo.is_none() && !topic_stale && !view.stale.memo {
-        column = column.child(message(match view.phase {
-            NotesPhase::Working { loading_model: true } => Tr::ChatLoadingModel,
-            NotesPhase::Working { .. } => Tr::TranscriptionNotesWorking,
-            _ => Tr::TranscriptionNotesWaiting,
-        }));
+            ),
+        );
+    } else if !view.ended && topics.is_none() && memo.is_none() && !topic_stale && !view.stale.memo {
+        column = column.child(message(c.t(working(&view.phase).unwrap_or(Tr::TranscriptionNotesWaiting)), c));
     }
     if let Some(notes) = memo {
         column = column.child(memo_block(notes, c, offset));
     }
-    if view.stale.memo {
+    if view.ended {
+        // Under the memo the design keeps 12 pt, 2 more than the column's own gap.
+        let gap = if memo.is_some() { 2. } else { 0. };
+        column = column.children(after_meeting(page, view, memo, c, cx).map(|state| state.pt(px(gap))));
+    } else if view.stale.memo {
         let label = if memo.is_some() { Tr::TranscriptionNotesStale } else { Tr::TranscriptionNotesMemoFailed };
         let gap = if memo.is_none() && topics.is_some() { 10. } else { 0. };
         column = column.child(status_line(label, c).pt(px(gap)));
     }
     panel.child(scroller(NOTES_SCROLL, &page.notes.scroll, column, &p))
+}
+
+fn message(words: impl Into<SharedString>, c: &Ctx) -> Div {
+    text(words, 12., FontWeight::NORMAL, c.p.muted).line_height(px(20.))
+}
+
+fn working(phase: &NotesPhase) -> Option<Tr> {
+    match phase {
+        NotesPhase::Working { loading_model: true } => Some(Tr::ChatLoadingModel),
+        NotesPhase::Working { .. } => Some(Tr::TranscriptionNotesWorking),
+        _ => None,
+    }
+}
+
+/// Where the notes of an ended meeting stand, below what is saved, and the button that writes the rest. Nothing is
+/// written without it, and a cloud model is named above it.
+fn after_meeting(
+    page: &TranscriptionPage,
+    view: &NotesView,
+    memo: Option<&Notes>,
+    c: &Ctx,
+    cx: &mut Context<TranscriptionPage>,
+) -> Option<Div> {
+    let state = div().flex().flex_col().gap(px(12.));
+    if matches!(view.phase, NotesPhase::Unavailable(_)) {
+        return None;
+    }
+    if let Some(label) = working(&view.phase) {
+        return Some(state.child(message(c.t(label), c)));
+    }
+    let cloud = services::cloud_chat_model(&page.st.cfg.get());
+    // A failure offers to try again only with a model the transcript may already go to. Another cloud model is named
+    // first.
+    if view.stale.memo && view.may_send_to(cloud.as_deref()) {
+        let line = match memo {
+            Some(_) => status_line(Tr::TranscriptionNotesStale, c),
+            None => message(c.t(Tr::TranscriptionNotesMemoFailed), c),
+        };
+        return Some(state.child(line).child(write_button(Tr::HistoryRetry, cloud, c, cx)));
+    }
+    match (view.left, memo) {
+        (Left::Unread, _) | (Left::Nothing, Some(_)) => None,
+        (Left::Nothing, None) => Some(state.child(message(c.t(Tr::TranscriptionNotesNothing), c))),
+        (Left::NoSpeech, _) => Some(state.child(message(c.t(Tr::TranscriptionNotesNoSpeech), c))),
+        (Left::Speech, memo) => {
+            let (line, button) = match memo {
+                Some(notes) => {
+                    let until = clock(notes, notes.memo.covered_ms, dito_platform::local_utc_offset_secs());
+                    (fmt::transcription_notes_rest(c.lang, &until), Tr::TranscriptionNotesContinue)
+                }
+                None => (c.t(Tr::TranscriptionNotesNone).to_string(), Tr::TranscriptionNotesCreate),
+            };
+            let named = cloud
+                .is_some()
+                .then(|| message(fmt::transcription_notes_cloud(c.lang, &services::chat_model_label(&page.st)), c));
+            Some(state.child(message(line, c)).children(named).child(write_button(button, cloud, c, cx)))
+        }
+    }
+}
+
+/// `cloud` is the cloud model in use as the panel is drawn, the only one the press agrees to.
+fn write_button(label: Tr, cloud: Option<String>, c: &Ctx, cx: &mut Context<TranscriptionPage>) -> Div {
+    div().flex().child(ui::button(
+        "meeting-notes-write",
+        &c.p,
+        &c.t(label),
+        BtnKind::Secondary,
+        None,
+        ui::cbk(cx, move |page, _, cx| page.write_notes(cloud.clone(), cx)),
+    ))
 }
 
 fn status_line(label: Tr, c: &Ctx) -> Div {
@@ -464,7 +535,7 @@ fn composer(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<TranscriptionPag
 #[cfg(test)]
 mod tests {
     use dito_core::i18n::Lang;
-    use dito_core::meeting_notes::{Hint, Item, Memo, Notes, NotesPhase, NotesView, Stale};
+    use dito_core::meeting_notes::{Hint, Item, Left, Memo, Notes, NotesPhase, NotesView, Stale};
 
     use super::copied_notes;
 
@@ -486,6 +557,8 @@ mod tests {
             }),
             stale: Stale::default(),
             ended: false,
+            left: Left::default(),
+            agreed: None,
             seq: 0,
         };
         let memo =

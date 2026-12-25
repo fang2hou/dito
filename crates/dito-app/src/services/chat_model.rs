@@ -1,8 +1,10 @@
 //! Keeps a separate local chat model in memory only as long as its loading choice asks
-//! (`design:settings/local-models/chat-model`): always, or from opening the chat until a while after leaving it.
+//! (`design:settings/local-models/chat-model`): always, or from opening the chat until a while after leaving it. A model
+//! that only the meeting notes loaded leaves memory the same way.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dito_core::chat::{self, Limits};
@@ -18,8 +20,10 @@ const BUSY_RECHECK: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub struct ChatModelKeeper {
     open: AtomicBool,
-    /// The live meeting notes are being written, so the model is in use even with the chat closed.
-    notes: AtomicBool,
+    /// How many runs of meeting notes are going on: the model is in use for them even with the chat closed.
+    notes: AtomicUsize,
+    /// The model the meeting notes brought into memory, until the chat uses it or it is released.
+    notes_model: Mutex<Option<String>>,
     /// Bumped by every open and leave, so a release timer older than the latest one does nothing.
     epoch: AtomicU64,
 }
@@ -27,12 +31,31 @@ pub struct ChatModelKeeper {
 impl ChatModelKeeper {
     /// The chat or the meeting notes need the model now.
     fn in_use(&self) -> bool {
-        self.open.load(Ordering::SeqCst) || self.notes.load(Ordering::SeqCst)
+        self.open.load(Ordering::SeqCst) || self.notes.load(Ordering::SeqCst) > 0
+    }
+
+    /// The notes loaded the model `id`, which leaves memory after them unless the chat or the settings keep it there.
+    pub(super) fn loaded_for_notes(&self, id: &str) {
+        if !self.open.load(Ordering::SeqCst) {
+            self.set_notes_model(Some(id.to_owned()));
+        }
+    }
+
+    fn set_notes_model(&self, id: Option<String>) {
+        *self.notes_model.lock().expect("notes model mutex poisoned") = id;
+    }
+
+    /// The models that may leave memory while neither the chat nor the notes need them.
+    fn idle_models(&self, cfg: &Config) -> BTreeSet<String> {
+        let notes_model = self.notes_model.lock().expect("notes model mutex poisoned").clone();
+        let idle: BTreeSet<_> = notes_model.into_iter().chain(on_demand_model(cfg)).collect();
+        &idle - &cfg.local_models_in_use()
     }
 }
 
 pub fn chat_opened(st: &Arc<AppState>) {
     st.chat_model.open.store(true, Ordering::SeqCst);
+    st.chat_model.set_notes_model(None);
     in_use_again(st);
 }
 
@@ -41,26 +64,40 @@ pub fn chat_left(st: &Arc<AppState>) {
     release_after(st, RELEASE_AFTER);
 }
 
-/// The notes panel starts writing notes: a model that loads only while it is needed loads now, and stays.
-pub fn meeting_notes_started(st: &Arc<AppState>) {
-    st.chat_model.notes.store(true, Ordering::SeqCst);
-    in_use_again(st);
+/// A run of meeting notes. A model that loads only while it is needed, or that the notes loaded, stays as long as one
+/// lasts, and is released a while after the last one unless the chat has it. Its first request loads it, so a run
+/// that has nothing to write loads nothing.
+pub(super) struct NotesUse(Arc<AppState>);
+
+impl NotesUse {
+    pub fn begin(st: &Arc<AppState>) -> Self {
+        st.chat_model.notes.fetch_add(1, Ordering::SeqCst);
+        st.chat_model.epoch.fetch_add(1, Ordering::SeqCst);
+        Self(st.clone())
+    }
 }
 
-/// The notes stopped; the model is released a while later unless the chat has it.
-pub fn meeting_notes_stopped(st: &Arc<AppState>) {
-    st.chat_model.notes.store(false, Ordering::SeqCst);
-    release_after(st, RELEASE_AFTER);
+impl Drop for NotesUse {
+    fn drop(&mut self) {
+        if self.0.chat_model.notes.fetch_sub(1, Ordering::SeqCst) == 1 {
+            release_after(&self.0, RELEASE_AFTER);
+        }
+    }
 }
 
 fn in_use_again(st: &Arc<AppState>) {
     st.chat_model.epoch.fetch_add(1, Ordering::SeqCst);
+    warm_on_demand(st);
+}
+
+/// Loads a model that loads only while it is needed, ahead of its first request.
+pub fn warm_on_demand(st: &Arc<AppState>) {
     if let Some(id) = on_demand_model(&st.cfg.get()) {
         warm(st, id);
     }
 }
 
-/// Releases the on-demand model after `delay`, or once the reply in flight has ended, unless it is needed again first.
+/// Releases the idle models after `delay`, or once the reply in flight has ended, unless it is needed again first.
 fn release_after(st: &Arc<AppState>, delay: Duration) {
     let keeper = &st.chat_model;
     let epoch = keeper.epoch.fetch_add(1, Ordering::SeqCst) + 1;
@@ -105,14 +142,18 @@ fn warm(st: &Arc<AppState>, id: String) {
     st.rt.spawn(async move { local.warm(&id).await });
 }
 
-/// `false` while the model is still in use. A model dictation also uses stays: only the chat's own model is released.
+/// `false` while a model is still in use, or a dictation or a command is going on: a command lets go of the model
+/// between its steps, and a model that is unloading refuses it. A model the settings keep loaded, for dictation or the
+/// chat, stays.
 fn release(st: &AppState) -> bool {
-    let cfg = st.cfg.get();
-    let Some(id) = on_demand_model(&cfg) else { return true };
-    let used = cfg.local_models_in_use().contains(&id)
-        || (cfg.text_model.source == Source::Local && cfg.text_model.local_model == id)
-        || (cfg.asr.source == Source::Local && cfg.asr.local_model == id);
-    used || st.local.release(&id)
+    if st.dictation.hud().borrow().is_busy() {
+        return false;
+    }
+    let released = st.chat_model.idle_models(&st.cfg.get()).iter().all(|id| st.local.release(id));
+    if released {
+        st.chat_model.set_notes_model(None);
+    }
+    released
 }
 
 /// What the chat needs to know about the chat model in use.
@@ -172,4 +213,23 @@ pub fn chat_model_label(st: &AppState) -> String {
 /// Whether the chat model in use runs on this Mac.
 pub fn chat_model_is_local(st: &AppState) -> bool {
     st.cfg.get().chat_engine().source == Source::Local
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_model_only_the_notes_loaded_leaves_after_them_and_one_dictation_keeps_stays() {
+        let keeper = ChatModelKeeper::default();
+        let mut cfg = Config::default();
+        cfg.chat.same_as_text = true;
+        let shared = cfg.text_model.local_model.clone();
+        cfg.polish.enabled = false;
+        assert!(keeper.idle_models(&cfg).is_empty(), "the notes did not load it");
+        keeper.loaded_for_notes(&shared);
+        assert_eq!(keeper.idle_models(&cfg), BTreeSet::from([shared]));
+        cfg.polish.enabled = true;
+        assert!(keeper.idle_models(&cfg).is_empty(), "polishing keeps it loaded");
+    }
 }

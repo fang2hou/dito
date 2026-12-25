@@ -228,6 +228,14 @@ fn a_hint_reply_is_its_topic_in_any_style() {
     assert_eq!(read_hint("<meeting_language>Japanese (ja)</meeting_language>"), Err(ReplyError::Echo));
 }
 
+/// Replies that say something, and end, without one entry the notes can read.
+pub(in crate::meeting_notes) const UNREADABLE_MEMOS: [&str; 4] = [
+    "決まったこと: 金曜に再テストする\nやること: 自分: 資料を送る\nEND",
+    "The team decided to retest on Friday.\nEND",
+    "DECIDED 金曜に再テストする\nEND",
+    "I cannot help with that.\nEND",
+];
+
 #[test]
 fn a_memo_reply_needs_its_end_line_and_keeps_each_group_to_its_most() {
     let reply = "DECIDED: 再テストは金曜。\n・TODO： 自分: 今日中にパッチを共有。\n* open: ログ出力を含めるか。\nFLOW: [14:02] 範囲を確認。\n2) Flow: 9:17 進み具合を共有。\nNotes: ignored\nEND";
@@ -239,7 +247,12 @@ fn a_memo_reply_needs_its_end_line_and_keeps_each_group_to_its_most() {
     assert_eq!(flow, [(Some("14:02"), "範囲を確認。"), (Some("09:17"), "進み具合を共有。")]);
     assert_eq!(read_memo("DECIDED: x\nTODO: y"), Err(ReplyError::Truncated));
     assert_eq!(read_memo("DECIDED: x\n<previous_memo>\nEND"), Err(ReplyError::Echo));
-    assert_eq!(read_memo("END").unwrap(), Memo::default(), "an empty memo is a reply");
+    for reply in ["END", "\n\nEND", "DECIDED:\n- TODO:\n**OPEN:**\nFLOW：\n\nEND."] {
+        assert_eq!(read_memo(reply), Ok(Memo::default()), "nothing to note is a reply: {reply}");
+    }
+    for reply in UNREADABLE_MEMOS {
+        assert_eq!(read_memo(reply), Err(ReplyError::Empty), "{reply}");
+    }
 
     let many = |label: &str| (0..9).map(|i| format!("{label}: line {i}")).collect::<Vec<_>>().join("\n");
     let full = format!("{}\n{}\n{}\n{}\nEND", many("DECIDED"), many("TODO"), many("OPEN"), many("FLOW"));

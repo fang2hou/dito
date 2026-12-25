@@ -1,7 +1,7 @@
-//! The live meeting notes beside the open transcript (`design:tools/recording/live-notes`). This module is the
-//! recording page's side of them: whether the panel is open and how far its slide has come, the notes runner that
-//! lives while it is open, and the questions asked from it. The notes themselves are written by
-//! `dito_core::meeting_notes`; `panel` draws them.
+//! The meeting notes beside the open transcript, live while it records (`design:tools/recording/live-notes`) and as they
+//! were saved after it (`design:tools/detail/meeting-notes`). This module is the recording page's side of them: whether
+//! the panel is open and how far its slide has come, the notes it follows, and the questions asked from it. The notes
+//! themselves are held and written by `dito_core::meeting_notes`; `panel` draws them.
 
 mod ask;
 mod panel;
@@ -9,9 +9,10 @@ mod reveal;
 
 use std::time::Instant;
 
-use dito_core::meeting_notes::{Cadence, Notes, NotesDeps, NotesHandle, NotesPhase, NotesView, Stale, Unavailable};
+use dito_core::meeting_notes::{Left, NotesPhase, NotesView, Stale};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
+use tokio::sync::watch;
 
 pub(super) use self::ask::Ask;
 pub(super) use self::panel::{PANEL_W, view as panel_view};
@@ -37,14 +38,11 @@ pub(super) struct NotesPane {
     reveal: Reveal,
     /// Transcript and notes take turns, because the page is too narrow for both.
     pub compact: bool,
+    /// The meeting whose notes the panel follows.
     meeting: Option<i64>,
-    handle: Option<NotesHandle>,
     pub view: NotesView,
     #[cfg(feature = "screenshots")]
     shot_view: Option<NotesView>,
-    /// The last notes of a meeting, topic hints included, so a panel opened again shows them as they were. Without
-    /// them the runner reads the memo saved with the meeting.
-    seed: Option<(i64, Notes)>,
     watching: Option<Task<()>>,
     pub scroll: ScrollHandle,
     pub ask: Ask,
@@ -58,11 +56,17 @@ impl NotesPane {
             reveal: Reveal::new(),
             compact: false,
             meeting: None,
-            handle: None,
-            view: NotesView { phase: NotesPhase::Waiting, notes: None, stale: Stale::default(), ended: false, seq: 0 },
+            view: NotesView {
+                phase: NotesPhase::Waiting,
+                notes: None,
+                stale: Stale::default(),
+                ended: false,
+                left: Left::default(),
+                agreed: None,
+                seq: 0,
+            },
             #[cfg(feature = "screenshots")]
             shot_view: None,
-            seed: None,
             watching: None,
             scroll: ScrollHandle::new(),
             ask,
@@ -100,14 +104,6 @@ impl NotesPane {
         self.open || self.sample(now).0 > 0.001 || self.sample(now).1 > 0.001
     }
 
-    /// Whether the panel is out of the way of the keyboard and the pointer.
-    pub fn unavailable(&self) -> Option<&Unavailable> {
-        match &self.view.phase {
-            NotesPhase::Unavailable(why) => Some(why),
-            _ => None,
-        }
-    }
-
     fn panel_view(&self) -> &NotesView {
         #[cfg(feature = "screenshots")]
         if let Some(view) = &self.shot_view {
@@ -130,21 +126,20 @@ impl TranscriptionPage {
         cx.notify();
     }
 
-    /// Makes the runner match the panel: one while it is open on a transcript, none otherwise.
+    /// Follows the notes of the transcript the panel is open on, and none otherwise.
     pub(super) fn sync_notes(&mut self, cx: &mut Context<Self>) {
         let wanted = self
             .open
             .as_ref()
             .map(|open| open.summary.id)
             .filter(|_| self.notes.open && self.detail_shown() && self.active);
-        let resumed = wanted.is_some_and(|id| self.status.state.transcript_id() == Some(id))
-            && self.notes.handle.as_ref().is_some_and(|handle| handle.view().ended);
-        if self.notes.meeting == wanted && (wanted.is_none() || self.notes.handle.is_some()) && !resumed {
+        let resumed = wanted.is_some_and(|id| self.status.state.transcript_id() == Some(id)) && self.notes.view.ended;
+        if self.notes.meeting == wanted && !resumed {
             return;
         }
-        self.stop_notes();
+        self.leave_notes();
         if let Some(id) = wanted {
-            self.start_notes(id, cx);
+            self.enter_notes(id, cx);
         }
     }
 
@@ -161,26 +156,34 @@ impl TranscriptionPage {
         self.sync_notes(cx);
     }
 
-    fn start_notes(&mut self, id: i64, cx: &mut Context<Self>) {
-        let cfg = self.st.cfg.get();
-        let lang = cfg.general.lang();
-        let deps = NotesDeps {
-            store: self.st.store.clone(),
-            status: self.status_source(),
-            source: services::notes_model_source(&self.st),
-            me: lang.tr(dito_core::i18n::Tr::TranscriptionMe).to_owned(),
-            others: lang.tr(dito_core::i18n::Tr::TranscriptionOthers).to_owned(),
-            prior: cfg.general.preferred_language.code().and_then(dito_core::i18n::Lang::from_tag),
-            offset_secs: dito_platform::local_utc_offset_secs(),
-            cadence: Cadence::default(),
-        };
-        let seed = self.notes.seed.take().filter(|(seeded, _)| *seeded == id).map(|(_, notes)| notes);
-        let handle = {
+    fn enter_notes(&mut self, id: i64, cx: &mut Context<Self>) {
+        let view = {
             let _runtime = self.st.rt.enter();
-            dito_core::meeting_notes::spawn(deps, id, seed)
+            let deps = services::meeting_notes_deps(&self.st, self.status_source());
+            self.st.meeting_notes.open(deps, id)
         };
-        self.notes.view = handle.view();
-        let mut rx = handle.subscribe();
+        if !view.borrow().ended {
+            services::warm_on_demand(&self.st);
+        }
+        self.notes.meeting = Some(id);
+        self.follow_notes(view, cx);
+        self.watch_chat_model(cx);
+    }
+
+    /// Writes what the notes on screen leave out. `cloud` is the cloud model the panel named, if it named one.
+    fn write_notes(&mut self, cloud: Option<String>, cx: &mut Context<Self>) {
+        let Some(id) = self.notes.meeting else { return };
+        let view = {
+            let _runtime = self.st.rt.enter();
+            let deps = services::meeting_notes_deps(&self.st, self.status_source());
+            self.st.meeting_notes.write(deps, id, cloud)
+        };
+        self.follow_notes(view, cx);
+        cx.notify();
+    }
+
+    fn follow_notes(&mut self, mut rx: watch::Receiver<NotesView>, cx: &mut Context<Self>) {
+        self.notes.view = rx.borrow_and_update().clone();
         self.notes.watching = Some(cx.spawn(async move |this, cx| {
             while rx.changed().await.is_ok() {
                 let view = rx.borrow_and_update().clone();
@@ -195,43 +198,31 @@ impl TranscriptionPage {
                 }
             }
         }));
-        self.notes.handle = Some(handle);
-        self.notes.meeting = Some(id);
-        services::meeting_notes_started(&self.st);
-        self.watch_chat_model(cx);
     }
 
-    fn stop_notes(&mut self) {
-        if self.notes.handle.is_some() {
-            services::meeting_notes_stopped(&self.st);
+    fn leave_notes(&mut self) {
+        if let Some(id) = self.notes.meeting.take() {
+            self.st.meeting_notes.close(id);
         }
-        if let (Some(id), Some(notes)) =
-            (self.notes.meeting, self.notes.handle.as_ref().and_then(|handle| handle.view().notes))
-        {
-            self.notes.seed = Some((id, notes));
-        }
-        self.notes.handle = None;
         self.notes.watching = None;
         self.notes._config = None;
-        self.notes.meeting = None;
     }
 
-    /// A changed or newly downloaded chat model brings the notes of an open panel that could not start back to life.
+    /// A changed or newly downloaded chat model brings the notes of a recording that could not start back to life, and
+    /// offers to write those of an ended meeting again.
     fn watch_chat_model(&mut self, cx: &mut Context<Self>) {
         let mut model = services::ChatModelWatch::new(self.st.cfg.subscribe(), self.st.models.subscribe());
         self.notes._config = Some(cx.spawn(async move |this, cx| {
             while model.changed().await {
-                let restart = this.update(cx, |page, cx| {
-                    if page.notes.unavailable().is_some() {
-                        let id = page.notes.meeting;
-                        page.stop_notes();
-                        if let Some(id) = id {
-                            page.start_notes(id, cx);
-                        }
+                let followed = this.update(cx, |page, cx| {
+                    let notes = &page.st.meeting_notes;
+                    notes.model_changed();
+                    if let Some(id) = page.notes.meeting.filter(|id| !notes.holds(*id)) {
+                        page.enter_notes(id, cx);
                     }
                     cx.notify();
                 });
-                if restart.is_err() {
+                if followed.is_err() {
                     break;
                 }
             }
@@ -252,7 +243,7 @@ impl TranscriptionPage {
 
 #[cfg(feature = "screenshots")]
 impl TranscriptionPage {
-    /// Freeze the panel's presentation without changing the recording or its notes runner.
+    /// Freeze the panel's presentation without changing the recording or its notes.
     pub fn pose_notes(&mut self, view: Option<NotesView>, cx: &mut Context<Self>) {
         if view.is_some() && !self.notes.open {
             self.toggle_notes(cx);

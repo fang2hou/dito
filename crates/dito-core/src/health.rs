@@ -1,5 +1,7 @@
 //! Engine health, summarized into the status dot beside the DITO wordmark.
 
+use std::time::Duration;
+
 use crate::config::{Config, Source};
 use crate::factory::LocalBackend;
 
@@ -19,6 +21,20 @@ impl EngineStatus {
     pub fn is_problem(&self) -> bool {
         matches!(self, Self::Stopping | Self::Stopped | Self::NotInstalled | Self::Failed(_))
     }
+}
+
+/// A stopped worker gets a few seconds to exit, and a model stopped while it loads ends with its load.
+const STOP_LIMIT: Duration = Duration::from_secs(30);
+const STOP_POLL: Duration = Duration::from_millis(50);
+
+/// Waits until a local model that is stopping has stopped, because it refuses every request before that.
+pub(crate) async fn wait_while_stopping(stopping: impl Fn() -> bool) {
+    let stopped = async {
+        while stopping() {
+            tokio::time::sleep(STOP_POLL).await;
+        }
+    };
+    let _ = tokio::time::timeout(STOP_LIMIT, stopped).await;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

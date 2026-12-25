@@ -12,6 +12,7 @@ use dito_core::controller::{
 };
 use dito_core::factory::{EngineFactory, Engines};
 use dito_core::local_api::{self, LocalApi};
+use dito_core::meeting_notes::MeetingNotes;
 use dito_core::secrets::{MemorySecrets, SecretStore};
 use dito_core::store::Store;
 use dito_core::transcription::{self, TranscriptionDeps, TranscriptionHandle, VoiceDetector, VoiceDetectors};
@@ -58,6 +59,7 @@ pub struct AppState {
     /// The app's log lines since launch and the switch for the detailed log.
     pub log: Arc<LogBook>,
     pub chat_model: crate::services::ChatModelKeeper,
+    pub meeting_notes: MeetingNotes,
     pub updater: Arc<UpdaterService>,
     #[cfg(feature = "mock")]
     pub _mock_server: Option<dito_testkit::MockServer>,
@@ -158,6 +160,7 @@ impl AppState {
             rt: rt.clone(),
             log: LogBook::shared(),
             chat_model: Default::default(),
+            meeting_notes: Default::default(),
             updater,
             #[cfg(feature = "mock")]
             _mock_server: mock_server,

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use dito_core::config::Appearance;
 use dito_core::factory::FixedEngines;
-use dito_core::meeting_notes::{Hint, Item, Memo, Notes, NotesPhase, NotesView, Stale, Unavailable};
+use dito_core::meeting_notes::{Hint, Item, Left, Memo, Notes, NotesPhase, NotesView, Stale, Unavailable};
 use dito_core::provider::mock::{MockTextModel, ToneTranscriber, tone};
 use dito_core::transcription::{
     self, ActiveRecording, EnergyDetectors, RecordingPhase, SessionState, Sources, TranscriptionDeps,
@@ -121,8 +121,15 @@ fn scroll_memo(cx: &mut AsyncApp, delta: f32) {
 
 async fn panel_states(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp, ended: bool) {
     let notes = sample_notes(false);
-    let ready =
-        NotesView { phase: NotesPhase::Ready, notes: Some(notes.clone()), stale: Stale::default(), ended, seq: 0 };
+    let ready = NotesView {
+        phase: NotesPhase::Ready,
+        notes: Some(notes.clone()),
+        stale: Stale::default(),
+        ended,
+        left: Left::Nothing,
+        agreed: None,
+        seq: 0,
+    };
     let first = NotesView { notes: None, ..ready.clone() };
     let working = NotesPhase::Working { loading_model: false };
     let mut updated = notes.clone();
@@ -132,7 +139,21 @@ async fn panel_states(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp, ended: 
             .replace(Hint { topic: "ログ出力を今回の修正に含めるか".into(), covered_ms: 21 * 60_000 }),
     );
     let states = if ended {
-        vec![("ended", ready)]
+        let early = NotesView { left: Left::Speech, ..ready.clone() };
+        let none = NotesView { left: Left::Speech, ..first.clone() };
+        let failed = Stale { hint: false, memo: true };
+        vec![
+            ("ended", ready.clone()),
+            ("ended-none", none.clone()),
+            ("ended-none-cloud", none.clone()),
+            ("ended-writing", NotesView { phase: working.clone(), ..first.clone() }),
+            ("ended-failed", NotesView { stale: failed, ..none }),
+            ("ended-early-cloud", early.clone()),
+            ("ended-early-writing", NotesView { phase: working, ..early.clone() }),
+            ("ended-early-failed", NotesView { stale: failed, ..early }),
+            ("ended-no-speech", NotesView { left: Left::NoSpeech, ..first.clone() }),
+            ("ended-nothing", first),
+        ]
     } else {
         vec![
             ("waiting", NotesView { phase: NotesPhase::Waiting, ..first.clone() }),
@@ -156,11 +177,14 @@ async fn panel_states(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp, ended: 
             let height = match *name {
                 "topic-stale" | "memo-stale" => 896.,
                 "long-mixed" => 908.,
-                "ended" => 724.,
+                name if name.starts_with("ended-early") => 896.,
+                name if name.starts_with("ended") => 724.,
                 _ => 694.,
             };
             // Coming back from the narrow shots needs extra width to leave the compact layout.
             cx.update(|cx| resize_tools_window(cx, 1160., height));
+            // The mock's text model is a cloud model.
+            services::save_config(st, |c| c.chat.same_as_text = name.ends_with("cloud"));
             let view = view.clone();
             on_page(cx, move |_, app, page| page.update(app, |p, cx| p.pose_notes(Some(view), cx)));
             shot(cx, dir, &format!("livenotes-panel-{name}-{theme}.png"), 400).await;
@@ -316,6 +340,8 @@ pub async fn run(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     sync(cx, &handle);
     shot(cx, dir, "livenotes-ended.png", 600).await;
     panel_states(st, dir, cx, true).await;
+    cx.update(|cx| resize_tools_window(cx, 900., 720.));
+    shot(cx, dir, "livenotes-ended-narrow.png", 800).await;
 
     if let Some((window, _)) = cx.update(|cx| tools::handle(cx)) {
         close_window(cx, window);
@@ -323,6 +349,7 @@ pub async fn run(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     services::save_config(st, |c| {
         c.general.appearance = original.general.appearance;
         c.general.display_language = original.general.display_language;
+        c.chat.same_as_text = original.chat.same_as_text;
     });
     let _ = SessionState::Idle;
 }

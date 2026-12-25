@@ -8,19 +8,22 @@
 //! memo retires the hints it covers. Pausing allows only the first hint, and ending allows one final memo.
 //! `lang` chooses the meeting language, `prompt` builds the two requests and reads their replies (ADR-0012),
 //! and the runner reads the transcript through [`MeetingContext`](crate::transcription::MeetingContext).
-//! The memo and its watermark are saved with the meeting's transcript, so a panel opened later shows it and writes on
-//! from where it ended; the topic hints live in memory only. The notes go to the chat model in use, local or cloud
-//! (ADR-0008).
+//! The memo and its watermark are saved with the meeting's transcript; the topic hints live in memory only. The notes go
+//! to the chat model in use, local or cloud (ADR-0008).
+//!
+//! After the meeting (`design:tools/detail/meeting-notes`) the panel shows what is saved. A local model finishes the
+//! memo by itself; a cloud model does so only for a panel open at the end, or when the user asks. `desk` holds the runs.
 
+mod desk;
 mod lang;
 mod prompt;
 mod runner;
 mod saved;
 mod schedule;
 
+pub use desk::MeetingNotes;
 pub use lang::{Judge, LangChoice, MeetingLang, classify, language_sample, meeting_lang};
 pub use prompt::{Budget, Hint, Item, MAX_TRAIL, Memo, Notes, ReplyError};
 pub use runner::{
-    Cadence, ModelFuture, NotesDeps, NotesHandle, NotesModel, NotesModelSource, NotesPhase, NotesView, Stale,
-    Unavailable, spawn,
+    Cadence, Left, ModelFuture, NotesDeps, NotesModel, NotesModelSource, NotesPhase, NotesView, Stale, Unavailable,
 };

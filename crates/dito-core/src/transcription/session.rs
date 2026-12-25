@@ -1800,6 +1800,7 @@ mod tests {
     /// reads them with the live words, the runner writes notes, the pause holds them and the end covers the rest.
     #[tokio::test]
     async fn live_notes_follow_a_real_session_through_pause_and_end() {
+        use crate::controller::HudState;
         use crate::meeting_notes::{Cadence, ModelFuture, NotesDeps, NotesModel, NotesModelSource, NotesPhase};
         use crate::provider::{ChatCancel, ChatDelta, ChatRequest};
         use std::sync::atomic::AtomicUsize;
@@ -1828,12 +1829,16 @@ mod tests {
         }
         struct Source(Arc<Notes>);
         impl NotesModelSource for Source {
+            fn cloud(&self) -> Option<String> {
+                None
+            }
+
             fn model(&self) -> ModelFuture<'_> {
                 Box::pin(async {
                     Ok(NotesModel {
                         model: self.0.clone(),
                         limits: crate::chat::Limits::local(None),
-                        local: true,
+                        cloud: None,
                         thinking_off: true,
                         max_tokens: None,
                     })
@@ -1856,10 +1861,12 @@ mod tests {
         let recording = wait_until(&handle, |s| matches!(s.state, SessionState::Recording { .. })).await;
         let id = recording.state.transcript_id().unwrap();
         let model = Arc::new(Notes(AtomicUsize::new(0), Mutex::new(Vec::new())));
-        let notes = crate::meeting_notes::spawn(
+        let notes = crate::meeting_notes::MeetingNotes::default();
+        let mut view = notes.open(
             NotesDeps {
                 store: store.clone(),
                 status: handle.subscribe(),
+                dictation: watch::channel(HudState::Hidden).1,
                 source: Arc::new(Source(model.clone())),
                 me: "自分".into(),
                 others: "相手".into(),
@@ -1872,9 +1879,7 @@ mod tests {
                 },
             },
             id,
-            None,
         );
-        let mut view = notes.subscribe();
         let first = tokio::time::timeout(Duration::from_secs(5), view.wait_for(|v| v.notes.is_some()))
             .await
             .expect("notes written")

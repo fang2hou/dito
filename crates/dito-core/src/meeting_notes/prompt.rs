@@ -505,14 +505,15 @@ pub(super) fn read_hint(reply: &str) -> Result<String, ReplyError> {
     if topic.is_empty() { Err(ReplyError::Empty) } else { Ok(topic) }
 }
 
-/// The groups of a memo reply, each cut to its most lines. `span_ms` and `covered_ms` are left for the caller, which
+/// The groups of a memo reply, each cut to its most lines. A reply with nothing but blank lines and labels without text
+/// before its end found nothing to note; one with other lines and no entry was not understood. `span_ms` and `covered_ms` are left for the caller, which
 /// knows what the request read.
 pub(super) fn read_memo(reply: &str) -> Result<Memo, ReplyError> {
     if echoes(reply) {
         return Err(ReplyError::Echo);
     }
     let mut memo = Memo::default();
-    let mut ended = false;
+    let (mut ended, mut unread) = (false, false);
     for raw in reply.lines() {
         let line = strip_marker(raw);
         if line.trim_end_matches(['.', '。']).eq_ignore_ascii_case("end") {
@@ -525,18 +526,25 @@ pub(super) fn read_memo(reply: &str) -> Result<Memo, ReplyError> {
             ("open", &mut memo.open, MAX_OPEN),
             ("flow", &mut memo.flow, MAX_FLOW),
         ];
-        for (label, items, most) in groups {
-            if let Some(rest) = strip_label(line, label) {
+        let group = groups.into_iter().find_map(|(label, items, most)| Some((strip_label(line, label)?, items, most)));
+        match group {
+            Some((rest, items, most)) => {
                 if items.len() < most
                     && let Some(item) = item(rest, MAX_ITEM_WIDTH)
                 {
                     items.push(item);
                 }
-                break;
             }
+            None => unread |= !line.is_empty(),
         }
     }
-    if ended { Ok(memo) } else { Err(ReplyError::Truncated) }
+    if !ended {
+        Err(ReplyError::Truncated)
+    } else if unread && memo.is_empty() {
+        Err(ReplyError::Empty)
+    } else {
+        Ok(memo)
+    }
 }
 
 /// A line that may start with a time mark. A TODO's `owner:` stays in its text.
@@ -635,4 +643,4 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

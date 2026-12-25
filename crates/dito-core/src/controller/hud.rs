@@ -71,3 +71,10 @@ pub enum HudState {
     },
     Replaced,
 }
+
+impl HudState {
+    /// A dictation or a command is recording or needs its models.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Self::Listening { .. } | Self::Transcribing | Self::Polishing | Self::Thinking | Self::Working)
+    }
+}
