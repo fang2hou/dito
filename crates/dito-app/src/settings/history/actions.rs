@@ -195,7 +195,15 @@ mod tests {
         assert_eq!(st.store.get_history(id).unwrap().unwrap(), stored, "the text is kept and the reason is not saved");
 
         server.behavior(|b| b.fail_status = None);
+        // A hidden page reads no list, so the row still holds its old text when the job ends.
+        rig.show(Page::Models);
         rig.history(|page, cx| page.run_job(id, Job::Polish, cx));
+        wait_until("the job ends", || rig.history(|page, _| !page.settling.is_empty() || !page.busy.contains_key(&id)));
+        assert!(
+            rig.history(|page, _| page.busy.contains_key(&id)),
+            "the row is busy until the list shows the new text"
+        );
+        rig.show(Page::History);
         assert_eq!(settled_line(&mut rig, id), None);
         assert_eq!(polishes(), 2);
         let polished = st.store.get_history(id).unwrap().unwrap().polished;
