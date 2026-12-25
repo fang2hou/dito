@@ -9,5 +9,5 @@ mod typefaces;
 pub use dito_ui::*;
 pub use format::{download_error, error_line, error_message, error_summary, fmt_bytes, fmt_eta, history_target_label};
 pub use tag::tag;
-pub use test_state::{ErrorPlacement, TestState, test_summary};
+pub use test_state::{ErrorPlacement, TestState, test_status, test_summary};
 pub use typefaces::{set_ui_language, startup_options};

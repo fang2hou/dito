@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dito_core::config::{Appearance, RecordMode};
+use dito_core::config::{Appearance, Config, RecordMode};
 use gpui_kit::*;
 
 use super::capture::{close_window, render, save, theme_tag};
@@ -11,7 +11,7 @@ use crate::onboarding::demo::{self, Frozen};
 use crate::onboarding::{self, Onboarding};
 use crate::services;
 use crate::state::AppState;
-use crate::ui::Root;
+use crate::ui::{Root, TestState};
 
 const CUSTOM_SHORTCUT: &str = "Control+Option+Space";
 const STEP_COUNT: usize = 7;
@@ -45,6 +45,7 @@ impl WizardShots<'_> {
         }
         self.view.update(cx, |o, cx| o.show_provider_form(cx));
         self.shoot(cx, &format!("onboarding-provider-{tag}.png")).await;
+        self.text_model_shots(cx).await;
         self.shortcut_step_shots(cx).await;
         self.view.update(cx, |o, cx| {
             o.set_mode(RecordMode::Hold, cx);
@@ -53,6 +54,32 @@ impl WizardShots<'_> {
         self.shoot(cx, &format!("onboarding-2-hold-{tag}.png")).await;
         self.view.update(cx, |o, cx| o.show_step(6, cx));
         self.shoot(cx, &format!("onboarding-6-hold-{tag}.png")).await;
+    }
+
+    /// The states of `design:onboarding/cloud/text-model`, over the settings of a first start.
+    async fn text_model_shots(&self, cx: &mut AsyncApp) {
+        let (st, tag) = (self.st, self.tag);
+        let before = st.cfg.get().text_model.clone();
+        services::save_config(st, |c| c.text_model = Config::default().text_model);
+        services::try_store_secret(st, "asr.funasr", "sk-mock").expect("isolated mock credentials");
+        self.wizard(cx, |o, window, cx| o.show_text_model(window, cx));
+        self.shoot(cx, &format!("onboarding-text-model-{tag}.png")).await;
+        let refused = "Auth: 401 Incorrect API key".to_owned();
+        for (name, state) in
+            [("testing", TestState::Running), ("failed", TestState::Failed(refused)), ("connected", TestState::Ok(1))]
+        {
+            self.wizard(cx, |o, window, cx| o.show_text_model_test("my-text-model", state, window, cx));
+            self.shoot(cx, &format!("onboarding-text-model-{name}-{tag}.png")).await;
+        }
+        for id in ["azure", "bedrock"] {
+            self.wizard(cx, |o, window, cx| o.select_text_model(id, window, cx));
+            self.shoot(cx, &format!("onboarding-text-model-{id}-{tag}.png")).await;
+        }
+        services::save_config(st, |c| c.text_model = before);
+    }
+
+    fn wizard(&self, cx: &mut AsyncApp, f: impl FnOnce(&mut Onboarding, &mut Window, &mut Context<Onboarding>)) {
+        let _ = self.window.update(cx, |_, window, cx| self.view.update(cx, |o, cx| f(o, window, cx)));
     }
 
     async fn shortcut_step_shots(&self, cx: &mut AsyncApp) {

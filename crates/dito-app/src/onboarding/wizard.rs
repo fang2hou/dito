@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dito_core::config::{RecordMode, Source};
+use dito_core::config::{Config, RecordMode, Source};
 use dito_core::i18n::Tr;
 use dito_platform::{Permission, Status, permissions};
 use gpui_kit::*;
@@ -23,12 +23,25 @@ mod prepare;
 #[cfg(feature = "screenshots")]
 mod probe;
 mod render;
+mod text_model;
+#[cfg(all(test, feature = "screenshots"))]
+mod text_model_tests;
 mod watchers;
 
 use connection::{connection_fields, starting_cloud_asr};
 pub(super) use prepare::PreparePhase;
+use text_model::TextModelStep;
 
 pub(super) const PERMS: [Permission; 3] = [Permission::Microphone, Permission::Accessibility, Permission::SystemAudio];
+
+struct ReplacedRoute {
+    speech: Source,
+    text: Source,
+    polishing: bool,
+    polishing_change: Option<(bool, bool)>,
+    /// The polish switch Local left, to see whether it was moved by hand since.
+    polishing_after: bool,
+}
 
 pub struct Onboarding {
     pub(super) st: Arc<AppState>,
@@ -45,6 +58,11 @@ pub struct Onboarding {
     shown_key: String,
     key_lookups: ui::Requests,
     pub(super) test: TestState,
+    pub(super) text: TextModelStep,
+    /// The polish switch before and after the last Continue or Skip of the text model page.
+    polishing_change: Option<(bool, bool)>,
+    /// What choosing Local replaced in this window, for a user who goes back to the cloud.
+    replaced_route: Option<ReplacedRoute>,
     /// Generation of the connection-test request whose result may still land.
     pub(super) reqs: ui::Requests,
     pub(super) perms: [Status; 3],
@@ -111,6 +129,9 @@ impl Onboarding {
             shown_key: String::new(),
             key_lookups: ui::Requests::default(),
             test: TestState::Idle,
+            text: TextModelStep::new(window, cx),
+            polishing_change: None,
+            replaced_route: None,
             reqs: ui::Requests::default(),
             perms: PERMS.map(permissions::status),
             permission_poll: None,
@@ -173,7 +194,7 @@ impl Onboarding {
             self.supersede_pending_test();
             self.slide = Some(Slide {
                 from: self.step,
-                forward: step.number() > self.step.number(),
+                forward: step > self.step,
                 motion: Motion::system(),
                 at: Instant::now(),
             });
@@ -188,11 +209,11 @@ impl Onboarding {
         cx.notify();
     }
 
-    pub(super) fn next(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slide.is_some() {
             return;
         }
-        let target = self.step.next();
+        let target = self.step.next(self.local);
         match self.step {
             Step::Welcome | Step::Permissions | Step::Shortcut => {}
             Step::Usage => {
@@ -200,13 +221,13 @@ impl Onboarding {
                 services::save_config(&self.st, |c| c.general.record_mode = mode);
             }
             Step::Engine => {
-                let src = if self.local { Source::Local } else { Source::Provider };
-                services::save_config(&self.st, |c| {
-                    c.asr.source = src;
-                    if self.local {
-                        c.text_model.source = Source::Local;
-                    }
-                });
+                // The cloud route is saved by the text model page, so leaving before that changes nothing.
+                let st = self.st.clone();
+                if self.local {
+                    services::save_config(&st, |c| self.take_local_route(c));
+                } else if let Some(replaced) = self.replaced_route.take() {
+                    services::save_config(&st, |c| self.put_back(replaced, c));
+                }
             }
             Step::Prepare => {
                 if self.local {
@@ -223,6 +244,12 @@ impl Onboarding {
                     });
                 } else {
                     self.apply_cloud_asr(cx);
+                    self.open_text_model(window, cx);
+                }
+            }
+            Step::TextModel => {
+                if !self.connect_text_model(window, cx) {
+                    return;
                 }
             }
             Step::Try => {
@@ -248,11 +275,14 @@ impl Onboarding {
         }
     }
 
-    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slide.is_some() {
             return;
         }
-        if let Some(prev) = self.step.prev() {
+        if let Some(prev) = self.step.prev(self.local) {
+            if prev == Step::TextModel {
+                self.open_text_model(window, cx);
+            }
             self.go(prev, cx);
         }
     }
@@ -261,6 +291,45 @@ impl Onboarding {
         let cfg = self.st.cfg.get();
         let models_installed =
             [&cfg.asr.local_model, &cfg.text_model.local_model].iter().all(|id| self.st.models.is_installed(id));
-        can_continue(self.step, self.local, models_installed, matches!(self.test, TestState::Ok(_)), self.tried_ok)
+        let test = if self.step == Step::TextModel { &self.text.test } else { &self.test };
+        can_continue(self.step, self.local, models_installed, matches!(test, TestState::Ok(_)), self.tried_ok)
+    }
+
+    fn take_local_route(&mut self, c: &mut Config) {
+        let (speech, text, polishing) = (c.asr.source, c.text_model.source, c.polish.enabled);
+        let polishing_change = self.polishing_change;
+        let polishing_after = self.take_polishing_before(c);
+        if (speech, text) != (Source::Local, Source::Local) {
+            self.replaced_route = Some(ReplacedRoute { speech, text, polishing, polishing_change, polishing_after });
+        }
+        c.asr.source = Source::Local;
+        c.text_model.source = Source::Local;
+        c.polish.enabled = polishing_after;
+    }
+
+    /// What was changed by hand since stays.
+    fn put_back(&mut self, replaced: ReplacedRoute, c: &mut Config) {
+        if (c.asr.source, c.text_model.source) != (Source::Local, Source::Local) {
+            return;
+        }
+        c.asr.source = replaced.speech;
+        c.text_model.source = replaced.text;
+        if c.polish.enabled == replaced.polishing_after {
+            c.polish.enabled = replaced.polishing;
+            self.polishing_change = replaced.polishing_change;
+        }
+    }
+
+    fn set_polishing(&mut self, c: &mut Config, on: bool) {
+        self.polishing_change = Some((self.take_polishing_before(c), on));
+        c.polish.enabled = on;
+    }
+
+    /// The switch as it was before the text model page moved it. A switch moved by hand since then stays.
+    fn take_polishing_before(&mut self, c: &Config) -> bool {
+        match self.polishing_change.take() {
+            Some((before, after)) if c.polish.enabled == after => before,
+            _ => c.polish.enabled,
+        }
     }
 }

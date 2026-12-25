@@ -3,7 +3,7 @@
 
 use std::ops::Index;
 
-use dito_core::config::{CloudTextConfiguration, CloudTextTarget, CloudTextTemplate};
+use dito_core::config::{CloudTextConfiguration, CloudTextConfigurations, CloudTextTarget, CloudTextTemplate};
 use dito_core::i18n::{Lang, Tr};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -13,7 +13,9 @@ use super::text_field_rules::CloudTextField;
 use crate::services;
 use crate::settings::Ctx;
 use crate::theme::Palette;
-use crate::ui::{self, ErrorPlacement, FooterTrash, InputState, ParamField, TestButton, TestState, cbk, cbk_idx};
+use crate::ui::{
+    self, Cb, ErrorPlacement, FooterTrash, IndexCb, InputState, ParamField, TestButton, TestState, cbk, cbk_idx,
+};
 
 /// The inputs outlive a selection: choosing another configuration puts its values into the same inputs.
 pub(super) struct CloudTextForm {
@@ -113,7 +115,7 @@ impl Index<CloudTextField> for CloudTextForm {
     }
 }
 
-fn placeholder(field: CloudTextField, template: CloudTextTemplate, lang: Lang) -> &'static str {
+pub(crate) fn placeholder(field: CloudTextField, template: CloudTextTemplate, lang: Lang) -> &'static str {
     match (field, template) {
         (CloudTextField::Name, _) => "",
         (CloudTextField::Address, CloudTextTemplate::Azure) => "https://…openai.azure.com/",
@@ -128,6 +130,46 @@ fn placeholder(field: CloudTextField, template: CloudTextTemplate, lang: Lang) -
         }
         (CloudTextField::Effort, _) => lang.tr(Tr::ModelsEffortPlaceholder),
         (CloudTextField::Extra, _) => lang.tr(Tr::ModelsExtraPlaceholder),
+    }
+}
+
+/// The AWS profiles of this Mac. A saved one stays in the list even when the AWS files no longer name it.
+pub(crate) fn aws_profile_names(configurations: &CloudTextConfigurations) -> Vec<String> {
+    let mut names = services::aws_profiles();
+    for configuration in &configurations.items {
+        if let CloudTextTarget::Bedrock { profile, .. } = &configuration.target
+            && !profile.is_empty()
+            && !names.contains(profile)
+        {
+            names.push(profile.clone());
+        }
+    }
+    names
+}
+
+pub(crate) struct AwsProfileSelect<'a> {
+    pub(crate) id: &'static str,
+    pub(crate) profiles: &'a [String],
+    pub(crate) current: &'a str,
+    pub(crate) open: bool,
+    /// In the look of the Models forms.
+    pub(crate) form: bool,
+}
+
+impl AwsProfileSelect<'_> {
+    pub(crate) fn view(self, c: &Ctx, on_toggle: Cb, on_pick: IndexCb) -> Div {
+        let Self { id, profiles, current, open, form } = self;
+        if profiles.is_empty() {
+            let disabled = ui::select_form_disabled(&c.p, c.t(Tr::ModelsNoProfiles));
+            return if form { disabled } else { disabled.h(px(ui::CONTROL_H)) };
+        }
+        let options: Vec<SharedString> = profiles.iter().map(|name| name.clone().into()).collect();
+        let selected = profiles.iter().position(|name| name == current).unwrap_or(0);
+        if form {
+            ui::select_form(id, &c.p, &options, selected, open, on_toggle, on_pick)
+        } else {
+            ui::select(id, &c.p, &options, selected, open, None, on_toggle, on_pick)
+        }
     }
 }
 
@@ -192,23 +234,14 @@ impl ModelsPage {
         col.child(first_row).child(second_row).child(parameters).child(self.cloud_text_footer(c, cx, removable))
     }
 
-    fn cloud_text_aws_profile_select(&self, c: &Ctx, cx: &mut Context<Self>, current: &str) -> AnyElement {
-        let p = &c.p;
-        if self.aws_profiles.is_empty() {
-            return ui::select_form_disabled(p, c.t(Tr::ModelsNoProfiles)).into_any_element();
-        }
-        let options: Vec<SharedString> = self.aws_profiles.iter().map(|s| SharedString::from(s.clone())).collect();
-        let selected = self.aws_profiles.iter().position(|n| n == current).unwrap_or(0);
-        ui::select_form(
-            "cloud-polish-aws-profile",
-            p,
-            &options,
-            selected,
-            self.select == Some("cloud-polish-aws-profile"),
-            self.toggle_select(cx, "cloud-polish-aws-profile"),
-            cbk_idx(cx, |this: &mut Self, i, _, cx| this.pick_cloud_text_aws_profile(i, cx)),
-        )
-        .into_any_element()
+    fn cloud_text_aws_profile_select(&self, c: &Ctx, cx: &mut Context<Self>, current: &str) -> Div {
+        const ID: &str = "cloud-polish-aws-profile";
+        AwsProfileSelect { id: ID, profiles: &self.aws_profiles, current, open: self.select == Some(ID), form: true }
+            .view(
+                c,
+                self.toggle_select(cx, ID),
+                cbk_idx(cx, |this: &mut Self, i, _, cx| this.pick_cloud_text_aws_profile(i, cx)),
+            )
     }
 
     fn cloud_text_footer(&self, c: &Ctx, cx: &mut Context<Self>, removable: bool) -> Div {
@@ -257,7 +290,7 @@ fn form_input(p: &Palette, state: &Entity<InputState>) -> impl IntoElement {
     ui::text_input(p, state, None).form()
 }
 
-fn address_label(template: CloudTextTemplate) -> Tr {
+pub(crate) fn address_label(template: CloudTextTemplate) -> Tr {
     match template {
         CloudTextTemplate::Azure => Tr::ModelsEndpoint,
         CloudTextTemplate::Bedrock => Tr::ModelsRegion,
@@ -265,7 +298,7 @@ fn address_label(template: CloudTextTemplate) -> Tr {
     }
 }
 
-fn model_label(template: CloudTextTemplate) -> Tr {
+pub(crate) fn model_label(template: CloudTextTemplate) -> Tr {
     match template {
         CloudTextTemplate::Azure => Tr::ModelsDeployment,
         CloudTextTemplate::Bedrock => Tr::ModelsModelId,

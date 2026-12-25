@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dito_core::config::{CloudTextConfiguration, CloudTextTarget, EngineConfig, Source};
+use dito_core::config::{CloudTextConfiguration, EngineConfig, Source};
 use dito_core::factory::LocalBackend;
 use dito_core::i18n::{Lang, Tr};
 use dito_core::provider::configured_asr::CloudAsrConfigurations;
@@ -13,7 +13,7 @@ use dito_local::{ModelState, Snapshot};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::cloud_text_form::CloudTextForm;
+use super::cloud_text_form::{CloudTextForm, aws_profile_names};
 use super::compare::Compare;
 use super::download_source::DownloadSourceForm;
 use super::local_text_form::LocalTextForm;
@@ -131,17 +131,8 @@ impl ModelsPage {
             })
             .detach();
         }
-        // A saved AWS profile stays in the list even when the AWS files no longer name it.
-        let mut aws_profiles = services::aws_profiles();
         let cfg = st.cfg.get();
-        for configuration in &cfg.text_model.text_configurations(cfg.general.lang()).items {
-            if let CloudTextTarget::Bedrock { profile, .. } = &configuration.target
-                && !profile.is_empty()
-                && !aws_profiles.contains(profile)
-            {
-                aws_profiles.push(profile.clone());
-            }
-        }
+        let aws_profiles = aws_profile_names(&cfg.text_model.text_configurations(cfg.general.lang()));
         let download_source = DownloadSourceForm::new(cfg.hf_endpoint.as_ref(), window, cx);
         let editor = Self::make_editor(st.clone(), window, cx);
         Self {

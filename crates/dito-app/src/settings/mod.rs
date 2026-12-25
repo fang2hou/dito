@@ -9,7 +9,7 @@ mod downloads_dir;
 mod general;
 mod history;
 mod hud_slider;
-mod models;
+pub(crate) mod models;
 mod page;
 mod page_layout;
 mod page_query;

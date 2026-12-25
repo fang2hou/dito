@@ -1,4 +1,4 @@
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Debug)]
 pub(in crate::onboarding) enum Step {
     Welcome,
     Permissions,
@@ -6,6 +6,8 @@ pub(in crate::onboarding) enum Step {
     Shortcut,
     Engine,
     Prepare,
+    /// The second page of the Prepare step, on the cloud route only.
+    TextModel,
     Try,
 }
 
@@ -17,24 +19,26 @@ impl Step {
             Self::Usage => 2,
             Self::Shortcut => 3,
             Self::Engine => 4,
-            Self::Prepare => 5,
+            Self::Prepare | Self::TextModel => 5,
             Self::Try => 6,
         }
     }
 
-    pub(in crate::onboarding) fn next(self) -> Option<Step> {
+    pub(in crate::onboarding) fn next(self, local: bool) -> Option<Step> {
         match self {
             Self::Welcome => Some(Self::Permissions),
             Self::Permissions => Some(Self::Usage),
             Self::Usage => Some(Self::Shortcut),
             Self::Shortcut => Some(Self::Engine),
             Self::Engine => Some(Self::Prepare),
-            Self::Prepare => Some(Self::Try),
+            Self::Prepare if local => Some(Self::Try),
+            Self::Prepare => Some(Self::TextModel),
+            Self::TextModel => Some(Self::Try),
             Self::Try => None,
         }
     }
 
-    pub(in crate::onboarding) fn prev(self) -> Option<Step> {
+    pub(in crate::onboarding) fn prev(self, local: bool) -> Option<Step> {
         match self {
             Self::Welcome => None,
             Self::Permissions => Some(Self::Welcome),
@@ -42,7 +46,9 @@ impl Step {
             Self::Shortcut => Some(Self::Usage),
             Self::Engine => Some(Self::Shortcut),
             Self::Prepare => Some(Self::Engine),
-            Self::Try => Some(Self::Prepare),
+            Self::TextModel => Some(Self::Prepare),
+            Self::Try if local => Some(Self::Prepare),
+            Self::Try => Some(Self::TextModel),
         }
     }
 }
@@ -56,7 +62,7 @@ pub(in crate::onboarding) fn can_continue(
 ) -> bool {
     match step {
         Step::Prepare if local => local_models_installed,
-        Step::Prepare => connection_ok,
+        Step::Prepare | Step::TextModel => connection_ok,
         Step::Try => tried_ok,
         _ => true,
     }
@@ -68,29 +74,19 @@ mod tests {
 
     #[test]
     fn steps_walk_in_order_and_back() {
-        let order =
-            [Step::Welcome, Step::Permissions, Step::Usage, Step::Shortcut, Step::Engine, Step::Prepare, Step::Try];
-
-        let mut walked = vec![Step::Welcome];
-        let mut cur = Step::Welcome;
-        while let Some(n) = cur.next() {
-            assert_eq!(n.number(), cur.number() + 1);
-            walked.push(n);
-            cur = n;
+        use Step::*;
+        for (local, order) in [
+            (true, vec![Welcome, Permissions, Usage, Shortcut, Engine, Prepare, Try]),
+            (false, vec![Welcome, Permissions, Usage, Shortcut, Engine, Prepare, TextModel, Try]),
+        ] {
+            let walked: Vec<_> = std::iter::successors(Some(Welcome), |step| step.next(local)).collect();
+            assert_eq!(walked, order);
+            let mut back: Vec<_> = std::iter::successors(Some(Try), |step| step.prev(local)).collect();
+            back.reverse();
+            assert_eq!(back, order);
+            assert!(order.is_sorted(), "a page slides in from the side it is on");
         }
-        assert_eq!(walked, order);
-        assert_eq!(cur.next(), None);
-
-        let mut back = vec![cur];
-        while let Some(p) = cur.prev() {
-            assert_eq!(p.number() + 1, cur.number());
-            back.push(p);
-            cur = p;
-        }
-        back.reverse();
-        assert_eq!(back, order);
-        assert_eq!(Step::Welcome.prev(), None);
-        assert_eq!(Step::Welcome.number(), 0);
+        assert_eq!((Prepare.number(), TextModel.number(), Try.number()), (5, 5, 6), "the list keeps six steps");
     }
 
     #[test]
@@ -101,6 +97,9 @@ mod tests {
         // Prepare with a cloud engine: only the connection test matters.
         assert!(can_continue(Step::Prepare, false, false, true, false));
         assert!(!can_continue(Step::Prepare, false, true, false, true));
+        // Its text model page: only its own test.
+        assert!(can_continue(Step::TextModel, false, false, true, false));
+        assert!(!can_continue(Step::TextModel, false, true, false, true));
         // Try: only the try-out matters.
         assert!(can_continue(Step::Try, true, false, false, true));
         assert!(!can_continue(Step::Try, true, true, true, false));
