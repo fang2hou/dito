@@ -8,6 +8,7 @@ use super::recorder_error::RecorderError;
 use crate::audio::AudioClip;
 use crate::config::{ConfigStore, InsertMethod};
 use crate::factory::Engines;
+use crate::i18n::Lang;
 use crate::store::Store;
 use crate::surrounding::Surrounding;
 use crate::transcription::{TranscriptionStatus, VoiceDetectors};
@@ -99,6 +100,23 @@ pub trait CapturedSelection: Send + Sync {
     fn replace(&self, text: &str, method: InsertMethod) -> Delivery;
 }
 
+/// Reads a dictation again where it was inserted, to learn the words the user corrected. Both calls block.
+pub trait CorrectionSource: Send + Sync {
+    /// Remembers where `inserted` stands, right after its insertion, without keeping any text of the field. `None`
+    /// where it is not certain, and in a field that is never read: a password field, a terminal, or any field during
+    /// secure keyboard entry.
+    fn mark(&self, inserted: &str) -> Option<Box<dyn InsertedSpan>>;
+    /// The reading of Japanese, Chinese or Korean text in lowercase Latin letters, to tell a misheard word from
+    /// another one.
+    fn reading(&self, text: &str, lang: Option<Lang>) -> Option<String>;
+}
+
+pub trait InsertedSpan: Send {
+    /// The text that stands there now. `None` when another field has the focus, the field may no longer be read, or
+    /// the span is not found for certain. Blocking.
+    fn read_back(&self) -> Option<String>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppInfo {
     pub name: String,
@@ -130,6 +148,7 @@ pub struct Env {
     pub focus_warmer: Arc<dyn FocusWarmer>,
     pub music_mute: Arc<dyn MusicMute>,
     pub selection: Arc<dyn SelectionSource>,
+    pub corrections: Arc<dyn CorrectionSource>,
 }
 
 pub struct Deps {

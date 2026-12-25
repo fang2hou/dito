@@ -13,6 +13,7 @@ use super::handle::{DictationHandle, Msg, Mute, lift};
 use super::history::History;
 use super::hud::{ErrorAction, HudState, RunKind};
 use super::progress::{Models, ProcessingEstimate, StepTimes, TimingHistory};
+use super::read_back::{ReadBack, clear_when_switched_off};
 use super::stream::{PreTranscriber, StreamDeps, Streamed};
 use crate::audio::AudioClip;
 use crate::config::{EngineLabels, MusicMuteMode, RecordMode};
@@ -23,6 +24,7 @@ use crate::store::{CommandOutcome, HistoryKind, NewHistory, StepMillis, Store, W
 use crate::surrounding::Surrounding;
 use crate::trace::{self, RunId};
 use crate::trace_log;
+use crate::wordbook_suggestions::WordbookSuggestions;
 
 mod commands;
 
@@ -123,14 +125,20 @@ enum State {
         /// The run whose shortcut went down meanwhile; in hold mode, releasing it again clears this.
         pending: Option<Start>,
         content: Content,
-        /// The command whose result is being delivered; its history row is written with the outcome.
-        run: Option<CommandRun>,
+        origin: Origin,
     },
     /// A command run past its recording: a step is running or a window waits for the user.
     Command(CommandState),
     Showing {
         clip: Option<(Arc<AudioClip>, Meta)>,
     },
+}
+
+/// Whose text is being delivered.
+enum Origin {
+    Dictation(Box<Output>),
+    /// Its history row is written with the outcome.
+    Command(Box<CommandRun>),
 }
 
 /// What a delivery types, which decides the outcome the HUD shows for it.
@@ -202,6 +210,9 @@ struct Actor {
     step_times: watch::Sender<StepTimes>,
     hide_generation: u64,
     hide_paused: bool,
+    /// The latest inserted dictation, until it is read again for the words the user corrected.
+    read_back: Option<ReadBack>,
+    suggestions: Arc<WordbookSuggestions>,
     /// The debug-log span of the latest run; every message is handled inside it, and the tasks of the run carry it.
     span: Span,
 }
@@ -214,6 +225,8 @@ pub fn spawn(deps: Deps) -> DictationHandle {
     let (processing_tx, processing_rx) = watch::channel(ProcessingEstimate::default());
     let (step_times_tx, step_times_rx) = watch::channel(StepTimes::default());
     let mute = Mute::default();
+    let suggestions = Arc::new(WordbookSuggestions::new(deps.config.clone()));
+    tokio::spawn(clear_when_switched_off(deps.config.subscribe(), suggestions.clone()));
     let mut actor = Actor {
         history: History::new(deps.store.clone(), deps.audio_dir.clone()),
         mute: mute.clone(),
@@ -229,6 +242,8 @@ pub fn spawn(deps: Deps) -> DictationHandle {
         step_times: step_times_tx,
         hide_generation: 0,
         hide_paused: false,
+        read_back: None,
+        suggestions: suggestions.clone(),
         span: Span::none(),
     };
     tokio::spawn(async move {
@@ -242,7 +257,16 @@ pub fn spawn(deps: Deps) -> DictationHandle {
             off_worker(|| actor.handle(m));
         }
     });
-    DictationHandle::new(tx, hud_rx, run_kind_rx, started_rx, processing_rx, step_times_rx, mute)
+    DictationHandle {
+        tx,
+        hud: hud_rx,
+        run_kind: run_kind_rx,
+        recording_started: started_rx,
+        processing: processing_rx,
+        step_times: step_times_rx,
+        mute,
+        suggestions,
+    }
 }
 
 /// Opening a microphone or reading a selection can block for seconds, so the worker first gives its other tasks away.
@@ -324,7 +348,9 @@ impl Actor {
             }
             Msg::Done(g, r) if g == self.epoch && matches!(self.state, State::Processing { .. }) => self.done(r),
             Msg::Step(g, r) if g == self.epoch => self.step_result(r),
-            Msg::Delivered(g, delivery) if g == self.epoch => self.delivered(delivery),
+            Msg::Delivered(g, delivery) if g == self.epoch && matches!(self.state, State::Delivering { .. }) => {
+                self.delivered(delivery)
+            }
             Msg::Hide(g, generation)
                 if g == self.epoch
                     && generation == self.hide_generation
@@ -338,6 +364,9 @@ impl Actor {
             }
             Msg::SelectionCaptured(g, selection) if g == self.epoch => self.selection_captured(selection),
             Msg::RevealCapsule(g) if g == self.epoch => self.reveal_capsule(),
+            Msg::ReadBack(g) if g == self.epoch && matches!(self.state, State::Listening { .. }) => {
+                self.read_back_now()
+            }
             _ => {}
         }
     }
@@ -431,9 +460,11 @@ impl Actor {
             State::Listening { .. } => self.cancel_listening(),
             State::Processing { .. } => self.cancel_processing(),
             State::Command(_) => self.close_command(),
-            State::Delivering { run, .. } => {
-                if let Some(run) = run.take() {
-                    self.finish_run(run, CommandOutcome::Cancelled, None);
+            State::Delivering { .. } => {
+                if let State::Delivering { origin: Origin::Command(run), .. } =
+                    std::mem::replace(&mut self.state, State::Idle)
+                {
+                    self.finish_run(*run, CommandOutcome::Cancelled, None);
                 }
             }
             State::Idle | State::Showing { .. } => {}
@@ -533,6 +564,26 @@ impl Actor {
             self.set_hud(HudState::Listening { mode });
         }
         self.schedule_recording_limit();
+        self.schedule_read_back();
+    }
+
+    /// Reads the dictation before this recording once the press cannot turn out to be typing any more: a modifier
+    /// held to type must not end the user's time to correct it.
+    fn schedule_read_back(&self) {
+        if self.read_back.is_none() {
+            return;
+        }
+        let (tx, epoch) = (self.tx.clone(), self.epoch);
+        tokio::spawn(async move {
+            tokio::time::sleep(WARM_UP_DELAY).await;
+            let _ = tx.send(Msg::ReadBack(epoch));
+        });
+    }
+
+    fn read_back_now(&mut self) {
+        if let Some(read_back) = self.read_back.take() {
+            read_back.now();
+        }
     }
 
     /// Starts reading the text around the cursor on the blocking pool, for polish to take as reference. Nothing is read
@@ -647,6 +698,7 @@ impl Actor {
 
     fn finish_listening(&mut self) {
         let Some(Recorded { meta, clip, command, mut gathered }) = self.take_listening(true) else { return };
+        self.read_back_now();
         match command {
             Some(run) => self.transcribe_instruction(clip, run),
             None => {
@@ -754,7 +806,7 @@ impl Actor {
                 );
                 self.timings.record(models, clip.duration_ms(), &out);
                 self.step_times.send_modify(|times| times.record(models, &out));
-                self.deliver(&meta, &clip, &labels, &out);
+                self.deliver(&meta, &clip, &labels, out);
             }
             Err(PipelineError::Cancelled) => {
                 trace_log!("dictation cancelled while processing");
@@ -771,24 +823,18 @@ impl Actor {
     /// Typing runs on the blocking pool: the platform sink sleeps while it polls focus and restores the clipboard, and
     /// the actor must keep serving commands meanwhile. History is queued before the insertion starts, so a crash while
     /// typing does not lose the text.
-    fn deliver(&mut self, meta: &Meta, clip: &Arc<AudioClip>, labels: &EngineLabels, out: &Output) {
+    fn deliver(&mut self, meta: &Meta, clip: &Arc<AudioClip>, labels: &EngineLabels, out: Output) {
         let polish_error = out.polish_error.as_ref().map(ToString::to_string);
-        self.record_history(meta, clip, labels, HistoryKind::Dictation, Some(out), polish_error);
+        self.record_history(meta, clip, labels, HistoryKind::Dictation, Some(&out), polish_error);
         let method = self.deps.config.get().general.insert_method;
         let (sink, text) = (self.deps.env.sink.clone(), out.text().to_owned());
         trace_log!(?method, chars = text.chars().count(), "delivering at the cursor");
         let content = if out.polish_error.is_some() { Content::Unpolished } else { Content::Text };
-        self.start_delivery(move || sink.deliver(&text, method), content, None);
+        self.start_delivery(move || sink.deliver(&text, method), content, Origin::Dictation(Box::new(out)));
     }
 
-    /// Runs `work` on the blocking pool and enters `Delivering`; its result comes back as `Msg::Delivered`. A command
-    /// passes its `run`, whose history row is written once the outcome is known.
-    fn start_delivery(
-        &mut self,
-        work: impl FnOnce() -> Delivery + Send + 'static,
-        content: Content,
-        run: Option<CommandRun>,
-    ) {
+    /// Runs `work` on the blocking pool and enters `Delivering`; its result comes back as `Msg::Delivered`.
+    fn start_delivery(&mut self, work: impl FnOnce() -> Delivery + Send + 'static, content: Content, origin: Origin) {
         let span = self.span.clone();
         let inserting = tokio::task::spawn_blocking({
             let span = span.clone();
@@ -807,16 +853,21 @@ impl Actor {
             }
             .instrument(span),
         );
-        self.state = State::Delivering { pending: None, content, run };
+        self.state = State::Delivering { pending: None, content, origin };
     }
 
     /// Starts the recording whose key press was held back during the insertion.
     fn delivered(&mut self, delivery: Delivery) {
-        let State::Delivering { pending, content, run } = &mut self.state else { return };
-        let (pending, content, run) = (pending.take(), *content, run.take());
+        let State::Delivering { pending, content, origin } = std::mem::replace(&mut self.state, State::Idle) else {
+            return;
+        };
         trace_log!(delivery = ?delivery, "delivery finished");
-        if let Some(run) = run {
-            self.finish_delivered_command(run, &delivery, content == Content::Replacement);
+        match origin {
+            Origin::Command(run) => self.finish_delivered_command(*run, &delivery, content == Content::Replacement),
+            Origin::Dictation(out) if delivery == Delivery::Inserted => {
+                self.read_back = ReadBack::schedule(&self.deps, self.suggestions.clone(), &out, self.span.clone());
+            }
+            Origin::Dictation(_) => {}
         }
         match delivery {
             Delivery::Inserted => {

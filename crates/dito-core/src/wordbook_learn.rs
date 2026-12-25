@@ -5,19 +5,24 @@
 //! suggestion becomes a wordbook entry with that phrase as its spoken form.
 //!
 //! Everything here lives in memory: nothing is stored, logged or sent. A suggestion reaches the wordbook only when
-//! the user approves it, through a screen the design does not have yet (ADR-0001, ADR-0008).
+//! the user adds it in the list of `design:settings/wordbook/suggestions` (ADR-0008).
 //!
 //! An edit is not learned from when it looks like rewriting rather than fixing a word: more than two separate
 //! regions changed, or more than 40% of the tokens of either text, unless the whole dictation was one or two words
-//! fixed as a whole. A replacement must be one to three tokens on each side, its term two to forty characters with a
-//! letter in it, and a spoken form two characters or more. Anything shaped like a link, an address, a path, a number
-//! or a secret is dropped, judged on the whole run of Latin text around it.
+//! fixed as a whole. Text written before or after the dictation is not part of the edit. A replacement must be one to
+//! three tokens on each side, its term two to forty characters with a letter in it, and a spoken form two characters
+//! or more, and it must sound or be spelled like what it replaces ([`likeness`]). Anything shaped like a link, an
+//! address, a path, a number or a secret is dropped, judged on the whole run of Latin text around it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 
 use crate::i18n::Lang;
 use crate::store::WordbookEntry;
+
+mod likeness;
+
+use likeness::Replacement;
 
 /// The share of tokens an edit may change before it counts as rewriting rather than a fix.
 const MAX_CHANGED_SHARE: f64 = 0.4;
@@ -70,33 +75,46 @@ impl LearnedCandidate {
         let lang = spoken_form.as_ref().and(lang);
         Self { term, spoken_form, lang, seen_count: 1 }
     }
+
+    /// The entry that already has this term.
+    pub fn entry_in<'a>(&self, wordbook: &'a [WordbookEntry]) -> Option<&'a WordbookEntry> {
+        wordbook.iter().find(|entry| same_term(&entry.term, &self.term))
+    }
+
+    /// The spoken form, when `entry` does not have it.
+    pub fn new_form_for(&self, entry: &WordbookEntry) -> Option<&str> {
+        self.spoken_form.as_deref().filter(|form| !entry.spoken.iter().any(|known| same_term(known, form)))
+    }
 }
 
 /// The terms learned from what the user fixed in `inserted` to make it `edited`, the text in the field afterwards.
 /// `raw_transcript` is what speech recognition wrote before polish and the wordbook: a replaced phrase found in it
-/// becomes the spoken form. A term already in `existing` comes back only with a spoken form its entry lacks.
+/// becomes the spoken form, or what polish made that phrase from. A term already in `existing` comes back only with a
+/// spoken form its entry lacks. `reading` gives the Latin transcription of Japanese, Chinese or Korean text.
 pub fn extract_candidates(
     raw_transcript: &str,
     inserted: &str,
     edited: &str,
     existing: &[WordbookEntry],
     lang: Option<Lang>,
+    reading: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<LearnedCandidate> {
     if inserted == edited {
         return Vec::new();
     }
     let before = tokenize(inserted);
     let after = tokenize(edited);
-    let Some(hunks) = diff(&before, &after) else { return Vec::new() };
+    let Some(mut hunks) = diff(&before, &after) else { return Vec::new() };
+    let added = drop_text_added_around(&before, &after, &mut hunks);
     if hunks.is_empty() || hunks.len() > MAX_EDIT_REGIONS {
         return Vec::new();
     }
     let short_fix =
         hunks.len() == 1 && is_short(&before, inserted, SHORT_CLIP_CHARS) && is_short(&after, edited, SHORT_FIX_CHARS);
-    if !short_fix && changed_too_much(&before, &after, &hunks) {
+    if !short_fix && changed_too_much(&before, &after, &hunks, added) {
         return Vec::new();
     }
-    let edit = Edit { inserted, edited, before: &before, after: &after, raw_lower: raw_transcript.to_lowercase() };
+    let edit = Edit { raw: raw_transcript, inserted, edited, before: &before, after: &after, reading };
     let mut found: Vec<LearnedCandidate> = Vec::new();
     for hunk in hunks {
         let Some(candidate) = edit.candidate(hunk, existing, lang) else { continue };
@@ -108,11 +126,12 @@ pub fn extract_candidates(
 }
 
 struct Edit<'a> {
+    raw: &'a str,
     inserted: &'a str,
     edited: &'a str,
     before: &'a [Token<'a>],
     after: &'a [Token<'a>],
-    raw_lower: String,
+    reading: &'a dyn Fn(&str) -> Option<String>,
 }
 
 impl Edit<'_> {
@@ -133,36 +152,66 @@ impl Edit<'_> {
         {
             return None;
         }
-        let spoken = trim_edges(&self.inserted[old_bytes]);
-        let term = trim_edges(&self.edited[new_bytes]);
-        if spoken.is_empty() || !is_term_shaped(term) || !is_fix(spoken, term) {
+        let spoken = trim_edges(old_text);
+        let term = trim_edges(new_text);
+        let rewrites_a_known_term = !same_term(spoken, term) && existing.iter().any(|e| same_term(&e.term, spoken));
+        if spoken.is_empty()
+            || spoken == term
+            || !is_term_shaped(term)
+            || rewrites_a_known_term
+            || !self.is_same_word(spoken, term, new_bytes.start)
+        {
             return None;
         }
-        let heard = (spoken.chars().count() >= MIN_TERM_CHARS
-            && !same_letters(spoken, term)
-            && self.raw_lower.contains(&spoken.to_lowercase()))
-        .then(|| spoken.to_owned());
-        match existing.iter().find(|entry| same_term(&entry.term, term)) {
-            None => Some(LearnedCandidate::new(term.to_owned(), heard, lang)),
+        let heard = self.heard_as(spoken).filter(|form| {
+            form.chars().count() >= MIN_TERM_CHARS
+                && !same_letters(form, term)
+                && (*form == spoken || self.is_same_word(form, term, new_bytes.start))
+        });
+        let heard = heard.map(str::to_owned);
+        let found = LearnedCandidate::new(term.to_owned(), heard, lang);
+        match found.entry_in(existing) {
+            None => Some(found),
             Some(entry) => {
-                let heard = heard.filter(|form| !entry.spoken.iter().any(|known| same_term(known, form)))?;
-                Some(LearnedCandidate::new(entry.term.clone(), Some(heard), lang))
+                found.new_form_for(entry)?;
+                Some(LearnedCandidate { term: entry.term.clone(), ..found })
             }
         }
     }
+
+    fn is_same_word(&self, old: &str, term: &str, term_start: usize) -> bool {
+        Replacement {
+            old,
+            new: term,
+            opens_sentence: opens_sentence(&self.edited[..term_start]),
+            in_cjk_text: self.after.iter().any(|token| token.script.is_cjk()),
+        }
+        .is_same_word(self.reading)
+    }
+
+    /// What speech recognition wrote where the inserted text says `spoken`: the same phrase, or the one polish turned
+    /// into it.
+    fn heard_as<'s>(&'s self, spoken: &'s str) -> Option<&'s str> {
+        if self.raw.to_lowercase().contains(&spoken.to_lowercase()) {
+            return Some(spoken);
+        }
+        let heard = tokenize(self.raw);
+        diff(&heard, self.before)?.into_iter().find_map(|hunk| {
+            let polished = &self.inserted[byte_range(self.before, &hunk.after, self.inserted.len())];
+            let form = trim_edges(&self.raw[byte_range(&heard, &hunk.before, self.raw.len())]);
+            let is_word = (1..=MAX_SPAN_UNITS).contains(&units(&heard[hunk.before]));
+            (is_word && trim_edges(polished) == spoken && !looks_sensitive(form)).then_some(form)
+        })
+    }
 }
 
-/// Whether replacing `spoken` with `term` fixes a word rather than punctuation, spacing or sentence case. A change of
-/// case alone counts when the term keeps a capital past its first letter (`GitHub`, `API`).
-fn is_fix(spoken: &str, term: &str) -> bool {
-    if spoken == term {
-        return false;
+fn opens_sentence(text_before: &str) -> bool {
+    let sentence = text_before.trim_end_matches([' ', '"', '\'', '(', '\u{201c}', '\u{2018}']);
+    match sentence.chars().next_back() {
+        None | Some('\n') => true,
+        Some('.' | '!' | '?' | ':') => sentence.len() < text_before.len(),
+        Some(_) => false,
     }
-    if !same_letters(spoken, term) {
-        return true;
-    }
-    letters(spoken).collect::<String>() != letters(term).collect::<String>()
-        && term.chars().filter(|c| c.is_alphanumeric()).skip(1).any(char::is_uppercase)
 }
 
 fn letters(text: &str) -> impl Iterator<Item = char> + '_ {
@@ -248,6 +297,12 @@ enum Script {
     Punct,
 }
 
+impl Script {
+    fn is_cjk(self) -> bool {
+        matches!(self, Self::Katakana | Self::Hiragana | Self::Han | Self::Hangul)
+    }
+}
+
 fn script_of(c: char) -> Script {
     match c {
         c if c.is_whitespace() => Script::Space,
@@ -280,9 +335,9 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     while let Some(&(start, c)) = chars.get(i) {
         let leading_dot = c == '.'
             && script_at(i + 1) == Some(Script::Latin)
-            && i.checked_sub(1).and_then(script_at).is_none_or(|previous| {
-                matches!(previous, Script::Space | Script::Katakana | Script::Hiragana | Script::Han | Script::Hangul)
-            });
+            && i.checked_sub(1)
+                .and_then(script_at)
+                .is_none_or(|previous| previous == Script::Space || previous.is_cjk());
         let script = if leading_dot { Script::Latin } else { script_of(c) };
         let mut j = i + 1;
         match script {
@@ -384,17 +439,38 @@ fn merge_across_spaces(a: &[Token<'_>], hunks: Vec<Hunk>) -> Vec<Hunk> {
     merged
 }
 
-fn is_short(tokens: &[Token<'_>], text: &str, max_chars: usize) -> bool {
-    tokens.iter().filter(|token| token.script != Script::Space).count() <= SHORT_CLIP_TOKENS
-        && text.trim().chars().count() <= max_chars
+fn words(tokens: &[Token<'_>]) -> usize {
+    tokens.iter().filter(|token| token.script != Script::Space).count()
 }
 
-fn changed_too_much(a: &[Token<'_>], b: &[Token<'_>], hunks: &[Hunk]) -> bool {
-    let words = |tokens: &[Token<'_>]| tokens.iter().filter(|token| token.script != Script::Space).count();
+/// Removes the text written before or after the dictation from the changed regions, and returns how many tokens it is.
+/// The comparison may place it inside the dictation, before an ending both texts share.
+fn drop_text_added_around(a: &[Token<'_>], b: &[Token<'_>], hunks: &mut Vec<Hunk>) -> usize {
+    let same = |x: &[Token<'_>], y: &[Token<'_>]| x.iter().map(|t| t.text).eq(y.iter().map(|t| t.text));
+    let mut added = 0;
+    hunks.retain(|Hunk { before, after }| {
+        let (head, tail) = (&a[..before.start], &a[before.end..]);
+        let written_after = b[after.start..].get(..tail.len()).is_some_and(|start| same(start, tail));
+        let written_before = after.end.checked_sub(head.len()).is_some_and(|start| same(&b[start..after.end], head));
+        let around = before.is_empty() && (written_after || written_before);
+        if around {
+            added += words(&b[after.clone()]);
+        }
+        !around
+    });
+    added
+}
+
+fn is_short(tokens: &[Token<'_>], text: &str, max_chars: usize) -> bool {
+    words(tokens) <= SHORT_CLIP_TOKENS && text.trim().chars().count() <= max_chars
+}
+
+fn changed_too_much(a: &[Token<'_>], b: &[Token<'_>], hunks: &[Hunk], added: usize) -> bool {
     let share = |changed: usize, total: usize| if total == 0 { 1.0 } else { changed as f64 / total as f64 };
     let changed_a = hunks.iter().map(|hunk| words(&a[hunk.before.clone()])).sum();
     let changed_b = hunks.iter().map(|hunk| words(&b[hunk.after.clone()])).sum();
-    share(changed_a, words(a)) > MAX_CHANGED_SHARE || share(changed_b, words(b)) > MAX_CHANGED_SHARE
+    share(changed_a, words(a)) > MAX_CHANGED_SHARE
+        || share(changed_b, words(b).saturating_sub(added)) > MAX_CHANGED_SHARE
 }
 
 /// Tokens that carry a word: a run of Han characters counts as one, and spaces and punctuation count as none.
@@ -447,13 +523,13 @@ fn byte_range(tokens: &[Token<'_>], span: &Range<usize>, text_len: usize) -> Ran
 
 /// Suggestions learned during the session, held in memory until the user adds or dismisses them. Bounded: past
 /// `capacity`, the one seen longest ago goes. Terms are matched ignoring case and surrounding space, and a dismissed
-/// term is not suggested again while the queue lives.
+/// term is not suggested again while the queue lives, however many there are and whether or not it was cleared.
 #[derive(Debug, Clone)]
 pub struct CandidateQueue {
     capacity: usize,
     /// Oldest first; a candidate seen again moves to the back.
     items: VecDeque<LearnedCandidate>,
-    dismissed: VecDeque<String>,
+    dismissed: HashSet<String>,
 }
 
 impl Default for CandidateQueue {
@@ -471,7 +547,7 @@ impl CandidateQueue {
 
     pub fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.max(1);
-        Self { capacity, items: VecDeque::with_capacity(capacity), dismissed: VecDeque::new() }
+        Self { capacity, items: VecDeque::with_capacity(capacity), dismissed: HashSet::new() }
     }
 
     /// Adds the candidate, or counts it again when its term is already waiting, keeping the newer spoken form.
@@ -510,12 +586,7 @@ impl CandidateQueue {
     pub fn dismiss(&mut self, term: &str) -> bool {
         let key = normalized(term);
         let removed = self.position(&key).and_then(|index| self.items.remove(index)).is_some();
-        if !self.dismissed.contains(&key) {
-            if self.dismissed.len() == self.capacity * 2 {
-                self.dismissed.pop_front();
-            }
-            self.dismissed.push_back(key);
-        }
+        self.dismissed.insert(key);
         removed
     }
 
@@ -525,10 +596,13 @@ impl CandidateQueue {
         self.items.remove(index)
     }
 
-    /// Forgets every candidate and every dismissal.
+    /// Forgets every candidate, but not what was dismissed.
     pub fn clear(&mut self) {
         self.items.clear();
-        self.dismissed.clear();
+    }
+
+    pub fn contains(&self, term: &str) -> bool {
+        self.position(&normalized(term)).is_some()
     }
 
     pub fn len(&self) -> usize {
@@ -548,8 +622,22 @@ impl CandidateQueue {
 mod tests {
     use super::*;
 
+    /// Stands in for the system's readings, for the words below.
+    fn reading(text: &str) -> Option<String> {
+        let reading = match text {
+            "ディト" => "dito",
+            "クエン" => "kuen",
+            "奎文" => "kuiwen",
+            "ミーティング" => "mitingu",
+            "田中" | "田仲" => "tanaka",
+            "畑中" => "hatanaka",
+            _ => return None,
+        };
+        Some(reading.to_owned())
+    }
+
     fn learn(raw: &str, inserted: &str, edited: &str) -> Vec<LearnedCandidate> {
-        extract_candidates(raw, inserted, edited, &[], Some(Lang::Ja))
+        extract_candidates(raw, inserted, edited, &[], Some(Lang::Ja), &reading)
     }
 
     fn one(raw: &str, inserted: &str, edited: &str) -> (String, Option<String>) {
@@ -667,8 +755,14 @@ mod tests {
 
     #[test]
     fn a_phrase_missing_from_the_raw_transcript_gives_no_spoken_form() {
-        let found =
-            extract_candidates("", "ディトで入力すると速いです", "Ditoで入力すると速いです", &[], Some(Lang::Ja));
+        let found = extract_candidates(
+            "",
+            "ディトで入力すると速いです",
+            "Ditoで入力すると速いです",
+            &[],
+            Some(Lang::Ja),
+            &reading,
+        );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].spoken_form, None);
         assert_eq!(found[0].lang, None, "a language only scopes a spoken form");
@@ -746,9 +840,9 @@ mod tests {
         let text = "ディトで入力すると速いです";
         let edited = "Ditoで入力すると速いです";
         let known = [WordbookEntry { term: "dito".into(), spoken: vec!["ディト".into()], lang: None }];
-        assert!(extract_candidates(text, text, edited, &known, None).is_empty());
-        assert!(extract_candidates("", text, edited, &[WordbookEntry::plain("Dito")], None).is_empty());
-        let found = extract_candidates(text, text, edited, &[WordbookEntry::plain("Dito")], Some(Lang::Ja));
+        assert!(extract_candidates(text, text, edited, &known, None, &reading).is_empty());
+        assert!(extract_candidates("", text, edited, &[WordbookEntry::plain("Dito")], None, &reading).is_empty());
+        let found = extract_candidates(text, text, edited, &[WordbookEntry::plain("Dito")], Some(Lang::Ja), &reading);
         assert_eq!(
             found,
             vec![LearnedCandidate {
@@ -778,6 +872,29 @@ mod tests {
     fn latin_words_keep_their_joining_symbols() {
         let tokens: Vec<&str> = tokenize("C++ and R&D, ci/cd. x").iter().map(|t| t.text).collect();
         assert_eq!(tokens, ["C++", " ", "and", " ", "R&D", ",", " ", "ci/cd", ".", " ", "x"]);
+    }
+
+    #[test]
+    fn a_fix_is_found_beside_text_written_after_it() {
+        let text = "ディトで入力すると速いです。";
+        let edited = "Ditoで入力すると速いです。明日の資料もあとで送りますので確認をお願いします。";
+        assert_eq!(one(text, text, edited), ("Dito".into(), Some("ディト".into())));
+        nothing(text, "ディトで入力すると速いです。明日の資料もあとで送ります。");
+    }
+
+    #[test]
+    fn the_spoken_form_is_what_was_heard_before_polish() {
+        let (raw, inserted) = ("クエンのモデルを試してみました", "Quenのモデルを試してみました。");
+        assert_eq!(one(raw, inserted, "Qwenのモデルを試してみました。"), ("Qwen".into(), Some("クエン".into())));
+    }
+
+    #[test]
+    fn a_term_the_wordbook_wrote_is_not_replaced_by_another() {
+        let text = "please open Dito before the call today";
+        let known = [WordbookEntry::plain("Dito")];
+        let found =
+            extract_candidates(text, text, "please open Ditto before the call today", &known, Some(Lang::En), &reading);
+        assert!(found.is_empty(), "the app corrected a name it does not know: {found:?}");
     }
 
     #[test]
@@ -816,7 +933,13 @@ mod tests {
         assert_eq!(queue.take("QWEN").map(|c| c.term).as_deref(), Some("Qwen"));
         assert!(queue.take("Qwen").is_none());
         assert!(queue.is_empty());
+        queue.record(candidate("MTG"));
         queue.clear();
-        assert!(queue.record(candidate("Dito")), "clearing forgets dismissals");
+        assert!(queue.is_empty());
+        assert!(!queue.record(candidate("Dito")), "clearing keeps what was dismissed");
+        for ignored in 0..200 {
+            queue.dismiss(&format!("term {ignored}"));
+        }
+        assert!(!queue.record(candidate("Dito")), "no number of dismissals brings the first one back");
     }
 }

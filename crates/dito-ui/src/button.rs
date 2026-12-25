@@ -17,6 +17,8 @@ const DISABLED_OPACITY: f32 = 0.45;
 pub enum BtnKind {
     Primary,
     Secondary,
+    /// A Secondary button with a stronger outline, for the action that stands out beside one.
+    Outline,
     Danger,
     Subtle,
 }
@@ -42,6 +44,7 @@ impl BtnColors {
         let (bg, fg, border, tint) = match kind {
             BtnKind::Primary => (p.primary, p.on_primary, None, p.button_primary_hover),
             BtnKind::Secondary => (secondary_bg, p.text, Some(p.border_strong), p.seg),
+            BtnKind::Outline => (p.input_bg, p.text, Some(p.button_outline_border), p.seg),
             BtnKind::Danger => {
                 (p.button_danger_bg, p.button_danger_text, Some(p.button_danger_border), p.button_danger_hover)
             }

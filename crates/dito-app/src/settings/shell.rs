@@ -33,6 +33,7 @@ impl Settings {
     pub fn new(st: Arc<AppState>, page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         services::watch_config(&st, cx);
         ui::notify_on_change(st.updater.subscribe(), cx);
+        ui::notify_on_change(st.dictation.suggestions().subscribe(), cx);
         let s = &st;
         let this = Self {
             general: cx.new(|cx| general::GeneralPage::new(s.clone(), cx)),
@@ -175,13 +176,15 @@ impl NavHost for Settings {
         self.set_page(page, cx);
     }
 
-    // design:settings/sidebar/update-indicator
+    // design:settings/sidebar/update-indicator, design:settings/wordbook/suggestions
     fn nav_badge(&self, page: Page, p: &Palette) -> Option<NavBadge> {
-        (page == Page::About && self.chrome.st().updater.snapshot().is_available()).then_some(NavBadge {
-            color: p.primary,
-            size: 6.,
-            show_on_rail: true,
-        })
+        let st = self.chrome.st();
+        let has_news = match page {
+            Page::About => st.updater.snapshot().is_available(),
+            Page::Wordbook => self.page != page && st.dictation.suggestions().subscribe().borrow().unseen,
+            _ => false,
+        };
+        has_news.then_some(NavBadge { color: p.primary, size: 6., show_on_rail: true })
     }
 }
 

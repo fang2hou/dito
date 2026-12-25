@@ -68,7 +68,7 @@ fi
 # One package and feature set for every run: cargo builds a crate once per feature set, so another set compiles
 # dito-core and most dependencies again. nemo and prism stay bare: dito-runtimes/nemo would turn on llama.cpp.
 test_args=(--locked --workspace --no-default-features --features "dito-app/screenshots,nemo,prism")
-integration_tests=(engines downloads providers configured_asr i18n_coverage demo_run warm_up meeting_notes)
+integration_tests=(engines downloads providers configured_asr i18n_coverage demo_run warm_up meeting_notes learned_words)
 
 integration_tests_listed() {
   ! basename -s .rs crates/*/tests/*.rs |

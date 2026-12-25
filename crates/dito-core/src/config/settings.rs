@@ -21,6 +21,8 @@ pub struct Config {
     pub text_model: EngineConfig,
     pub prompts: Prompts,
     pub wordbook_for_polish: bool,
+    /// Whether an inserted dictation is read back once, to suggest the words the user corrected in it.
+    pub wordbook_suggestions: bool,
     pub onboarded: bool,
     pub models_dir: Option<PathBuf>,
     /// Where model files are downloaded from, tried before `https://huggingface.co`, which stays the fallback. Absent
@@ -41,6 +43,7 @@ impl Default for Config {
             text_model: EngineConfig::with_local(DEFAULT_TEXT_LOCAL),
             prompts: Prompts::default(),
             wordbook_for_polish: false,
+            wordbook_suggestions: true,
             onboarded: false,
             models_dir: None,
             hf_endpoint: None,

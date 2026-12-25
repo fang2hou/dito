@@ -5,6 +5,7 @@ pub mod hotkey;
 pub mod insert;
 pub mod keymap;
 pub mod permissions;
+mod reading;
 pub mod system;
 pub mod updater;
 
