@@ -1321,7 +1321,7 @@ impl WordbookPage {
             "export" => self.export_to(arg.into(), cx),
             "dismiss" => self.dismiss_failure(cx),
             "suggest-add" => self.add_suggestion(arg, cx),
-            "suggest-ignore" => self.ignore_suggestion(arg),
+            "suggest-remove" => self.remove_suggestion(arg),
             other => panic!("unknown wordbook probe {other:?}"),
         }
     }

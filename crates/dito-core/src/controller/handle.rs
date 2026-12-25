@@ -106,7 +106,7 @@ impl DictationHandle {
         *self.step_times.borrow()
     }
 
-    /// The words the user corrected in past dictations, waiting to be added to the wordbook or ignored.
+    /// The words the user corrected in past dictations, waiting to be added to the wordbook or removed.
     pub fn suggestions(&self) -> &Arc<WordbookSuggestions> {
         &self.suggestions
     }

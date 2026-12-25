@@ -48,7 +48,7 @@ impl WordbookSuggestions {
     }
 
     /// Drops the word and keeps it from being suggested until Dito quits.
-    pub fn ignore(&self, term: &str) {
+    pub fn remove(&self, term: &str) {
         let mut queue = self.queue();
         queue.dismiss(term);
         self.publish(&queue, false);
@@ -76,7 +76,7 @@ impl WordbookSuggestions {
         Ok(())
     }
 
-    /// Empties the list. Ignored words stay ignored.
+    /// Empties the list. Removed words stay away.
     pub fn clear(&self) {
         let mut queue = self.queue();
         queue.clear();
@@ -135,7 +135,7 @@ mod tests {
         assert!(!shown.borrow().unseen, "a word already on the list is no news");
         suggestions.record(vec![candidate("Qwen")]);
         assert!(shown.borrow().unseen);
-        suggestions.ignore("Qwen");
+        suggestions.remove("Qwen");
         suggestions.add(&Store::open_in_memory().unwrap(), &candidate("Dito"), 1).unwrap();
         assert_eq!(*shown.borrow(), Suggestions::default());
     }
@@ -171,11 +171,11 @@ mod tests {
     }
 
     #[test]
-    fn an_ignored_word_stays_away_after_switching_off_and_on() {
+    fn a_removed_word_stays_away_after_switching_off_and_on() {
         let (suggestions, config, _dir) = suggestions();
         let shown = suggestions.subscribe();
         suggestions.record(vec![candidate("Dito"), candidate("Qwen")]);
-        suggestions.ignore("Dito");
+        suggestions.remove("Dito");
         config.update(|c| c.wordbook_suggestions = false).unwrap();
         suggestions.clear();
         suggestions.record(vec![candidate("MTG")]);

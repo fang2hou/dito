@@ -2,7 +2,10 @@
 
 use std::sync::Arc;
 
-use gpui_kit::{AnyWindowHandle, App, Context, ElementId, Entity, MouseMoveEvent, PlatformInput, Window, point, px};
+use gpui_kit::{
+    AnyWindowHandle, App, Context, ElementId, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseMoveEvent,
+    PlatformInput, Window, point, px,
+};
 
 use super::Settings;
 use crate::dev::test_app::TestApp;
@@ -69,6 +72,23 @@ impl SettingsRig {
 
     pub(in crate::settings) fn show(&mut self, page: Page) {
         self.update(|settings, _, cx| settings.set_page(page, cx));
+    }
+
+    /// Presses and releases `key` in the active window, as it is drawn now.
+    pub(in crate::settings) fn press(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+        self.window
+            .update(&mut self.app.cx, |_, window, cx| {
+                window.activate_window();
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.dispatch_event(PlatformInput::KeyDown(down), cx);
+                window.dispatch_event(PlatformInput::KeyUp(KeyUpEvent { keystroke }), cx);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        self.app.cx.run_until_parked();
     }
 
     /// Moves the pointer over the lower right quarter of the window, where a dialog has its answers, until `id` lights

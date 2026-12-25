@@ -1,4 +1,4 @@
-//! The words the user corrected in dictated text, waiting to be added or ignored
+//! The words the user corrected in dictated text, waiting to be added or removed
 //! (`design:settings/wordbook/suggestions`).
 
 use std::sync::Arc;
@@ -16,7 +16,7 @@ use crate::settings::page_query::QueryPage;
 use crate::settings::{Ctx, content_width};
 use crate::state::AppState;
 use crate::timefmt::now;
-use crate::ui::{self, BtnKind, Edge, cbk, edge_fade, text};
+use crate::ui::{self, Edge, cbk, edge_fade, text};
 
 const PAGE_GAP: f32 = 20.;
 const PADDING_X: f32 = 24.;
@@ -29,7 +29,8 @@ const ROW_PADDING: f32 = 8.;
 const WORDS_H: f32 = 22.;
 const KNOWN_H: f32 = 19.;
 const DIVIDER: f32 = 1.;
-const BUTTON_GAP: f32 = 10.;
+const BUTTONS: usize = 2;
+const BUTTON_GAP: f32 = 8.;
 const WORDS_TO_BUTTONS: f32 = 16.;
 const ARROW: f32 = 16.;
 const ARROW_GAP: f32 = 10.;
@@ -96,6 +97,17 @@ impl Suggestions {
         }
         self.rows = rows;
         left
+    }
+
+    /// Scrolls the row of `term` clear of the faded edges.
+    fn reveal(&self, term: &str) {
+        let Some(index) = self.rows.iter().position(|row| row.term() == term) else { return };
+        let end_of = |rows: &[Row]| rows.iter().map(|row| row.height() + DIVIDER).sum::<f32>();
+        let (top, bottom) = (end_of(&self.rows[..index]), end_of(&self.rows[..=index]));
+        let max_scroll = (end_of(&self.rows) - DIVIDER - MAX_LIST_H).max(0.);
+        let scrolled = -f32::from(self.scroll.offset().y);
+        let scrolled = scrolled.clamp(bottom + FADE - MAX_LIST_H, top - FADE).clamp(0., max_scroll);
+        self.scroll.set_offset(point(px(0.), px(-scrolled)));
     }
 
     fn is_leaving(&self) -> bool {
@@ -186,13 +198,26 @@ impl WordbookPage {
         .detach();
     }
 
-    pub(super) fn ignore_suggestion(&mut self, term: &str) {
+    pub(super) fn remove_suggestion(&mut self, term: &str) {
         if self.suggestions.waiting(term).is_some_and(|row| !row.adding) {
-            self.st.dictation.suggestions().ignore(term);
+            self.st.dictation.suggestions().remove(term);
         }
     }
 
-    pub(super) fn suggestions_card(&self, c: &Ctx, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+    /// A row pressed with the keyboard leaves with the focus, so the same button of the next row, or of the one before
+    /// the last, takes it.
+    fn pass_focus_on(&self, term: &str, window: &mut Window, cx: &mut App) {
+        if !window.last_input_was_keyboard() {
+            return;
+        }
+        let last =
+            self.suggestions.rows.iter().rfind(|row| row.leaving.is_none()).is_some_and(|row| row.term() == term);
+        for _ in 0..BUTTONS {
+            if last { window.focus_prev(cx) } else { window.focus_next(cx) }
+        }
+    }
+
+    pub(super) fn suggestions_card(&self, c: &Ctx, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let rows = &self.suggestions.rows;
         if rows.is_empty() {
             return None;
@@ -264,20 +289,46 @@ impl WordbookPage {
         )
     }
 
-    fn suggestion_row(&self, c: &Ctx, id: &ElementId, row: &Row, window: &Window, cx: &mut Context<Self>) -> Div {
+    /// Contains the focus of the row's buttons, so a row reached with the keyboard scrolls into view.
+    fn row_focus(&self, id: &ElementId, term: &str, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        let (page, term) = (cx.weak_entity(), term.to_owned());
+        let row = window.use_keyed_state(ElementId::from((id.clone(), "focus")), cx, |window, cx| {
+            let handle = cx.focus_handle();
+            let reveal = window.on_focus_in(&handle, cx, move |_, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    page.suggestions.reveal(&term);
+                    cx.notify();
+                });
+            });
+            (handle, reveal)
+        });
+        row.read(cx).0.clone()
+    }
+
+    fn suggestion_row(&self, c: &Ctx, id: &ElementId, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = &c.p;
-        let (ignore, add) = (c.t(Tr::WordbookSuggestIgnore), c.t(Tr::WordbookAdd));
-        let button_w = |label: &str| ui::text_width(label, 13., FontWeight::MEDIUM) + 2. * 16. + 2.;
-        let buttons_w = button_w(&ignore) + BUTTON_GAP + button_w(&add);
+        let buttons_w = 2. * ui::CONTROL_H + BUTTON_GAP;
         let words_w = content_width(window) - 2. - 2. * PADDING_X - WORDS_TO_BUTTONS - buttons_w;
         let term = SharedString::new(row.term());
-        let on_ignore = cbk(cx, {
+        let on_remove = cbk(cx, {
             let term = term.clone();
-            move |this: &mut Self, _, _| this.ignore_suggestion(&term)
+            move |this: &mut Self, window, cx| {
+                this.pass_focus_on(&term, window, cx);
+                this.remove_suggestion(&term);
+            }
         });
-        let on_add = cbk(cx, move |this: &mut Self, _, cx| this.add_suggestion(&term, cx));
-        let button_id = |name: &'static str| ElementId::from((id.clone(), name));
+        let on_add = cbk(cx, move |this: &mut Self, window, cx| {
+            this.pass_focus_on(&term, window, cx);
+            this.add_suggestion(&term, cx);
+        });
+        let button = |name: &'static str, icon: Ic, label: Tr, on_click: ui::Cb| {
+            ui::labeled_icon_button(ElementId::from((id.clone(), name)), p, icon, c.t(label), on_click)
+                .tab_index(0)
+                .tab_stop(row.leaving.is_none())
+                .focus_visible(|style| style.border_color(p.accent))
+        };
         div()
+            .track_focus(&self.row_focus(id, row.term(), window, cx))
             .w_full()
             .flex()
             .items_center()
@@ -298,8 +349,8 @@ impl WordbookPage {
                     .flex_none()
                     .flex()
                     .gap(px(BUTTON_GAP))
-                    .child(ui::button(button_id("ignore"), p, &ignore, BtnKind::Secondary, None, on_ignore))
-                    .child(ui::button(button_id("add"), p, &add, BtnKind::Outline, None, on_add)),
+                    .child(button("remove", Ic::X, Tr::WordbookSuggestRemove, on_remove))
+                    .child(button("add", Ic::Plus, Tr::WordbookAdd, on_add)),
             )
     }
 }
@@ -345,6 +396,7 @@ mod tests {
     use dito_core::i18n::Lang;
     use dito_core::store::WordbookEntry;
     use dito_core::wordbook_learn::LearnedCandidate;
+    use gpui_kit::px;
 
     use super::{Leaving, Suggestions};
     use crate::app_shell::NavHost;
@@ -390,7 +442,7 @@ mod tests {
     }
 
     #[test]
-    fn adding_writes_the_word_with_what_was_heard_and_ignoring_writes_nothing() {
+    fn adding_writes_the_word_with_what_was_heard_and_removing_writes_nothing() {
         let mut rig = SettingsRig::open(Page::Wordbook);
         suggest(&rig, vec![heard("Northwind", "north wind"), heard("1on1", "one on one")]);
         wait_for_rows(&mut rig, &["1on1", "Northwind"]);
@@ -400,12 +452,41 @@ mod tests {
         });
         wait_for_rows(&mut rig, &["Northwind"]);
         wait_until("the word joins the list", || rig.wordbook(|page, _, _| page.listed().contains(&"1on1".to_owned())));
-        rig.wordbook(|page, _, _| page.ignore_suggestion("Northwind"));
+        rig.wordbook(|page, _, _| page.remove_suggestion("Northwind"));
         wait_for_rows(&mut rig, &[]);
         let wordbook = rig.state().store.wordbook_entries(None).unwrap();
         let added = WordbookEntry { term: "1on1".into(), spoken: vec!["one on one".into()], lang: Some(Lang::En) };
         assert!(wordbook.contains(&added));
         assert!(!wordbook.iter().any(|entry| entry.term == "Northwind"));
+    }
+
+    #[test]
+    fn the_buttons_work_with_the_keyboard_and_the_focus_goes_on_to_the_next_row() {
+        let mut rig = SettingsRig::open(Page::Wordbook);
+        suggest(&rig, ["A1", "B2", "C3", "D4", "E5", "F6"].map(|term| heard(term, "form")).to_vec());
+        wait_for_rows(&mut rig, &["F6", "E5", "D4", "C3", "B2", "A1"]);
+        rig.wordbook(|page, window, cx| page.add_spoken.update(cx, |spoken, cx| spoken.focus(window, cx)));
+
+        rig.press("tab");
+        rig.press("space");
+        wait_for_rows(&mut rig, &["E5", "D4", "C3", "B2", "A1"]);
+        rig.press("tab");
+        rig.press("enter");
+        wait_for_rows(&mut rig, &["D4", "C3", "B2", "A1"]);
+
+        suggest(&rig, ["G7", "H8"].map(|term| heard(term, "form")).to_vec());
+        wait_for_rows(&mut rig, &["H8", "G7", "D4", "C3", "B2", "A1"]);
+        (0..6).for_each(|_| rig.press("tab"));
+        assert!(rig.wordbook(|page, _, _| page.suggestions.scroll.offset().y) < px(0.), "the last row is in view");
+        rig.press("enter");
+        wait_for_rows(&mut rig, &["H8", "G7", "D4", "C3", "B2"]);
+        rig.press("enter");
+        wait_for_rows(&mut rig, &["H8", "G7", "D4", "C3"]);
+
+        let wordbook = rig.state().store.wordbook_entries(None).unwrap();
+        let added = |term: &str| wordbook.iter().any(|entry| entry.term == term);
+        assert!(["E5", "A1", "B2"].into_iter().all(added));
+        assert!(!added("F6"));
     }
 
     #[test]
