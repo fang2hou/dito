@@ -69,6 +69,14 @@ run = "python scripts/check-design-icons.py"
 description = "Check that every design:<id> reference resolves and matches the saved design"
 run = "python scripts/check-design-refs.py"
 
+[tasks."check:design-file"]
+description = "Check that the saved design holds no snapshot, unused image or text in a stray language"
+run = "python scripts/check-design-file.py"
+
+[tasks."clean:design"]
+description = "Remove saved snapshots and unused images from the design file (close it in FigCraft first)"
+run = "python scripts/check-design-file.py --clean"
+
 [tasks.lint]
 description = "Clippy, bench lint and type checks, shell lint and actionlint"
 depends = ["lint:rust", "bench:lint", "lint:shell", "lint:actions"]
@@ -135,6 +143,10 @@ run = 'cog verify "$PR_TITLE"'
 [tasks."test:release"]
 description = "Test the release version rules and the release manifest generator"
 run = ["scripts/release-version-test.sh", "scripts/release-manifest-test.sh"]
+
+[tasks."test:design-file"]
+description = "Test the design file check against small made-up files"
+run = "python scripts/check-design-file-test.py"
 
 [tasks."bench:sync"]
 description = "Install the bench Python environment with every runtime extra"

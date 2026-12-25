@@ -36,6 +36,10 @@ jobs:
         run: mise run test:release
       - name: Check the design references
         run: mise run check:design-refs
+      - name: Test the design file check
+        run: mise run test:design-file
+      - name: Check the design file for leftovers
+        run: mise run check:design-file
 
   changes:
     name: Find changed Rust inputs

@@ -314,6 +314,20 @@ Engineering background: `docs/ARCHITECTURE.md` and the ADRs in `docs/adr/`.
 6. Recheck content groups and boards. Keep layout-only frames transparent and resize each board to contain its current contents with the intended padding; shared-component boards are included.
 7. Render light, dark and localized screens, then the entire affected section including its bottom edge. Verify solved bounds and check for clipping, overflow and backgrounds left at their previous size before saving.
 
+### File check
+
+`mise run check:design-file` runs on every pull request and before every commit that touches the design. It fails on:
+
+| Finding | Fix |
+| --- | --- |
+| A saved snapshot. FigCraft writes them into the file by itself while it is open, and each holds the whole design | Save and close the file in FigCraft, run `mise run clean:design`, then open it again. A tab left open writes the snapshot back on its next save |
+| An image no layer uses. FigCraft keeps every image ever placed | The same command removes it |
+| Hangul, Cyrillic, or a Chinese character Japanese does not use, in a text, a text property, an annotation or a layer name outside `14 Localization` | Write notes and names in English and screen copy in Japanese, or move the layer to `14 Localization` |
+
+A screen that really shows such a text gets an entry in `design/language-exceptions.toml`, with the layer name, the exact text and the reason.
+
+The check judges single characters, so it cannot see French, English inside a Japanese screen, Japanese inside a note, or Chinese written only with characters Japanese also uses. The language switcher label `中文` is one of those, so it needs no entry. Old character forms that live on in Japanese names, such as `國` and `澤`, pass too. Text drawn as an image or outlines, comments, and style and variable names are not read.
+
 ### Shipped icon assets
 
 `21.09 HUD Buttons` owns the Cancel and Finish surface material. The `hud/glass`, `hud/glass_hover`, `hud/finish` and `hud/finish_hover` roles carry the surface alpha; do not multiply it again with paint or group opacity. Instances inherit fill, effects and edge from the component, including listening previews and onboarding. The glyph remains a separate fully opaque layer. The native renderer uses the approved fallback of 96% tint at rest and opaque hover, with the 0.75 pt edge and opaque glyphs. Its procedural ocean spreads dots locally beneath the moving button circles; GPUI does not provide a native backdrop filter. This fallback is shared by the HUD and onboarding.

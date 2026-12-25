@@ -22,6 +22,7 @@ mise run lint:rust:ci                        # CI clippy without native runtime 
 ./scripts/check.sh fast                      # fmt and fast tests (`mise run check`); the commit hooks run it
 ./scripts/check.sh full                      # adds compile checks of every build flavor
 mise run check:design-refs                   # every design:<id> reference resolves against design/sections.toml
+mise run check:design-file                   # no snapshot, unused image or stray language in the design; clean:design removes the first two
 figcraft-cli render design/dito.figcraft -o out.png --page "<page>"  # render a design page headlessly
 ```
 
