@@ -225,7 +225,7 @@ Settings sections follow the app's navigation order. The prompt editor matches g
 | Keyframe caption | `elapsed` or `elapsed: state` | `190 ms: about 108 pt` |
 | Component layers | `kind-name` in English kebab-case | `btn-primary-save`, `nav-general`, `hud-capsule` |
 
-Layer names derived from UI copy use the English string of the same i18n key. About 400 deep layers whose copy has no key still carry Japanese; rename them when touched.
+Layer names derived from UI copy use the English string of the same i18n key. Copy without a key gets a short English description.
 
 ## 4. Layout
 
@@ -252,6 +252,7 @@ Layer names derived from UI copy use the English string of the same i18n key. Ab
 | Board purpose | What the section covers | One line |
 | Item note | The rule a reader needs before looking | One line |
 | Note card | Key values, token names, edge cases | 1–3 lines |
+| Copy card | Only strings that no drawing shows, as the i18n key and the Japanese value. Translations live in `messages.toml`, never in the design file. No card when every string is drawn | One line per string |
 | Annotation on a layer | What the element does on click / hover, or how it moves | One sentence |
 
 Annotation categories: **Interaction**, **Motion**, **Content**, **Measure**. Annotate controls whose behavior isn't visible in a still frame (buttons that open windows, sliders, pop-ups, anything animated).
