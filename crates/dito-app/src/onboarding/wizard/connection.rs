@@ -1,5 +1,5 @@
 use dito_core::config::{CloudAsrConfiguration, CloudAsrConfigurations};
-use dito_core::secrets::{Role, asr_account};
+use dito_core::secrets::asr_account;
 use gpui_kit::*;
 
 use crate::services;
@@ -170,7 +170,7 @@ impl Onboarding {
         cx.notify();
         let st = self.st.clone();
         cx.spawn(async move |this, cx| {
-            let r = services::test_connection(st, Role::Asr).await;
+            let r = services::test_cloud_speech(st).await;
             let _ = this.update(cx, |t, cx| {
                 // A newer request or a step change has superseded this one; its result must not overwrite
                 // the current step's request or state.

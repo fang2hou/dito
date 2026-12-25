@@ -206,9 +206,10 @@ impl TextModelStep {
             && (!self.reuses_speech() || SpeechService::of(cfg) == self.speech)
     }
 
-    /// What was typed for `shown` is saved now, so its key is a stored one from here on.
+    /// `shown` is saved now, so its key is a stored one from here on, wherever it came from: Settings may replace it.
     fn note_saved(&mut self, shown: &CloudTextConfiguration, saved: &CloudTextConfigurations) {
         self.typed_keys.remove(&shown.id);
+        self.reused.take_if(|id| *id == shown.id);
         if let Some(loaded) = &mut self.loaded {
             loaded.selected.clone_from(&saved.selected);
             if let Some(item) = loaded.get_mut(&shown.id) {

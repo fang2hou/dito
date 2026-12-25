@@ -34,6 +34,15 @@ use text_model::TextModelStep;
 
 pub(super) const PERMS: [Permission; 3] = [Permission::Microphone, Permission::Accessibility, Permission::SystemAudio];
 
+struct ReplacedRoute {
+    speech: Source,
+    text: Source,
+    polishing: bool,
+    polishing_change: Option<(bool, bool)>,
+    /// The polish switch Local left, to see whether it was moved by hand since.
+    polishing_after: bool,
+}
+
 pub struct Onboarding {
     pub(super) st: Arc<AppState>,
     pub(super) step: Step,
@@ -52,6 +61,8 @@ pub struct Onboarding {
     pub(super) text: TextModelStep,
     /// The polish switch before and after the last Continue or Skip of the text model page.
     polishing_change: Option<(bool, bool)>,
+    /// What choosing Local replaced in this window, for a user who goes back to the cloud.
+    replaced_route: Option<ReplacedRoute>,
     /// Generation of the connection-test request whose result may still land.
     pub(super) reqs: ui::Requests,
     pub(super) perms: [Status; 3],
@@ -120,6 +131,7 @@ impl Onboarding {
             test: TestState::Idle,
             text: TextModelStep::new(window, cx),
             polishing_change: None,
+            replaced_route: None,
             reqs: ui::Requests::default(),
             perms: PERMS.map(permissions::status),
             permission_poll: None,
@@ -210,13 +222,11 @@ impl Onboarding {
             }
             Step::Engine => {
                 // The cloud route is saved by the text model page, so leaving before that changes nothing.
+                let st = self.st.clone();
                 if self.local {
-                    let st = self.st.clone();
-                    services::save_config(&st, |c| {
-                        c.asr.source = Source::Local;
-                        c.text_model.source = Source::Local;
-                        c.polish.enabled = self.take_polishing_before(c);
-                    });
+                    services::save_config(&st, |c| self.take_local_route(c));
+                } else if let Some(replaced) = self.replaced_route.take() {
+                    services::save_config(&st, |c| self.put_back(replaced, c));
                 }
             }
             Step::Prepare => {
@@ -283,6 +293,31 @@ impl Onboarding {
             [&cfg.asr.local_model, &cfg.text_model.local_model].iter().all(|id| self.st.models.is_installed(id));
         let test = if self.step == Step::TextModel { &self.text.test } else { &self.test };
         can_continue(self.step, self.local, models_installed, matches!(test, TestState::Ok(_)), self.tried_ok)
+    }
+
+    fn take_local_route(&mut self, c: &mut Config) {
+        let (speech, text, polishing) = (c.asr.source, c.text_model.source, c.polish.enabled);
+        let polishing_change = self.polishing_change;
+        let polishing_after = self.take_polishing_before(c);
+        if (speech, text) != (Source::Local, Source::Local) {
+            self.replaced_route = Some(ReplacedRoute { speech, text, polishing, polishing_change, polishing_after });
+        }
+        c.asr.source = Source::Local;
+        c.text_model.source = Source::Local;
+        c.polish.enabled = polishing_after;
+    }
+
+    /// What was changed by hand since stays.
+    fn put_back(&mut self, replaced: ReplacedRoute, c: &mut Config) {
+        if (c.asr.source, c.text_model.source) != (Source::Local, Source::Local) {
+            return;
+        }
+        c.asr.source = replaced.speech;
+        c.text_model.source = replaced.text;
+        if c.polish.enabled == replaced.polishing_after {
+            c.polish.enabled = replaced.polishing;
+            self.polishing_change = replaced.polishing_change;
+        }
     }
 
     fn set_polishing(&mut self, c: &mut Config, on: bool) {

@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use dito_core::config::CloudTextConfiguration;
+use dito_core::config::{CloudTextConfiguration, EngineConfig, Source};
 use dito_core::error::ErrorKind;
 use dito_core::pipeline::{self, PolishJob};
 use dito_core::provider::{TestOutcome, test_text_model, test_transcriber_with_language};
@@ -18,9 +18,18 @@ pub async fn test_connection(st: Arc<AppState>, role: Role) -> TestOutcome {
         Role::Asr => &cfg.asr,
         Role::Text => &cfg.text_model,
     };
-    let language = cfg.general.preferred_language.code();
+    test_engine(st, role, engine.clone()).await
+}
+
+/// The saved cloud speech configuration, also while speech is still recognized on this Mac.
+pub async fn test_cloud_speech(st: Arc<AppState>) -> TestOutcome {
+    let engine = EngineConfig { source: Source::Provider, ..st.cfg.get().asr.clone() };
+    test_engine(st, Role::Asr, engine).await
+}
+
+async fn test_engine(st: Arc<AppState>, role: Role, engine: EngineConfig) -> TestOutcome {
+    let language = st.cfg.get().general.preferred_language.code();
     let st2 = st.clone();
-    let engine = engine.clone();
     let job = st.rt.spawn(async move {
         match role {
             Role::Asr => match st2.factory.rebuild_transcriber_for(&engine).await {

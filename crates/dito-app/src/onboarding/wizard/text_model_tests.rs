@@ -3,13 +3,15 @@
 use std::time::Duration;
 
 use dito_core::config::{Config, Source};
+use dito_core::controller::{Command, HudState};
 use dito_core::factory::Engines;
 use dito_core::pipeline::{PolishJob, polish_text};
 use dito_core::prompts::{AppTarget, Prompts};
 use dito_testkit::{MockServer, Recorded};
-use gpui_kit::{Context, Entity, Window, WindowHandle};
+use gpui_kit::{Context, Entity, Focusable, Window, WindowHandle};
 
 use crate::dev::test_app::{TestApp, wait_until};
+use crate::onboarding::window::WizardWindow;
 use crate::onboarding::wizard::Onboarding;
 use crate::onboarding::{Step, open_with_view};
 use crate::services;
@@ -87,7 +89,7 @@ impl Rig {
         self.next();
     }
 
-    /// Connects speech recognition with the configuration `id` at `base_url` and goes on to the text model page.
+    /// Fills in the speech configuration `id` at `base_url`, runs its connection test and goes on to the text model page.
     fn connect_speech(&mut self, id: &str, base_url: &str) {
         self.update(|wizard, window, cx| {
             wizard.select_cloud_asr(id, window, cx);
@@ -98,9 +100,43 @@ impl Rig {
                 cx.emit(InputEvent::Change);
             });
         });
-        self.update(|wizard, _, _| wizard.test = TestState::Ok(1));
+        let before = self.speech_requests();
+        self.update(|wizard, _, cx| wizard.run_test(cx));
+        wait_until("the speech test ends", || self.update(|w, _, _| w.test != TestState::Running));
+        let result = self.update(|wizard, _, _| wizard.test.clone());
+        assert!(matches!(result, TestState::Ok(_)), "{result:?}");
+        assert_eq!(self.speech_requests(), before + 1, "the test asked the cloud");
         self.next();
         assert_eq!(self.step(), Step::TextModel);
+    }
+
+    /// The mock build sends every cloud speech request here, whatever address the page holds.
+    fn speech_requests(&self) -> usize {
+        self.server().requests().iter().filter(|request| request.path.ends_with("audio/transcriptions")).count()
+    }
+
+    /// Dictates into the field of the Try step, as the shortcut does, and returns what was inserted.
+    fn dictate(&mut self) -> String {
+        assert_eq!(self.step(), Step::Try);
+        let (st, wizard, window) = (self.app.st.clone(), self.wizard.downgrade(), self.window);
+        self.app.cx.update(|cx| {
+            cx.set_global(WizardWindow(window, wizard));
+            services::serve_own_window_inserts(&st, cx);
+        });
+        self.update(|wizard, window, cx| {
+            window.activate_window();
+            wizard.try_input.read(cx).focus_handle(cx).focus(window, cx);
+        });
+        st.dictation.send(Command::KeyDown);
+        wait_until("it records", || matches!(*st.dictation.hud().borrow(), HudState::Listening { .. }));
+        st.dictation.send(Command::Finish);
+        wait_until("the dictation ends", || {
+            self.app.cx.run_until_parked();
+            let hud = st.dictation.hud().borrow().clone();
+            assert!(!matches!(hud, HudState::Error { .. }), "{hud:?}");
+            self.update(|wizard, _, _| wizard.tried_ok)
+        });
+        self.update(|wizard, _, cx| wizard.try_input.read(cx).value().to_string())
     }
 
     fn open_page(&mut self, id: &str, base_url: &str) {
@@ -264,8 +300,8 @@ fn a_service_that_runs_text_fills_in_its_address_and_key_and_nothing_is_saved_or
 #[test]
 fn continue_waits_for_a_test_and_then_dictations_are_polished_by_the_tested_model() {
     let mut rig = Rig::new(|c| c.polish.enabled = false);
-    rig.server().behavior(|b| b.expected_key = Some(SPEECH_KEY.into()));
     rig.open_page("qwen_asr", &rig.base_url());
+    rig.server().behavior(|b| b.expected_key = Some(SPEECH_KEY.into()));
     rig.enter(CloudTextField::Model, "text-a");
     assert!(!rig.update(|wizard, _, cx| wizard.can_next(cx)));
     assert!(matches!(rig.test(), TestState::Ok(_)));
@@ -292,8 +328,8 @@ fn continue_waits_for_a_test_and_then_dictations_are_polished_by_the_tested_mode
 #[test]
 fn a_failed_test_says_why_and_keeps_the_fields() {
     let mut rig = Rig::new(|_| {});
-    rig.server().behavior(|b| b.fail_status = Some(401));
     rig.open_page("qwen_asr", &rig.base_url());
+    rig.server().behavior(|b| b.fail_status = Some(401));
     rig.enter(CloudTextField::Model, "text-a");
     let state = rig.test();
     assert!(matches!(&state, TestState::Failed(reason) if reason.starts_with("Auth")), "{state:?}");
@@ -643,4 +679,103 @@ fn a_key_for_another_server_is_not_kept_when_the_address_cannot_be_saved() {
     assert!(matches!(rig.test(), TestState::Ok(_)));
     rig.next();
     assert_eq!(rig.stored_key("polish.compat").as_deref(), Some("sk-typed"), "a second Continue saves both");
+}
+
+#[test]
+fn a_first_setup_on_the_cloud_ends_with_a_polished_dictation() {
+    let mut rig = Rig::new(|_| {});
+    assert_eq!(rig.route(), (Source::Local, Source::Local, true));
+    rig.choose(false);
+    rig.connect_speech("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    rig.next();
+    let (speech, chats) = (rig.speech_requests(), rig.chats().len());
+    assert!(!rig.dictate().is_empty());
+    assert_eq!((rig.speech_requests(), rig.chats().len()), (speech + 1, chats + 1), "recognized and polished");
+    let polish = rig.chats().pop().unwrap();
+    assert_eq!((polish.model.as_deref(), authorization(&polish)), (Some("text-a"), Some("Bearer sk-speech")));
+    assert!(rig.update(|wizard, _, cx| wizard.can_next(cx)), "setup can be finished");
+}
+
+#[test]
+fn a_first_setup_that_skips_the_text_model_ends_with_the_text_as_said() {
+    let mut rig = Rig::new(|_| {});
+    rig.choose(false);
+    rig.connect_speech("qwen_asr", &rig.base_url());
+    rig.skip();
+    let speech = rig.speech_requests();
+    assert!(!rig.dictate().is_empty());
+    assert_eq!((rig.speech_requests(), rig.chats().len()), (speech + 1, 0), "recognized and not polished");
+    assert!(rig.update(|wizard, _, cx| wizard.can_next(cx)), "setup can be finished");
+}
+
+#[test]
+fn choosing_the_cloud_again_undoes_local() {
+    for (case, edit) in
+        [("a text model that works", working_text_model as fn(&mut Config)), ("none", speech_only_cloud)]
+    {
+        let mut rig = Rig::new(edit);
+        let before = rig.route();
+        for _ in 0..2 {
+            rig.choose(true);
+            rig.back();
+        }
+        assert_eq!(rig.route(), (Source::Local, Source::Local, true));
+        rig.choose(false);
+        assert_eq!(rig.route(), before, "{case}: the engine step");
+        rig.connect_speech("qwen_asr", &rig.base_url());
+        rig.skip();
+        assert_eq!(rig.route(), (before.0, before.1, false), "{case}: Skip");
+
+        rig.back_to_engine();
+        rig.choose(true);
+        assert_eq!(rig.route(), (Source::Local, Source::Local, true), "{case}: local puts polishing back");
+        rig.back();
+        rig.choose(false);
+        assert_eq!(rig.route(), (before.0, before.1, false), "{case}: the cloud brings Skip back");
+        rig.back();
+        rig.choose(true);
+        assert!(rig.cfg().polish.enabled, "{case}: and local undoes it again");
+    }
+}
+
+#[test]
+fn choosing_the_cloud_again_keeps_what_settings_changed_meanwhile() {
+    let mut rig = Rig::new(working_text_model);
+    rig.choose(true);
+    services::save_config(&rig.app.st, |c| c.polish.enabled = false);
+    rig.back();
+    rig.choose(false);
+    assert_eq!(rig.route(), (Source::Provider, Source::Provider, false));
+
+    let mut rig = Rig::new(working_text_model);
+    rig.choose(true);
+    services::save_config(&rig.app.st, |c| c.asr.source = Source::Provider);
+    rig.back();
+    rig.choose(false);
+    assert_eq!(rig.route(), (Source::Provider, Source::Local, true), "the sources were chosen by hand");
+}
+
+#[test]
+fn a_reused_key_does_not_replace_a_newer_one_after_it_was_saved() {
+    for skips in [false, true] {
+        let mut rig = Rig::new(|_| {});
+        rig.open_page("qwen_asr", &rig.base_url());
+        rig.enter(CloudTextField::Model, "text-a");
+        assert!(matches!(rig.test(), TestState::Ok(_)));
+        if skips {
+            rig.skip()
+        } else {
+            rig.next()
+        }
+        let secrets = rig.app.st.secrets.clone();
+        wait_until("the key is kept with the configuration", || secrets.has("polish.compat"));
+        services::try_store_secret(&rig.app.st, "polish.compat", "sk-newer").unwrap();
+        rig.back();
+        assert!(matches!(rig.test(), TestState::Ok(_)));
+        assert_eq!(authorization(rig.chats().last().unwrap()), Some("Bearer sk-newer"));
+        rig.next();
+        assert_eq!(rig.stored_key("polish.compat").as_deref(), Some("sk-newer"), "skips: {skips}");
+    }
 }
