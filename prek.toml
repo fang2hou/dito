@@ -54,6 +54,24 @@ pass_filenames = false
 priority = "static"
 
 [[repos.hooks]]
+id = "design-file"
+name = "Check the design file for leftovers"
+language = "system"
+entry = "mise run check:design-file"
+files = '^(design/(sections\.toml|language-exceptions\.toml|dito\.figcraft)|scripts/(check-design-file|figcraft_nodes)\.py)$'
+pass_filenames = false
+priority = "static"
+
+[[repos.hooks]]
+id = "design-file-tests"
+name = "Test the design file check"
+language = "system"
+entry = "mise run test:design-file"
+files = '^(design/(sections|language-exceptions)\.toml|crates/dito-core/src/i18n/messages\.toml|scripts/(check-design-file(-test)?|figcraft_nodes)\.py)$'
+pass_filenames = false
+priority = "static"
+
+[[repos.hooks]]
 id = "shell-lint"
 name = "Lint shell scripts"
 language = "system"

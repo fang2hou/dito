@@ -1,0 +1,11 @@
+[[exception]]
+layer = "value"
+reason = "The app's default prompt for meeting titles shows one example title per language."
+text = """
+Write a short title that captures the main topic.
+Use the main language spoken in the meeting.
+Start with one relevant emoji followed by a space.
+Format examples
+📋 Release plan review
+📋 确认发布计划
+📋 リリース計画の確認"""

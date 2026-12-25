@@ -70,6 +70,8 @@ Checks run on your machine at commit time through [prek](https://prek.j178.dev) 
 | Rust format and tests | Rust, Cargo, mise, scripts/check.sh, compiled design templates or app icon files change | `mise run check` (`scripts/check.sh fast`) |
 | Rust clippy | Rust, Cargo, mise, compiled design templates or app icon files change | `mise run lint:rust` |
 | Design reference check | `design/sections.toml`, `design/dito.figcraft`, or `.rs`, `.md`, `.py`, `.sh`, `.toml` files change (the suffixes the check scans) | `mise run check:design-refs` |
+| Design file check | `design/dito.figcraft`, `design/sections.toml`, `design/language-exceptions.toml` or the check itself changes | `mise run check:design-file` |
+| Design file check tests | the check, its two TOML inputs or `messages.toml` change | `mise run test:design-file` |
 | Shell lint | `scripts/*.sh` files change | `mise run lint:shell` |
 | Release script tests | `scripts/release-version.sh`, `scripts/release-manifest.sh` or their tests change | `mise run test:release` |
 | Bench lint, types and tests | `bench/`, mise files or the Rust sources the bench mirrors change | `mise run bench:check` |
@@ -83,7 +85,7 @@ Workflows live in `.github/workflows` and call `mise run` tasks.
 | Workflow | Runs on | Does |
 | --- | --- | --- |
 | Pull request rules | every pull request, including title edits | Conventional Commit title, branch flow |
-| Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks; fast Rust tests and CI clippy when the inputs of the Rust hooks changed |
+| Checks | pull requests into `main` and pushes to `main` | actionlint, shellcheck, release script tests, design reference checks, the design file check and its tests; fast Rust tests and CI clippy when the inputs of the Rust hooks changed |
 | Dependency audit | every Monday, or a dispatch | `mise run audit`: RustSec advisories for `Cargo.lock` |
 | Pages | pushes to `main` touching `pages/**` or `scripts/release-manifest.sh`, or a dispatch (manual, from Release or from Release manifest refresh) | publishes `pages/` (including `models/v1.json`) and a freshly generated `releases/v1.json` to GitHub Pages |
 | Runtimes | pull requests into `main` touching `crates/dito-runtimes`, `crates/dito-local` or `Cargo.lock` | `cargo check` of the app with the native runtimes. It does not link and does not start for app-only changes, so the Alpha build is the first full link; not a required check |
