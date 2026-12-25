@@ -9,7 +9,9 @@
 //! another. It starts and ends at the edge of a word unless the form starts or ends with Japanese, Chinese or
 //! Korean characters, which are written without spaces: such a form matches inside a sentence that has no space
 //! around it, and an English form matches next to such a sentence, while a longer word stays (`meetings` is not
-//! `meeting`). Of two rules that match the same span, the user's wins.
+//! `meeting`). A katakana form also stays out of the end of a longer katakana word: a form that says `line` is not
+//! written inside the word for `online`. It does match the start of one, as product names are often said in front of
+//! another word. Of two rules that match the same span, the user's wins.
 //!
 //! A derived rule comes from the shape of its term, so it cannot tell the term from the same ordinary words: with
 //! `R&D` in the wordbook, `r and d` is always restored. Ordinary words stay as they are because a rule is derived
@@ -183,7 +185,7 @@ impl Rule {
 
     /// The farthest end of a spelling of the term that starts at `at` and ends a word, if there is one.
     fn matching(&self, text: &str, at: usize, before: Option<char>) -> Option<usize> {
-        if self.starts_at_word_edge() && before.is_some_and(is_word_char) {
+        if before.is_some_and(|before| self.starts_inside_word(before)) {
             return None;
         }
         match &self.pattern {
@@ -213,12 +215,14 @@ impl Rule {
         (!inside).then_some(end)
     }
 
-    /// Whether a spelling of the rule must start at the edge of a word. One that begins with Japanese, Chinese or
-    /// Korean characters need not, as they are written without spaces.
-    fn starts_at_word_edge(&self) -> bool {
+    /// Whether a spelling of the rule right after `before` would only be the end of another word. One that begins with
+    /// Japanese, Chinese or Korean characters may follow anything, as they are written without spaces, except that
+    /// katakana goes on from katakana.
+    fn starts_inside_word(&self, before: char) -> bool {
         match &self.pattern {
-            Pattern::Spoken(phrase) => phrase.starts_with(word_edge),
-            _ => true,
+            Pattern::Spoken(phrase) if phrase.starts_with(is_katakana) => is_katakana(before),
+            Pattern::Spoken(phrase) if !phrase.starts_with(word_edge) => false,
+            _ => is_word_char(before),
         }
     }
 }
@@ -511,6 +515,11 @@ fn is_word_char(c: char) -> bool {
     !unspaced && (c.is_alphanumeric() || matches!(c, '\u{0300}'..='\u{036F}'))
 }
 
+/// A katakana letter or the long vowel mark, not the middle dot between two words.
+fn is_katakana(c: char) -> bool {
+    matches!(c, '\u{30A1}'..='\u{30FA}' | '\u{30FC}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}')
+}
+
 fn is_symbol(byte: u8) -> bool {
     matches!(byte, b'+' | b'#' | b'/' | b'.' | b'&')
 }
@@ -742,6 +751,20 @@ mod tests {
             let english = "We have a meeting tomorrow";
             assert_eq!(said(english, &wordbook, lang), english, "in {lang:?}");
             assert_eq!(said("明日のミーティング", &wordbook, lang), "明日のミーティング", "in {lang:?}");
+        }
+    }
+
+    #[test]
+    fn a_katakana_form_is_written_at_the_start_of_a_longer_word_and_not_at_its_end() {
+        let wordbook = entries(&[("LINE", &["ライン"], None), ("Claude", &["クロード"], None)]);
+        for (text, written) in [
+            ("ラインで送ります", "LINEで送ります"),
+            ("公式ラインで送ります", "公式LINEで送ります"),
+            ("サポート・ラインで送ります", "サポート・LINEで送ります"),
+            ("クロードコードを使います", "Claudeコードを使います"),
+            ("オンライン会議のガイドラインです", "オンライン会議のガイドラインです"),
+        ] {
+            assert_eq!(said(text, &wordbook, Some(Lang::Ja)), written);
         }
     }
 
