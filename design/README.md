@@ -303,14 +303,12 @@ Leave out:
 - a rule another item states: write its number instead, such as "the banner of 20.02.4"
 - history, reasons for a change, and "old" versions: delete what the new drawing replaces
 
-Save without a snapshot:
+Saving:
 
-- `figcraft-cli run edit.json --in design/dito.figcraft --out design/dito.figcraft --in-place` edits the file without the app and adds no version.
-- The app autosaves versions into the file. After saving there, close the tab, find them with `version.list` and remove them with `version.delete` through the same command.
-- `unzip -l design/dito.figcraft | grep versions/` must print nothing.
+- `figcraft-cli run edit.json --in design/dito.figcraft --out design/dito.figcraft --in-place` edits the file without the app and adds no snapshot. After an edit in the app, clean the file as described under "File check" below.
 - FigCraft saves the file at almost twice its size. Pack it again before committing: `d=$(mktemp -d) && unzip -q design/dito.figcraft -d "$d" && (cd "$d" && zip -9qrDX out.zip .) && mv "$d/out.zip" design/dito.figcraft`
 
-Before handing over, render the whole board in both themes and look at it to its bottom edge, and `14.02` too when a localized screen changes. Then run `mise run check:design`, `mise run check:design-refs` and `./scripts/check.sh fast`.
+Before handing over, render the whole board in both themes and look at it to its bottom edge, and `14.02` too when a localized screen changes. Then run `mise run check:design`, `mise run check:design-refs`, `mise run check:design-file` and `./scripts/check.sh fast`.
 
 ### File check
 
