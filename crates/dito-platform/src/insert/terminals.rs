@@ -1,9 +1,11 @@
-//! The apps whose text Dito never reads, and the secure keyboard entry switch. Cursor context and wordbook learning
-//! both refuse them.
+//! What Dito never reads: terminals, password fields and anything while secure keyboard entry is on. The text around
+//! the cursor, the text around a command's selection and wordbook learning all refuse them.
 
 use objc2_app_kit::NSRunningApplication;
 
 use super::ax::AxElement;
+use super::selection::is_secure;
+use super::verify::is_xterm_input;
 
 /// Terminals, and the agent hosts built on one, publish their whole scrollback as the value of the focused element, and
 /// that can hold tokens or passwords an earlier command printed. The xterm.js input of an editor's terminal is refused
@@ -43,9 +45,37 @@ pub fn is_terminal_app(bundle_id: &str) -> bool {
 
 /// Whether the element belongs to a terminal app.
 pub(super) fn in_terminal(element: &AxElement) -> bool {
-    NSRunningApplication::runningApplicationWithProcessIdentifier(element.pid())
-        .and_then(|app| app.bundleIdentifier())
-        .is_some_and(|id| is_terminal_app(&id.to_string()))
+    bundle_id(element).is_some_and(|id| is_terminal_app(&id))
+}
+
+fn bundle_id(element: &AxElement) -> Option<String> {
+    let app = NSRunningApplication::runningApplicationWithProcessIdentifier(element.pid())?;
+    app.bundleIdentifier().map(|id| id.to_string())
+}
+
+/// Whether the text of the field may be read as reference for a model, on this Mac or in the cloud: the one rule for a
+/// dictation and a command (ADR-0008).
+pub(super) fn may_read_surrounding(element: &AxElement) -> bool {
+    Field {
+        secure_input: secure_input_on(),
+        secure_role: is_secure(element),
+        bundle_id: bundle_id(element).as_deref(),
+        xterm_input: is_xterm_input(element),
+    }
+    .is_readable()
+}
+
+struct Field<'a> {
+    secure_input: bool,
+    secure_role: bool,
+    bundle_id: Option<&'a str>,
+    xterm_input: bool,
+}
+
+impl Field<'_> {
+    fn is_readable(&self) -> bool {
+        !self.secure_input && !self.secure_role && !self.xterm_input && !self.bundle_id.is_some_and(is_terminal_app)
+    }
 }
 
 pub(super) fn secure_input_on() -> bool {
@@ -54,7 +84,20 @@ pub(super) fn secure_input_on() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{TERMINAL_BUNDLE_IDS, is_terminal_app};
+    use super::{Field, TERMINAL_BUNDLE_IDS, is_terminal_app};
+
+    #[test]
+    fn terminals_password_fields_and_secure_entry_are_never_read_as_reference() {
+        let mail =
+            || Field { secure_input: false, secure_role: false, bundle_id: Some("com.apple.mail"), xterm_input: false };
+        assert!(mail().is_readable());
+        assert!(!Field { secure_input: true, ..mail() }.is_readable());
+        assert!(!Field { secure_role: true, ..mail() }.is_readable());
+        assert!(!Field { xterm_input: true, ..mail() }.is_readable(), "the terminal of an editor");
+        for id in TERMINAL_BUNDLE_IDS {
+            assert!(!Field { bundle_id: Some(id), ..mail() }.is_readable(), "{id}");
+        }
+    }
 
     #[test]
     fn terminals_are_recognized_by_bundle_id() {

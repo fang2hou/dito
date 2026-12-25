@@ -143,6 +143,9 @@ pub struct General {
     /// Range -2 through 12; absent in older files.
     pub hud_height_level: Option<i8>,
     pub display_language: DisplayLanguage,
+    /// Off by default: a cloud text model never gets the text around the cursor or the selection. A local one always
+    /// may (ADR-0008); see [`Config::uses_surrounding_text`](super::Config::uses_surrounding_text).
+    pub cursor_text_to_cloud: bool,
     /// Looks for a newer release on launch and periodically; off means Dito only checks when asked (ADR-0008).
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
@@ -230,6 +233,7 @@ impl Default for General {
             hud_offset: DEFAULT_HUD_OFFSET,
             hud_height_level: None,
             display_language: DisplayLanguage::System,
+            cursor_text_to_cloud: false,
             auto_check_updates: default_auto_check_updates(),
             update_channel: None,
         }

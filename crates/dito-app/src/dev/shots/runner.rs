@@ -70,6 +70,7 @@ const GROUPS: &[ShotGroup] = &[
     opt_in("hudmotion", |st, dir, cx| Box::pin(hud::hud_motion_shots(st, dir, cx))),
     opt_in("settingshud", |st, dir, cx| Box::pin(pages::hud_settings_shots(st, dir, cx))),
     opt_in("hudheight", |st, dir, cx| Box::pin(pages::hud_height_shots(st, dir, cx))),
+    opt_in("cursortext", |st, dir, cx| Box::pin(pages::cursor_text_shots(st, dir, cx))),
     opt_in("hudtooltip", |st, dir, cx| Box::pin(hud::hud_tooltip_shots(st, dir, cx))),
     opt_in("hudlive", |st, dir, cx| Box::pin(hud::hud_live_shots(st, dir, cx))),
     opt_in("hudcommand", |st, dir, cx| Box::pin(hud::hud_command_live_shots(st, dir, cx))),

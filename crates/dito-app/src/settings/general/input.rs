@@ -1,13 +1,20 @@
+use dito_core::config::Source;
 use dito_core::i18n::Tr;
 use gpui_kit::*;
 
-use super::bindings::{CONFIRM_BEFORE_REPLACE, INSERT_METHOD, MUSIC_MUTE, POLISH_ENABLED, RECORD_MODE};
+use super::bindings::{
+    CONFIRM_BEFORE_REPLACE, CURSOR_TEXT_TO_CLOUD, INSERT_METHOD, MUSIC_MUTE, POLISH_ENABLED, RECORD_MODE,
+};
 use super::page::GeneralPage;
+use super::system::folding_row;
 use crate::assets::Ic;
 use crate::hotkeys::{CaptureState, ShortcutTarget};
 use crate::settings::Ctx;
 use crate::theme::Palette;
 use crate::ui::{self, cbk, text};
+
+/// Two description lines as the shared row lays them out, so the fold ends where the row rests.
+const CURSOR_TEXT_ROW_H: f32 = 94.;
 
 impl GeneralPage {
     pub(super) fn input_group(&self, c: &Ctx, cx: &mut Context<Self>) -> impl IntoElement {
@@ -42,6 +49,7 @@ impl GeneralPage {
                     false,
                 ),
                 ui::row_described(&p, c.t(Tr::ModelsPolish), c.t(Tr::GeneralPolishHint), self.polish_switch(&p), false),
+                self.cursor_text_row(c),
                 ui::row_described(
                     &p,
                     c.t(Tr::GeneralInsertMethod),
@@ -95,6 +103,20 @@ impl GeneralPage {
 
     fn polish_switch(&self, p: &Palette) -> Stateful<Div> {
         self.bound_switch(p, "polish-enabled", &POLISH_ENABLED)
+    }
+
+    /// `design:settings/general/cursor-text`. A local text model gets the text whatever the switch says, so the row
+    /// shows only while the text model in use is a cloud one.
+    fn cursor_text_row(&self, c: &Ctx) -> Div {
+        let (p, st) = (c.p, self.st.clone());
+        let title = c.t(Tr::GeneralCursorText);
+        let hints = [c.t(Tr::GeneralCursorTextHint), c.t(Tr::GeneralCursorTextNever)];
+        let shown = st.cfg.get().text_model.source == Source::Provider;
+        folding_row(p, "cursor-text-row", shown, CURSOR_TEXT_ROW_H, move || {
+            let on = CURSOR_TEXT_TO_CLOUD.is_on(&st.cfg.get());
+            let switch = ui::switch("cursor-text", &p, on, CURSOR_TEXT_TO_CLOUD.on_toggle(&st));
+            ui::row_described_lines(&p, title.clone(), hints.clone(), switch, false)
+        })
     }
 
     fn confirm_before_replace_switch(&self, p: &Palette) -> Stateful<Div> {

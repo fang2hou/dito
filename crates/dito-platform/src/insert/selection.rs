@@ -9,10 +9,13 @@ use super::ax::AxElement;
 use super::copy::{CopiedSelection, copy_selection};
 use super::deliver::{deliver_over_selection, terminal_clipboard};
 use super::focus::{EDITABLE_ROLES, focused_foreign_element, focused_pid, frontmost_foreign_pid, is_trusted, own_pid};
+use super::terminals::may_read_surrounding;
+use super::verify::is_xterm_input;
 use crate::with_autorelease_pool;
 
 const SELECTED_TEXT: &str = "AXSelectedText";
 const VALUE: &str = "AXValue";
+const CHARACTER_COUNT: &str = "AXNumberOfCharacters";
 const ROLE: &str = "AXRole";
 const SUBROLE: &str = "AXSubrole";
 const SECURE_TEXT_FIELD: &str = "AXSecureTextField";
@@ -25,9 +28,10 @@ const VERIFY_POLL: Duration = Duration::from_millis(40);
 /// The selection of the focused element of the app that was in front when it was captured, and the text of that element.
 #[derive(Debug)]
 pub struct Selection {
-    /// Empty when nothing is selected and only the field's text was read.
+    /// Empty when nothing is selected in an element that holds text.
     pub text: String,
-    /// `None` for an app without Accessibility text: only the selection itself could be copied.
+    /// `None` when it was not asked for, for a field that is never read ([`may_read_surrounding`]), and for an app
+    /// without Accessibility text: only the selection itself could be copied.
     pub field: Option<FieldText>,
     /// Whether the text can be written over: a text input, or a copied selection the app lets its Cut command remove.
     /// A preview, a web page or a read-only view is not.
@@ -60,15 +64,18 @@ const _: fn() = || {
     assert_send_sync::<Selection>();
 };
 
-/// `None`: Accessibility is not allowed, or nothing is selected and the focused element exposes no text.
+/// `None`: Accessibility is not allowed, or nothing is selected and the focused element shows no text, so an earlier
+/// reading stands.
 ///
 /// A focused element that supports text answers for itself, an empty selection included. Only when there is no such
 /// element (the app draws its own text, as Zed does) is the selection copied with the app's Copy command.
-pub fn capture_selection() -> Option<Selection> {
-    with_autorelease_pool(read_selection)
+///
+/// Without `surrounding` the text of the field is not read, only the selection in it.
+pub fn capture_selection(surrounding: bool) -> Option<Selection> {
+    with_autorelease_pool(|| read_selection(surrounding))
 }
 
-fn read_selection() -> Option<Selection> {
+fn read_selection(surrounding: bool) -> Option<Selection> {
     if !is_trusted() {
         return None;
     }
@@ -77,10 +84,19 @@ fn read_selection() -> Option<Selection> {
     if !exposes_text(&element, selected.is_some()) {
         return capture_by_copy(Some(element));
     }
+    let answers_selected_text = selected.is_some();
     let text = selected.unwrap_or_default();
-    let field = read_field(&element);
+    let reads_field = surrounding && may_read_surrounding(&element);
+    let field = reads_field.then(|| read_field(&element)).flatten();
     let editable = is_editable(&element);
-    if text.is_empty() && field.is_none() {
+    let nothing_selected = || {
+        if reads_field {
+            field.is_some()
+        } else {
+            UnreadField::of(&element, answers_selected_text).shows_nothing_selected()
+        }
+    };
+    if text.is_empty() && !nothing_selected() {
         dito_core::trace_log!(path = "accessibility", "the focused element has no selection and no text");
         return None;
     }
@@ -94,11 +110,42 @@ fn read_selection() -> Option<Selection> {
     Some(Selection { text, field, editable, pid: element.pid(), origin: Origin::Accessibility(element) })
 }
 
+/// What a focused element tells about itself when its text is not read.
+struct UnreadField {
+    text_input: bool,
+    answers_selected_text: bool,
+    secure: bool,
+    xterm_input: bool,
+    /// `AXNumberOfCharacters`, `None` when the app does not answer it.
+    chars: Option<usize>,
+}
+
+impl UnreadField {
+    fn of(element: &AxElement, answers_selected_text: bool) -> Self {
+        Self {
+            text_input: is_text_input(element),
+            answers_selected_text,
+            secure: is_secure(element),
+            xterm_input: is_xterm_input(element),
+            chars: element.count(CHARACTER_COUNT),
+        }
+    }
+
+    /// Whether an empty selection means that the user selected nothing. Anything unsure is no answer, so the selection
+    /// a command started with stands: the user may have clicked an empty reply box. One character is unsure too,
+    /// because an empty rich text field can hold a line break.
+    fn shows_nothing_selected(&self) -> bool {
+        self.text_input
+            && self.answers_selected_text
+            && !self.secure
+            && !self.xterm_input
+            && self.chars.is_some_and(|chars| chars > 1)
+    }
+}
+
 /// Whether the element is a text element: it answers `AXSelectedText` or `AXSelectedTextRange`, or it is an input.
 fn exposes_text(element: &AxElement, answers_selected_text: bool) -> bool {
-    answers_selected_text
-        || element.selection().is_some()
-        || element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()))
+    answers_selected_text || is_text_input(element)
 }
 
 /// Whether the element takes text: an input, an element whose selection or value can be set, or a descendant of an
@@ -124,16 +171,17 @@ pub(super) fn is_secure(element: &AxElement) -> bool {
     [ROLE, SUBROLE].into_iter().any(|attribute| element.string(attribute).as_deref() == Some(SECURE_TEXT_FIELD))
 }
 
-/// The text of a text input, for context only. A password field is never read.
+fn is_text_input(element: &AxElement) -> bool {
+    element.selection().is_some() || element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()))
+}
+
+/// The text of a text input, for context only.
 fn read_field(element: &AxElement) -> Option<FieldText> {
-    if is_secure(element) {
+    if !is_text_input(element) {
         return None;
     }
-    let selection = element.selection();
-    let is_input =
-        selection.is_some() || element.string(ROLE).is_some_and(|role| EDITABLE_ROLES.contains(&role.as_str()));
-    let value = element.string(VALUE).filter(|value| is_input && !value.trim().is_empty())?;
-    Some(FieldText { value, range: selection.and_then(|selection| selection.range()) })
+    let value = element.string(VALUE).filter(|value| !value.trim().is_empty())?;
+    Some(FieldText { value, range: element.selection().and_then(|selection| selection.range()) })
 }
 
 impl Selection {
@@ -301,7 +349,30 @@ fn took_effect(
 
 #[cfg(test)]
 mod tests {
-    use super::took_effect;
+    use super::{UnreadField, took_effect};
+
+    #[test]
+    fn an_empty_selection_in_an_unread_field_answers_only_where_there_is_text_to_select() {
+        let draft = || UnreadField {
+            text_input: true,
+            answers_selected_text: true,
+            secure: false,
+            xterm_input: false,
+            chars: Some(12),
+        };
+        assert!(draft().shows_nothing_selected(), "the user deselected");
+        for (field, case) in [
+            (UnreadField { chars: Some(0), ..draft() }, "an empty reply box"),
+            (UnreadField { chars: Some(1), ..draft() }, "an empty rich text field with its line break"),
+            (UnreadField { chars: None, ..draft() }, "an app that does not count"),
+            (UnreadField { answers_selected_text: false, ..draft() }, "a selection that could not be read"),
+            (UnreadField { secure: true, ..draft() }, "a password field"),
+            (UnreadField { xterm_input: true, ..draft() }, "the terminal of an editor"),
+            (UnreadField { text_input: false, ..draft() }, "not a text input"),
+        ] {
+            assert!(!field.shows_nothing_selected(), "{case}: the first selection stands");
+        }
+    }
 
     #[test]
     fn the_value_changing_to_contain_the_text_confirms() {

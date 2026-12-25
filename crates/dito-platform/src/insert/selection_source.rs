@@ -12,8 +12,8 @@ use super::selection::{Selection, capture_selection};
 pub struct MacSelection;
 
 impl SelectionSource for MacSelection {
-    fn capture(&self) -> Option<Arc<dyn CapturedSelection>> {
-        capture_selection().map(|selection| Arc::new(Captured::new(selection)) as Arc<dyn CapturedSelection>)
+    fn capture(&self, surrounding: bool) -> Option<Arc<dyn CapturedSelection>> {
+        capture_selection(surrounding).map(|selection| Arc::new(Captured::new(selection)) as Arc<dyn CapturedSelection>)
     }
 
     fn cursor_context(&self) -> Option<Surrounding> {

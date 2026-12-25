@@ -778,6 +778,41 @@ pub async fn hud_height_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp)
     }
 }
 
+/// The cursor text row off, on and folding away for a local model, then in the narrowest window in every language.
+pub async fn cursor_text_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
+    for appearance in [Appearance::Light, Appearance::Dark] {
+        let tag = theme_tag(appearance);
+        for (state, polish, cursor_text) in [("off", true, false), ("on", true, true), ("polish-off", false, false)] {
+            services::save_config(st, |c| {
+                c.general.appearance = appearance;
+                c.general.display_language = DisplayLanguage::Ja;
+                c.general.cursor_text_to_cloud = cursor_text;
+                c.polish.enabled = polish;
+                c.text_model.source = Source::Provider;
+            });
+            open_page_sized(st, Page::General, 1120., 860., cx);
+            page_shot(cx, dir, &format!("cursor-text-{tag}-{state}.png")).await;
+        }
+        services::save_config(st, |c| c.text_model.source = Source::Local);
+        for frame in 1..=3 {
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+            if let Some(Ok(img)) = render_settings_window(cx) {
+                save(dir, &format!("cursor-text-{tag}-hide-{frame}.png"), img);
+            }
+        }
+        page_shot(cx, dir, &format!("cursor-text-{tag}-local.png")).await;
+    }
+    for language in DisplayLanguage::ALL.into_iter().filter(|language| *language != DisplayLanguage::System) {
+        services::save_config(st, |c| {
+            c.general.appearance = Appearance::Light;
+            c.general.display_language = language;
+            c.text_model.source = Source::Provider;
+        });
+        open_page_sized(st, Page::General, 900., 820., cx);
+        page_shot(cx, dir, &format!("cursor-text-min-{language:?}.png")).await;
+    }
+}
+
 pub async fn appearance_hover_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     let original = st.cfg.get();
     let scope = cx.update(|cx| {

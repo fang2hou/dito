@@ -488,7 +488,7 @@ impl Actor {
         }
         trace_log!("recording started");
         let command_selection = match start {
-            Start::Command => Some(self.deps.env.selection.capture()),
+            Start::Command => Some(self.capture_selection()),
             Start::Dictation => None,
         };
         if let Some(selection) = &command_selection {
@@ -536,9 +536,10 @@ impl Actor {
     }
 
     /// Starts reading the text around the cursor on the blocking pool, for polish to take as reference. Nothing is read
-    /// when polish is off.
+    /// when polish is off, or for a cloud model the user has not allowed it for.
     fn read_cursor_context(&self) -> Option<CursorContextRead> {
-        if !self.deps.config.get().polish.enabled {
+        let cfg = self.deps.config.get();
+        if !cfg.polish.enabled || !cfg.uses_surrounding_text() {
             return None;
         }
         let (source, span) = (self.deps.env.selection.clone(), self.span.clone());

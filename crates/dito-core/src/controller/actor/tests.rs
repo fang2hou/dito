@@ -234,7 +234,8 @@ impl CapturedSelection for FakeSelection {
     }
 }
 
-/// Captures when there is a selection or text around the caret, as the real source does.
+/// Captures when there is a selection or text around the caret, as the real source does. A reading that is not asked for
+/// the text around the selection has none.
 struct FakeSelectionSource {
     text: Option<&'static str>,
     surrounding: Option<Surrounding>,
@@ -246,6 +247,8 @@ struct FakeSelectionSource {
     later_editable: bool,
     replaced: Replaced,
     captures: Arc<AtomicUsize>,
+    /// Whether each reading asked for the text around the selection.
+    surrounding_asked: Arc<Mutex<Vec<bool>>>,
     readings: Option<Vec<Option<&'static str>>>,
     gate: Option<SelectionGate>,
     /// What each cursor context read returns in turn; `None` once they run out.
@@ -258,28 +261,29 @@ impl SelectionSource for FakeSelectionSource {
         self.cursor_contexts.get(read).cloned().flatten()
     }
 
-    fn capture(&self) -> Option<Arc<dyn CapturedSelection>> {
+    fn capture(&self, surrounding: bool) -> Option<Arc<dyn CapturedSelection>> {
         let capture = self.captures.fetch_add(1, Ordering::SeqCst) + 1;
+        self.surrounding_asked.lock().unwrap().push(surrounding);
         if let Some(gate) = &self.gate {
             let release = gate.releases.lock().unwrap().remove(&capture);
             let Some(release) = release else {
-                return self.reading(capture);
+                return self.reading(capture, surrounding);
             };
             let _ = gate.entered.send(capture);
             release.recv().expect("selection release was dropped");
             let _ = gate.finished.send(capture);
         }
-        self.reading(capture)
+        self.reading(capture, surrounding)
     }
 }
 
 impl FakeSelectionSource {
-    fn reading(&self, capture: usize) -> Option<Arc<dyn CapturedSelection>> {
+    fn reading(&self, capture: usize, surrounding: bool) -> Option<Arc<dyn CapturedSelection>> {
         if let Some(reading) = self.readings.as_ref().and_then(|readings| readings.get(capture - 1)) {
             return reading.map(|text| {
                 Arc::new(FakeSelection {
                     text: text.into(),
-                    surrounding: (capture > 1).then(later_around).flatten(),
+                    surrounding: (surrounding && capture > 1).then(later_around).flatten(),
                     editable: self.later_editable,
                     replaced: self.replaced.clone(),
                 }) as Arc<dyn CapturedSelection>
@@ -291,7 +295,7 @@ impl FakeSelectionSource {
             return later.map(|text| {
                 Arc::new(FakeSelection {
                     text: text.into(),
-                    surrounding: later_around(),
+                    surrounding: surrounding.then(later_around).flatten(),
                     editable: self.later_editable,
                     replaced: self.replaced.clone(),
                 }) as Arc<dyn CapturedSelection>
@@ -302,7 +306,7 @@ impl FakeSelectionSource {
         }
         Some(Arc::new(FakeSelection {
             text: self.text.unwrap_or_default().into(),
-            surrounding: self.surrounding.clone(),
+            surrounding: self.surrounding.clone().filter(|_| surrounding),
             editable: self.editable,
             replaced: self.replaced.clone(),
         }))
@@ -511,6 +515,7 @@ struct Rig {
     /// How often the microphone was opened and the selection was read.
     recordings: Arc<AtomicUsize>,
     captures: Arc<AtomicUsize>,
+    surrounding_asked: Arc<Mutex<Vec<bool>>>,
     /// How often a recording was stopped without waiting for its last audio.
     aborts: Arc<AtomicUsize>,
     opening: Arc<Mutex<()>>,
@@ -573,6 +578,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     let replaced = Replaced::default();
     let (recordings, captures) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let cursor_reads = Arc::new(AtomicUsize::new(0));
+    let surrounding_asked = Arc::new(Mutex::new(Vec::new()));
     let aborts = Arc::new(AtomicUsize::new(0));
     let opening = Arc::new(Mutex::new(()));
     let speech: Arc<dyn Transcriber> = match &options.speech {
@@ -607,6 +613,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 later_editable: options.later_editable,
                 replaced: replaced.clone(),
                 captures: captures.clone(),
+                surrounding_asked: surrounding_asked.clone(),
                 readings: options.selection_reads,
                 gate: options.selection_gate,
                 cursor_contexts: options.cursor_contexts,
@@ -634,6 +641,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         aborts,
         opening,
         captures,
+        surrounding_asked,
         cursor_reads,
         gate: gate_control,
         live,
@@ -2737,6 +2745,75 @@ async fn a_retry_and_a_dictation_without_polish_read_no_cursor_context() {
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| *s == HudState::Inserted).await;
     assert_eq!(r.cursor_reads.load(Ordering::SeqCst), 0);
+}
+
+fn use_cloud_text_model(r: &Rig, cursor_text: bool) {
+    let edit = |c: &mut Config| {
+        c.text_model.source = Source::Provider;
+        c.general.cursor_text_to_cloud = cursor_text;
+    };
+    r.config.update(edit).unwrap();
+}
+
+#[tokio::test]
+async fn a_cloud_polish_gets_the_cursor_context_only_when_the_user_allows_it() {
+    for allowed in [false, true] {
+        let (r, spy) = context_rig(MockTranscriber::new("see you at noon"), vec![cursor_at("Hi Sam, ")]);
+        use_cloud_text_model(&r, allowed);
+        r.h.send(Command::KeyDown);
+        wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+        r.h.send(Command::KeyDown);
+        wait_for(&r.h, |s| *s == HudState::Inserted).await;
+        let turns = polish_turns(&spy);
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].contains("Hi Sam"), allowed, "{}", turns[0]);
+        assert_eq!(r.cursor_reads.load(Ordering::SeqCst), usize::from(allowed), "switched off, it is not even read");
+    }
+}
+
+#[tokio::test]
+async fn cursor_context_read_for_a_local_model_never_reaches_a_cloud_one_chosen_while_speaking() {
+    let (r, spy) = context_rig(MockTranscriber::new("see you at noon"), vec![cursor_at("Hi Sam, ")]);
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    use_cloud_text_model(&r, false);
+    r.h.send(Command::KeyDown);
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    assert_eq!(r.cursor_reads.load(Ordering::SeqCst), 1);
+    let turns = polish_turns(&spy);
+    assert_eq!(turns.len(), 1);
+    assert!(!turns[0].contains("<surrounding_text>") && !turns[0].contains("Hi Sam"), "{}", turns[0]);
+}
+
+#[tokio::test]
+async fn a_cloud_command_gets_only_the_instruction_and_the_selection_unless_the_user_allows_more() {
+    for allowed in [false, true] {
+        let (r, spy) = spy_rig(Some("the plan"), around(), Intent::Rewrite);
+        use_cloud_text_model(&r, allowed);
+        speak_command(&r).await;
+        wait_for(&r.h, |s| *s == HudState::Replaced).await;
+        let seen = spy.seen.lock().unwrap().clone();
+        let [(system, user)] = seen.as_slice() else { panic!("one tool request expected, got {seen:?}") };
+        let plain = "===\nthe plan\n===\n<instruction>make it shorter</instruction>";
+        assert_eq!(user == plain, !allowed, "{user}");
+        assert_eq!(system.contains("#Context#"), allowed, "{system}");
+        assert_eq!(user.contains("Dear team"), allowed, "{user}");
+        let asked = r.surrounding_asked.lock().unwrap().clone();
+        assert_eq!(asked, [allowed; 2], "both readings, at the press and at the end of the recording");
+    }
+}
+
+#[tokio::test]
+async fn text_around_a_selection_read_for_a_local_model_never_reaches_a_cloud_one_chosen_later() {
+    let (r, spy) = spy_rig(None, around(), Intent::Translate);
+    speak_command(&r).await;
+    wait_for(&r.h, |s| *s == HudState::NeedsText).await;
+    use_cloud_text_model(&r, false);
+    r.h.send(Command::SubmitText("hello".into()));
+    wait_for(&r.h, |s| *s == HudState::Inserted).await;
+    let seen = spy.seen.lock().unwrap().clone();
+    let [(_, user)] = seen.as_slice() else { panic!("one tool request expected, got {seen:?}") };
+    assert!(user.contains("===\nhello\n===") && !user.contains("Dear team"), "{user}");
 }
 
 mod chord_hold;

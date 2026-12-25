@@ -323,8 +323,10 @@ async fn polish(
     let started = Instant::now();
     on_phase(PipelinePhase::Polishing { input_chars: out.raw.chars().count(), started });
     let terms = wordbook_terms(job.wordbook);
-    let context = job.context.as_ref().and_then(|context| context.fit_dictation(&out.raw));
-    if let Some(read) = &job.context {
+    // Read for a local model, the text must not follow a switch to a cloud one made while the user spoke.
+    let read = job.context.as_ref().filter(|_| cfg.uses_surrounding_text());
+    let context = read.and_then(|read| read.fit_dictation(&out.raw));
+    if let Some(read) = read {
         trace_log!(read_chars = read.chars(), sent_chars = context.as_ref().map(Surrounding::chars), "cursor context");
     }
     let prompt_with = |context| {

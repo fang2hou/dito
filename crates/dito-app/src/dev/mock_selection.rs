@@ -24,15 +24,15 @@ impl MockSelection {
 }
 
 impl SelectionSource for MockSelection {
-    fn capture(&self) -> Option<Arc<dyn CapturedSelection>> {
-        let surrounding = Surrounding::Around { before: BEFORE.into(), after: AFTER.into() };
+    fn capture(&self, surrounding: bool) -> Option<Arc<dyn CapturedSelection>> {
+        let surrounding = surrounding.then(|| Surrounding::Around { before: BEFORE.into(), after: AFTER.into() });
         Some(Arc::new(MockCaptured { selected: self.selected, surrounding }))
     }
 }
 
 struct MockCaptured {
     selected: bool,
-    surrounding: Surrounding,
+    surrounding: Option<Surrounding>,
 }
 
 impl CapturedSelection for MockCaptured {
@@ -41,7 +41,7 @@ impl CapturedSelection for MockCaptured {
     }
 
     fn surrounding(&self) -> Option<&Surrounding> {
-        Some(&self.surrounding)
+        self.surrounding.as_ref()
     }
 
     fn editable(&self) -> bool {
