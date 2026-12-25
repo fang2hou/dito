@@ -5,7 +5,8 @@ use gpui_kit::*;
 
 use crate::assets::Ic;
 use crate::settings::Ctx;
-use crate::ui::{self, BtnKind, BtnSize, TestState, cbk, text};
+use crate::theme::Palette;
+use crate::ui::{self, BtnKind, BtnSize, Cb, TestState, cbk, text};
 
 use super::step_page::StepPage;
 use super::tier::TIERS;
@@ -185,7 +186,7 @@ pub(super) fn provider(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>) ->
                 None,
                 cbk(cx, |this: &mut Onboarding, w, cx| this.open_connection_settings(w, cx)),
             ))
-            .child(test_control(w, c, cx, ready)),
+            .child(test_control(c, &w.test, ready, cbk(cx, |this: &mut Onboarding, _, cx| this.run_test(cx)))),
     );
     if let TestState::Failed(message) = &w.test {
         form = form.child(text(ui::error_line(c.lang, message), 12., FontWeight::NORMAL, p.text));
@@ -194,41 +195,40 @@ pub(super) fn provider(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>) ->
 }
 
 fn cloud_asr_tiles(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>) -> Div {
-    let p = &c.p;
-    let mut row = div().w_full().flex().gap(px(10.));
     let configurations = w.st.cfg.get().asr.cloud_asr.clone().unwrap_or_default().items;
-    for configuration in &configurations {
-        let on = configuration.id == w.cloud_asr_id;
-        let id = SharedString::from(configuration.id.clone());
-        let card_id = ElementId::from((ElementId::from("wizard-cloud-asr"), id.clone()));
-        let ring_id = ElementId::from((ElementId::from("wizard-cloud-asr-ring"), id.clone()));
-        row = row.child(
-            div()
-                .id(card_id.clone())
-                .flex_1()
-                .h(px(48.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(14.))
-                .cursor_pointer()
-                .bg(if on { p.accent_soft } else { p.card })
-                .relative()
-                .border_1()
-                .border_color(ui::transparent())
-                .on_hover(ui::hover_tracker(card_id.clone()))
-                .child(ui::hover_fill_if(&card_id, Some(14.), ui::hex_alpha(p.seg, 0.6), !on))
-                .child(ui::ring_overlay(ring_id, on, 14., p.border_strong, p.accent))
-                .on_click(cx.listener(move |this, _, window, cx| this.select_cloud_asr(&id, window, cx)))
-                .child(ui::choice_label(&card_id, p, configuration.name.clone().into(), 13., on)),
-        );
-    }
-    row
+    let tiles = configurations.iter().map(|configuration| {
+        let id = configuration.id.clone();
+        provider_tile("wizard-cloud-asr", &c.p, &id, &configuration.name, id == w.cloud_asr_id)
+            .on_click(cx.listener(move |this, _, window, cx| this.select_cloud_asr(&id, window, cx)))
+    });
+    div().w_full().flex().gap(px(12.)).children(tiles)
 }
 
-fn test_control(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>, ready: bool) -> AnyElement {
+pub(super) fn provider_tile(group: &'static str, p: &Palette, id: &str, name: &str, on: bool) -> Stateful<Div> {
+    let card_id = ElementId::from((ElementId::from(group), SharedString::from(id.to_owned())));
+    let ring_id = ElementId::from((card_id.clone(), "ring"));
+    div()
+        .id(card_id.clone())
+        .flex_1()
+        .h(px(52.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(14.))
+        .cursor_pointer()
+        .bg(if on { p.accent_soft } else { p.card })
+        .relative()
+        .border_1()
+        .border_color(ui::transparent())
+        .on_hover(ui::hover_tracker(card_id.clone()))
+        .child(ui::hover_fill_if(&card_id, Some(14.), ui::hex_alpha(p.seg, 0.6), !on))
+        .child(ui::ring_overlay(ring_id, on, 14., p.border_strong, p.accent))
+        .child(ui::choice_label(&card_id, p, name.to_owned().into(), 14., on))
+}
+
+pub(super) fn test_control(c: &Ctx, state: &TestState, ready: bool, on_test: Cb) -> AnyElement {
     let p = &c.p;
-    match &w.test {
+    match state {
         TestState::Ok(_) => div()
             .h(px(36.))
             .px(px(16.))
@@ -241,15 +241,8 @@ fn test_control(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>, ready: bo
             .child(text(c.t(Tr::ModelsConnected), 13., FontWeight::MEDIUM, p.success_text))
             .into_any_element(),
         TestState::Running => text(c.t(Tr::ModelsChecking), 13., FontWeight::MEDIUM, p.muted).into_any_element(),
-        _ if ready => ui::button(
-            "wizard-test",
-            p,
-            &c.t(Tr::ModelsTestConnection),
-            BtnKind::Secondary,
-            None,
-            cbk(cx, |this: &mut Onboarding, _, cx| this.run_test(cx)),
-        )
-        .into_any_element(),
+        _ if ready => ui::button("wizard-test", p, &c.t(Tr::ModelsTestConnection), BtnKind::Secondary, None, on_test)
+            .into_any_element(),
         _ => div()
             .h(px(36.))
             .px(px(18.))

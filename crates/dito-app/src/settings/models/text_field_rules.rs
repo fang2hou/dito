@@ -68,7 +68,7 @@ pub(super) fn show_extra(extra: &Map<String, Value>) -> String {
 
 /// One per place in the form, not one per template: the template only decides the labels and the placeholders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CloudTextField {
+pub(crate) enum CloudTextField {
     Name,
     Address,
     Model,
@@ -110,7 +110,7 @@ impl CloudTextField {
     }
 
     /// What the form shows of this setting of `config`. The key is not part of it.
-    pub(super) fn show(self, config: &CloudTextConfiguration) -> String {
+    pub(crate) fn show(self, config: &CloudTextConfiguration) -> String {
         match self {
             Self::Name => config.name.clone(),
             Self::Address => config.target.address().to_owned(),
@@ -126,7 +126,7 @@ impl CloudTextField {
 
     /// `false` when it is not [accepted](Self::accepts), and then `config` is as it was. The key lives in the Keychain,
     /// so there is nothing to put.
-    pub(super) fn apply(self, config: &mut CloudTextConfiguration, text: &str) -> bool {
+    pub(crate) fn apply(self, config: &mut CloudTextConfiguration, text: &str) -> bool {
         if !self.accepts(text) {
             return false;
         }

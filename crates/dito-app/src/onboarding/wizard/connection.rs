@@ -1,5 +1,5 @@
 use dito_core::config::{CloudAsrConfiguration, CloudAsrConfigurations};
-use dito_core::secrets::{Role, asr_account};
+use dito_core::secrets::asr_account;
 use gpui_kit::*;
 
 use crate::services;
@@ -41,6 +41,8 @@ impl Onboarding {
     pub(in crate::onboarding) fn invalidate_test(&mut self) {
         self.reqs.bump();
         self.test = TestState::Idle;
+        // The text model may use the address and key of speech recognition.
+        self.text.invalidate_test();
     }
 
     /// A step change makes any in-flight connection test stale: entering, leaving or restarting a step supersedes the
@@ -51,6 +53,7 @@ impl Onboarding {
         if matches!(self.test, TestState::Running) {
             self.test = TestState::Idle;
         }
+        self.text.supersede_pending_test();
     }
 
     pub(in crate::onboarding) fn select_cloud_asr(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,7 +170,7 @@ impl Onboarding {
         cx.notify();
         let st = self.st.clone();
         cx.spawn(async move |this, cx| {
-            let r = services::test_connection(st, Role::Asr).await;
+            let r = services::test_cloud_speech(st).await;
             let _ = this.update(cx, |t, cx| {
                 // A newer request or a step change has superseded this one; its result must not overwrite
                 // the current step's request or state.

@@ -18,4 +18,6 @@ mod text_field_rules;
 #[cfg(feature = "screenshots")]
 pub use probe::ModelsProbe;
 
+pub(crate) use cloud_text_form::{AwsProfileSelect, address_label, aws_profile_names, model_label, placeholder};
 pub use page::{ModalChanged, ModelsPage};
+pub(crate) use text_field_rules::CloudTextField;
