@@ -50,8 +50,8 @@ pub struct Onboarding {
     key_lookups: ui::Requests,
     pub(super) test: TestState,
     pub(super) text: TextModelStep,
-    /// The text model source and polish switch of the engine route not taken, put back when the user changes route.
-    other_route: Option<(Source, bool)>,
+    /// The polish switch before and after the last Continue or Skip of the text model page.
+    polishing_change: Option<(bool, bool)>,
     /// Generation of the connection-test request whose result may still land.
     pub(super) reqs: ui::Requests,
     pub(super) perms: [Status; 3],
@@ -107,8 +107,6 @@ impl Onboarding {
         Self::watch_try_progress(&st, cx);
 
         let starting = starting_cloud_asr(&configurations);
-        // A first setup left on the cloud route may have turned polishing off without the user asking for it.
-        let left_on_cloud = !cfg.onboarded && cfg.asr.source == Source::Provider;
         let mut this = Self {
             mode: cfg.general.record_mode,
             local: cfg.asr.source == Source::Local,
@@ -121,7 +119,7 @@ impl Onboarding {
             key_lookups: ui::Requests::default(),
             test: TestState::Idle,
             text: TextModelStep::new(window, cx),
-            other_route: left_on_cloud.then_some((Source::Local, true)),
+            polishing_change: None,
             reqs: ui::Requests::default(),
             perms: PERMS.map(permissions::status),
             permission_poll: None,
@@ -211,8 +209,15 @@ impl Onboarding {
                 services::save_config(&self.st, |c| c.general.record_mode = mode);
             }
             Step::Engine => {
-                let st = self.st.clone();
-                services::save_config(&st, |c| self.take_route(c));
+                // The cloud route is saved by the text model page, so leaving before that changes nothing.
+                if self.local {
+                    let st = self.st.clone();
+                    services::save_config(&st, |c| {
+                        c.asr.source = Source::Local;
+                        c.text_model.source = Source::Local;
+                        c.polish.enabled = self.take_polishing_before(c);
+                    });
+                }
             }
             Step::Prepare => {
                 if self.local {
@@ -260,11 +265,14 @@ impl Onboarding {
         }
     }
 
-    pub(super) fn back(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slide.is_some() {
             return;
         }
         if let Some(prev) = self.step.prev(self.local) {
+            if prev == Step::TextModel {
+                self.open_text_model(window, cx);
+            }
             self.go(prev, cx);
         }
     }
@@ -277,31 +285,16 @@ impl Onboarding {
         can_continue(self.step, self.local, models_installed, matches!(test, TestState::Ok(_)), self.tried_ok)
     }
 
-    /// On the cloud route polishing goes off while the text model in use cannot run, so that leaving before the text
-    /// model page is done does not leave every polish failing.
-    fn take_route(&mut self, c: &mut Config) {
-        let source = if self.local { Source::Local } else { Source::Provider };
-        if c.asr.source != source {
-            let left = (c.text_model.source, c.polish.enabled);
-            if let Some((text_source, polish)) = self.other_route.replace(left) {
-                c.text_model.source = text_source;
-                c.polish.enabled = polish;
-            }
-            c.asr.source = source;
-        }
-        if self.local {
-            c.text_model.source = Source::Local;
-        } else if !self.text_model_can_run(c) {
-            c.polish.enabled = false;
-        }
+    fn set_polishing(&mut self, c: &mut Config, on: bool) {
+        self.polishing_change = Some((self.take_polishing_before(c), on));
+        c.polish.enabled = on;
     }
 
-    fn text_model_can_run(&self, c: &Config) -> bool {
-        match c.text_model.source {
-            Source::Local => self.st.models.is_installed(&c.text_model.local_model),
-            Source::Provider => c.text_model.active_text().is_some_and(|active| {
-                !active.target.address().trim().is_empty() && !active.target.model().trim().is_empty()
-            }),
+    /// The switch as it was before the text model page moved it. A switch moved by hand since then stays.
+    fn take_polishing_before(&mut self, c: &Config) -> bool {
+        match self.polishing_change.take() {
+            Some((before, after)) if c.polish.enabled == after => before,
+            _ => c.polish.enabled,
         }
     }
 }

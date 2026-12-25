@@ -75,7 +75,7 @@ impl Rig {
     }
 
     fn back(&mut self) {
-        self.update(|wizard, _, cx| wizard.back(cx));
+        self.update(|wizard, window, cx| wizard.back(window, cx));
     }
 
     fn skip(&mut self) {
@@ -128,7 +128,7 @@ impl Rig {
 
     /// Runs the connection test and waits for its result.
     fn test(&mut self) -> TestState {
-        self.update(|wizard, _, cx| wizard.run_text_test(cx));
+        self.update(|wizard, window, cx| wizard.run_text_test(window, cx));
         wait_until("the connection test ends", || self.update(|w, _, _| w.text.test != TestState::Running));
         self.update(|wizard, _, _| wizard.text.test.clone())
     }
@@ -152,6 +152,48 @@ impl Rig {
 
     fn stored_key(&self, account: &str) -> Option<String> {
         self.app.st.secrets.get(account).unwrap()
+    }
+
+    /// What the engine step decides: where speech and text run, and whether text is polished.
+    fn route(&self) -> (Source, Source, bool) {
+        let cfg = self.cfg();
+        (cfg.asr.source, cfg.text_model.source, cfg.polish.enabled)
+    }
+
+    /// Back from the page after the text model page to the engine step.
+    fn back_to_engine(&mut self) {
+        while self.step() != Step::Engine {
+            self.back();
+        }
+    }
+
+    /// The mock server under another name, so another server to the app.
+    fn other_server(&self) -> String {
+        self.base_url().replace("127.0.0.1", "localhost")
+    }
+
+    /// Moves the text address, which is that of speech recognition, to another server. Neither a test nor Continue may
+    /// then use the speech key, which nobody typed for that server.
+    fn check_the_speech_key_stays_behind(&mut self) {
+        let speech_address = self.base_url();
+        let other = self.other_server();
+        self.enter(CloudTextField::Address, &other);
+        assert_eq!(self.shown().3, "", "the key field is empty");
+        assert_eq!(self.stored_key("polish.compat").as_deref(), Some(SPEECH_KEY), "nothing is saved by an edit");
+        self.enter(CloudTextField::Address, &speech_address);
+        wait_until("the key is back with its address", || self.shown().3 == saved_key::MASK);
+
+        self.enter(CloudTextField::Address, &other);
+        let before = self.chats().len();
+        assert!(matches!(self.test(), TestState::Ok(_)));
+        let sent = self.chats().split_off(before);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(authorization(&sent[0]).filter(|value| value.contains(SPEECH_KEY)), None);
+        self.next();
+        assert_eq!(self.cfg().text_model.active_text().unwrap().target.address(), other);
+        assert_eq!(self.stored_key("polish.compat"), None);
+        assert!(self.polish().unwrap().is_ok());
+        assert_eq!(authorization(self.chats().last().unwrap()).filter(|value| value.contains(SPEECH_KEY)), None);
     }
 
     fn server(&self) -> &MockServer {
@@ -198,6 +240,12 @@ fn working_text_model(c: &mut Config) {
     let azure = c.text_model.text_configurations_mut(c.general.lang()).active_mut().unwrap();
     *azure.target.address_mut() = "https://mine.example/".into();
     *azure.target.model_mut() = "my-model".into();
+}
+
+/// A user of the cloud setup before it had a text model page: polishing is on with a local model never downloaded.
+fn speech_only_cloud(c: &mut Config) {
+    c.onboarded = true;
+    c.asr.source = Source::Provider;
 }
 
 #[test]
@@ -320,43 +368,6 @@ fn a_text_model_in_use_is_shown_and_survives_leaving_the_page() {
 }
 
 #[test]
-fn leaving_the_cloud_route_midway_never_leaves_polishing_on_without_a_model() {
-    let mut rig = Rig::new(|_| {});
-    rig.open_page("qwen_asr", &rig.base_url());
-    rig.enter(CloudTextField::Model, "text-a");
-    rig.reopen();
-    assert!(!rig.cfg().polish.enabled);
-    assert!(rig.polish().is_none());
-
-    rig.choose(true);
-    let cfg = rig.cfg();
-    assert_eq!((cfg.asr.source, cfg.text_model.source), (Source::Local, Source::Local));
-    assert!(cfg.polish.enabled, "the local route sets up as if the cloud was never chosen");
-}
-
-#[test]
-fn changing_the_route_puts_back_what_the_other_one_had() {
-    let mut rig = Rig::new(working_text_model);
-    let before = rig.cfg();
-    rig.choose(true);
-    assert_eq!((rig.cfg().text_model.source, rig.cfg().polish.enabled), (Source::Local, true));
-    rig.back();
-    rig.choose(false);
-    assert_eq!(rig.cfg().text_model, before.text_model);
-    assert!(rig.cfg().polish.enabled);
-
-    let mut rig = Rig::new(|_| {});
-    rig.open_page("qwen_asr", &rig.base_url());
-    rig.skip();
-    for _ in 0..3 {
-        rig.back();
-    }
-    assert_eq!(rig.step(), Step::Engine);
-    rig.choose(true);
-    assert!(rig.cfg().polish.enabled, "Skip belongs to the cloud route");
-}
-
-#[test]
 fn the_local_route_keeps_the_polish_switch_as_the_user_left_it() {
     let mut rig = Rig::new(|c| c.polish.enabled = false);
     rig.choose(true);
@@ -370,7 +381,7 @@ fn a_test_that_ends_after_the_page_was_left_changes_nothing() {
     rig.server().behavior(|b| b.latency = Duration::from_millis(200));
     rig.open_page("qwen_asr", &rig.base_url());
     rig.enter(CloudTextField::Model, "text-a");
-    rig.update(|wizard, _, cx| wizard.run_text_test(cx));
+    rig.update(|wizard, window, cx| wizard.run_text_test(window, cx));
     wait_until("the request arrived", || {
         rig.app.cx.run_until_parked();
         rig.chats().len() == 1
@@ -405,21 +416,6 @@ fn another_speech_service_replaces_what_the_first_one_filled_in() {
 }
 
 #[test]
-fn skip_after_a_connected_model_turns_polishing_off() {
-    let mut rig = Rig::new(|_| {});
-    rig.open_page("qwen_asr", &rig.base_url());
-    rig.enter(CloudTextField::Model, "text-a");
-    assert!(matches!(rig.test(), TestState::Ok(_)));
-    rig.next();
-    rig.back();
-    assert!(rig.update(|wizard, _, cx| wizard.can_next(cx)), "the result still stands");
-    rig.enter(CloudTextField::Model, "text-b");
-    rig.skip();
-    assert!(rig.polish().is_none());
-    assert_eq!(rig.cfg().text_model.label(), "compat:text-b");
-}
-
-#[test]
 fn a_configuration_changed_in_settings_meanwhile_is_shown_instead_of_overwritten() {
     let mut rig = Rig::new(|_| {});
     rig.open_page("qwen_asr", &rig.base_url());
@@ -437,4 +433,214 @@ fn a_configuration_changed_in_settings_meanwhile_is_shown_instead_of_overwritten
     let cfg = rig.cfg();
     assert_eq!(cfg.text_model.active_text().unwrap().target.address(), "https://mine.example/v1");
     assert!(!cfg.polish.enabled);
+}
+
+#[test]
+fn after_continue_the_speech_key_does_not_follow_the_address_to_another_server() {
+    let mut rig = Rig::new(|_| {});
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    rig.next();
+    rig.back();
+    rig.check_the_speech_key_stays_behind();
+}
+
+#[test]
+fn after_skip_the_speech_key_does_not_follow_the_address_to_another_server() {
+    let mut rig = Rig::new(|_| {});
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    rig.skip();
+    let secrets = rig.app.st.secrets.clone();
+    wait_until("the key is kept with the configuration", || secrets.has("polish.compat"));
+    rig.back();
+    rig.check_the_speech_key_stays_behind();
+}
+
+#[test]
+fn in_a_second_setup_the_speech_key_does_not_follow_the_address_to_another_server() {
+    let mut rig = Rig::new(|_| {});
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    rig.next();
+    services::save_config(&rig.app.st, |c| c.onboarded = true);
+    rig.reopen();
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.check_the_speech_key_stays_behind();
+}
+
+#[test]
+fn skip_after_continue_keeps_the_connected_model_and_its_key() {
+    let mut rig = Rig::new(|_| {});
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    rig.next();
+    rig.back();
+    assert!(rig.update(|wizard, _, cx| wizard.can_next(cx)), "the result still stands");
+    rig.enter(CloudTextField::Address, "https://other.example/v1");
+    rig.enter(CloudTextField::Model, "text-b");
+    rig.skip();
+    assert!(rig.polish().is_none());
+    let cfg = rig.cfg();
+    assert_eq!(cfg.text_model.active_text().unwrap().target.address(), rig.base_url());
+    assert_eq!(cfg.text_model.label(), "compat:text-a");
+    assert_eq!(rig.stored_key("polish.compat").as_deref(), Some(SPEECH_KEY));
+}
+
+#[test]
+fn skip_never_overwrites_a_model_that_works() {
+    let mut rig = Rig::new(working_text_model);
+    rig.app.st.secrets.set("polish.azure", "sk-mine").unwrap();
+    let before = rig.cfg();
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Address, "https://typo");
+    rig.enter(CloudTextField::Key, "sk-typed");
+    rig.skip();
+    assert_eq!(rig.cfg().text_model, before.text_model);
+    assert_eq!(rig.stored_key("polish.azure").as_deref(), Some("sk-mine"));
+    assert!(!rig.cfg().polish.enabled);
+}
+
+#[test]
+fn skip_leaves_no_older_key_with_the_address_it_saves() {
+    let mut rig = Rig::new(|_| {});
+    rig.app.st.secrets.set("polish.compat", "sk-older").unwrap();
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.app.st.secrets.delete("asr.qwen_asr").unwrap();
+    rig.enter(CloudTextField::Model, "text-a");
+    rig.skip();
+    assert_eq!(rig.cfg().text_model.active_text().unwrap().target.address(), rig.base_url());
+    assert_eq!(rig.stored_key("polish.compat"), None);
+}
+
+#[test]
+fn a_key_typed_here_does_not_replace_a_newer_one_after_it_was_saved() {
+    let mut rig = Rig::new(|_| {});
+    rig.open_page("openrouter", "https://relay.example/api/v1");
+    rig.select("compat");
+    rig.enter(CloudTextField::Address, &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    rig.enter(CloudTextField::Key, "sk-first");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    rig.next();
+    assert_eq!(rig.stored_key("polish.compat").as_deref(), Some("sk-first"));
+    services::try_store_secret(&rig.app.st, "polish.compat", "sk-newer").unwrap();
+    rig.back();
+    wait_until("the mask shows", || rig.shown().3 == saved_key::MASK);
+    rig.enter(CloudTextField::Model, "text-b");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    assert_eq!(authorization(rig.chats().last().unwrap()), Some("Bearer sk-newer"));
+    rig.next();
+    assert_eq!(rig.stored_key("polish.compat").as_deref(), Some("sk-newer"));
+}
+
+#[test]
+fn leaving_the_cloud_route_midway_changes_nothing() {
+    type Edit = fn(&mut Config);
+    let cases: [(&str, Edit); 5] = [
+        ("first setup", |_| {}),
+        ("first setup, polishing off by hand", |c| c.polish.enabled = false),
+        ("cloud speech without a text model", speech_only_cloud),
+        ("local setup done, its text model not on disk", |c| c.onboarded = true),
+        ("cloud text model that works", working_text_model),
+    ];
+    for (case, edit) in cases {
+        let mut rig = Rig::new(edit);
+        let (before, polishing) = (rig.route(), rig.cfg().polish.enabled);
+        rig.choose(false);
+        assert_eq!(rig.route(), before, "{case}: the engine step");
+        rig.back();
+        rig.open_page("qwen_asr", &rig.base_url());
+        rig.enter(CloudTextField::Model, "text-a");
+        assert_eq!(rig.route(), before, "{case}: the text model page");
+        rig.back_to_engine();
+        rig.choose(true);
+        assert_eq!(rig.route(), (Source::Local, Source::Local, polishing), "{case}: local in the same window");
+
+        let mut rig = Rig::new(edit);
+        rig.open_page("qwen_asr", &rig.base_url());
+        rig.reopen();
+        assert_eq!(rig.route(), before, "{case}: the window closed");
+        rig.choose(true);
+        assert_eq!(rig.route(), (Source::Local, Source::Local, polishing), "{case}: local in the next window");
+    }
+}
+
+#[test]
+fn going_to_local_after_the_text_page_puts_polishing_back() {
+    for polishing in [true, false] {
+        for connects in [true, false] {
+            let mut rig = Rig::new(|c| c.polish.enabled = polishing);
+            rig.open_page("qwen_asr", &rig.base_url());
+            rig.enter(CloudTextField::Model, "text-a");
+            rig.skip();
+            rig.back();
+            if connects {
+                assert!(matches!(rig.test(), TestState::Ok(_)));
+                rig.next();
+            } else {
+                rig.skip();
+            }
+            assert_eq!((rig.cfg().asr.source, rig.cfg().polish.enabled), (Source::Provider, connects));
+            rig.back_to_engine();
+            rig.choose(true);
+            assert_eq!(rig.route(), (Source::Local, Source::Local, polishing), "connected: {connects}");
+        }
+    }
+}
+
+#[test]
+fn going_to_local_keeps_a_polish_switch_moved_by_hand_after_skip() {
+    let mut rig = Rig::new(|c| c.polish.enabled = false);
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.skip();
+    services::save_config(&rig.app.st, |c| c.polish.enabled = true);
+    rig.back_to_engine();
+    rig.choose(true);
+    assert!(rig.cfg().polish.enabled);
+}
+
+#[test]
+fn a_test_uses_no_key_that_settings_gave_another_server_meanwhile() {
+    let mut rig = Rig::new(|_| {});
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    services::save_config(&rig.app.st, |c| {
+        let speech = c.asr.cloud_asr.as_mut().unwrap().active_mut().unwrap();
+        speech["connection"]["base_url"] = "https://speech.example/v1".into();
+    });
+    services::try_store_secret(&rig.app.st, "asr.qwen_asr", "sk-of-speech-example").unwrap();
+    assert_eq!(rig.test(), TestState::Idle);
+    assert_eq!(rig.chats().len(), 0);
+    assert_eq!(rig.shown().1, "https://speech.example/v1", "the page shows the service as it is now");
+}
+
+#[test]
+fn a_key_for_another_server_is_not_kept_when_the_address_cannot_be_saved() {
+    let mut rig = Rig::new(|c| {
+        let list = c.text_model.text_configurations_mut(c.general.lang());
+        list.select("compat");
+        *list.active_mut().unwrap().target.address_mut() = "https://mine.example/v1".into();
+    });
+    rig.app.st.secrets.set("polish.compat", "sk-mine").unwrap();
+    rig.open_page("qwen_asr", &rig.base_url());
+    rig.enter(CloudTextField::Address, &rig.base_url());
+    rig.enter(CloudTextField::Model, "text-a");
+    rig.enter(CloudTextField::Key, "sk-typed");
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    let (text_model, route) = (rig.cfg().text_model, rig.route());
+    let blocker = rig.app.st.cfg.path().with_extension("toml.tmp");
+    std::fs::create_dir_all(&blocker).unwrap();
+    rig.next();
+    assert_eq!(rig.step(), Step::TextModel);
+    assert_eq!((rig.cfg().text_model, rig.route()), (text_model, route));
+    assert_eq!(rig.stored_key("polish.compat"), None);
+
+    std::fs::remove_dir(blocker).unwrap();
+    assert!(matches!(rig.test(), TestState::Ok(_)));
+    rig.next();
+    assert_eq!(rig.stored_key("polish.compat").as_deref(), Some("sk-typed"), "a second Continue saves both");
 }

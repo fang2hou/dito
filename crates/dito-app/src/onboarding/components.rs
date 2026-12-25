@@ -219,7 +219,7 @@ pub(super) fn footer(
                 BtnSize::Large,
                 Some(Ic::ArrowLeft),
                 None,
-                cbk(cx, |this: &mut Onboarding, _, cx| this.back(cx)),
+                cbk(cx, |this: &mut Onboarding, window, cx| this.back(window, cx)),
             ))
         })
         .child(

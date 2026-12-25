@@ -4,8 +4,7 @@
 use std::collections::HashMap;
 
 use dito_core::config::{
-    CloudAsrConfiguration, CloudTextConfiguration, CloudTextConfigurations, CloudTextTarget, CloudTextTemplate, Config,
-    Source,
+    CloudTextConfiguration, CloudTextConfigurations, CloudTextTarget, CloudTextTemplate, Config, Source,
 };
 use dito_core::provider::TestOutcome;
 use dito_core::provider::configured_asr::{same_server, text_base_url};
@@ -13,7 +12,7 @@ use dito_core::secrets::SecretError;
 use gpui_kit::*;
 
 use crate::services;
-use crate::settings::models::{CloudTextField, placeholder};
+use crate::settings::models::{CloudTextField, aws_profile_names, placeholder};
 use crate::settings::saved_key;
 use crate::ui::{self, InputEvent, InputState, TestState};
 
@@ -29,9 +28,17 @@ struct SpeechService {
 }
 
 impl SpeechService {
-    fn of(configuration: Option<&CloudAsrConfiguration>) -> Option<Self> {
-        let configuration = configuration?;
+    fn of(cfg: &Config) -> Option<Self> {
+        let configurations = cfg.asr.cloud_asr.clone().unwrap_or_default();
+        let configuration = starting_cloud_asr(&configurations)?;
         Some(Self { base_url: text_base_url(&configuration.config)?, account: configuration.account() })
+    }
+
+    /// Reading its key can take a while: it may go to the text configuration `id` only if neither moved since.
+    fn still_serves(&self, cfg: &Config, id: &str) -> bool {
+        let text = cfg.text_model.cloud_text.as_ref().and_then(|list| list.get(id));
+        Self::of(cfg).as_ref() == Some(self)
+            && text.is_some_and(|text| same_server(&self.base_url, text.target.address()))
     }
 }
 
@@ -117,6 +124,13 @@ impl TextModelStep {
         }
     }
 
+    /// The address shown when the page was filled in.
+    fn loaded_address(&self) -> &str {
+        let loaded = self.loaded.as_ref().and_then(|loaded| loaded.get(&self.draft.selected));
+        loaded.map(|item| item.target.address()).unwrap_or_default()
+    }
+
+    /// A stored key belongs to the server it was stored for, so an address on another one starts without a key.
     fn key_source(&self) -> Key {
         let Some(shown) = self.draft.active() else { return Key::None };
         if shown.target.template() == CloudTextTemplate::Bedrock {
@@ -127,8 +141,14 @@ impl TextModelStep {
         }
         match &self.speech {
             Some(speech) if self.reuses_speech() => Key::Speech(speech.account.clone()),
-            _ => Key::Stored(shown.account()),
+            _ if self.is_on_loaded_server(shown) => Key::Stored(shown.account()),
+            _ => Key::Typed(String::new()),
         }
+    }
+
+    fn is_on_loaded_server(&self, shown: &CloudTextConfiguration) -> bool {
+        let (loaded, address) = (self.loaded_address(), shown.target.address());
+        address == loaded || same_server(loaded, address)
     }
 
     /// Follows the saved configurations and the speech service. What was typed stays when neither changed.
@@ -177,11 +197,24 @@ impl TextModelStep {
         self.reused = Some(id);
     }
 
-    /// Another window may have changed or deleted the configuration shown.
-    fn still_as_loaded(&self, saved: &CloudTextConfigurations) -> bool {
+    /// Another window may have changed or deleted the configuration shown, or the speech service it uses.
+    fn is_current(&self, cfg: &Config) -> bool {
         let id = &self.draft.selected;
         let loaded = self.loaded.as_ref().and_then(|loaded| loaded.get(id)).map(|item| &item.target);
-        loaded.is_some() && saved.get(id).map(|item| &item.target) == loaded
+        loaded.is_some()
+            && saved_configurations(cfg).get(id).map(|item| &item.target) == loaded
+            && (!self.reuses_speech() || SpeechService::of(cfg) == self.speech)
+    }
+
+    /// What was typed for `shown` is saved now, so its key is a stored one from here on.
+    fn note_saved(&mut self, shown: &CloudTextConfiguration, saved: &CloudTextConfigurations) {
+        self.typed_keys.remove(&shown.id);
+        if let Some(loaded) = &mut self.loaded {
+            loaded.selected.clone_from(&saved.selected);
+            if let Some(item) = loaded.get_mut(&shown.id) {
+                item.target = shown.target.clone();
+            }
+        }
     }
 }
 
@@ -195,20 +228,11 @@ fn failed(error: SecretError) -> TestState {
 }
 
 impl Onboarding {
-    /// Coming from speech recognition, whose service may have changed since the last time.
+    /// The speech service and the saved configurations may have changed since the last time.
     pub(super) fn open_text_model(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = self.st.cfg.get();
-        let speech = SpeechService::of(starting_cloud_asr(&cfg.asr.cloud_asr.clone().unwrap_or_default()));
-        self.text.follow(saved_configurations(&cfg), speech);
-        self.text.aws_profiles = services::aws_profiles();
-        for item in &self.text.draft.items {
-            if let CloudTextTarget::Bedrock { profile, .. } = &item.target
-                && !profile.is_empty()
-                && !self.text.aws_profiles.contains(profile)
-            {
-                self.text.aws_profiles.push(profile.clone());
-            }
-        }
+        self.text.follow(saved_configurations(&cfg), SpeechService::of(&cfg));
+        self.text.aws_profiles = aws_profile_names(&self.text.draft);
         self.fill_text_fields(window, cx);
     }
 
@@ -272,7 +296,6 @@ impl Onboarding {
         cx.notify();
     }
 
-    /// The speech key stays only while the address is on its server.
     fn text_model_edited(&mut self, field: CloudTextField, window: &mut Window, cx: &mut Context<Self>) {
         let input = match field {
             CloudTextField::Address => &self.text.address,
@@ -294,19 +317,28 @@ impl Onboarding {
             self.text.typed_keys.insert(self.text.draft.selected.clone(), typed);
             return;
         }
+        let had_saved_key = !matches!(self.text.key_source(), Key::Typed(_));
         if let Some(shown) = self.text.draft.active_mut() {
             field.apply(shown, &value);
         }
-        if field == CloudTextField::Address
-            && self.text.reuses_speech()
+        if field != CloudTextField::Address {
+            return;
+        }
+        if self.text.reuses_speech()
             && self.text.speech.as_ref().is_some_and(|speech| !same_server(&speech.base_url, &value))
         {
             self.text.reused = None;
+        }
+        if had_saved_key == matches!(self.text.key_source(), Key::Typed(_)) {
             self.show_text_key(window, cx);
         }
     }
 
-    pub(in crate::onboarding) fn run_text_test(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::onboarding) fn run_text_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.text.is_current(&self.st.cfg.get()) {
+            self.open_text_model(window, cx);
+            return;
+        }
         let Some(draft) = self.text.draft.active().cloned() else { return };
         self.text.invalidate_test();
         let request = self.text.test_requests.begin();
@@ -337,71 +369,114 @@ impl Onboarding {
         .detach();
     }
 
-    /// Continue: the tested model becomes the text model in use, and polishing is on. `false` when it could not be
-    /// saved; the page then stays.
+    /// Continue: the cloud route is saved, with the tested model as the text model in use and polishing on. `false`
+    /// when it could not be saved; the page then stays.
     pub(super) fn connect_text_model(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !matches!(self.text.test, TestState::Ok(_)) {
             return false;
         }
-        if !self.text.still_as_loaded(&saved_configurations(&self.st.cfg.get())) {
+        if !self.text.is_current(&self.st.cfg.get()) {
             self.open_text_model(window, cx);
             return false;
         }
         let Some(shown) = self.text.draft.active().cloned() else { return false };
-        if matches!(self.text.key_source(), Key::Typed(_) | Key::Speech(_))
-            && let Err(error) = services::try_store_secret(&self.st, &shown.account(), &self.text.tested_key)
+        let stores_key = matches!(self.text.key_source(), Key::Typed(_) | Key::Speech(_));
+        if stores_key && let Err(error) = services::try_store_secret(&self.st, &shown.account(), &self.text.tested_key)
         {
             self.text.test = failed(error);
             cx.notify();
             return false;
         }
-        let saved = services::try_save_config(&self.st, |c| {
+        let st = self.st.clone();
+        let saved = services::try_save_config(&st, |c| {
             let list = c.text_model.text_configurations_mut(c.general.lang());
             list.select(&shown.id);
             if let Some(item) = list.active_mut() {
-                item.target = shown.target;
+                item.target = shown.target.clone();
             }
+            c.asr.source = Source::Provider;
             c.text_model.source = Source::Provider;
-            c.polish.enabled = true;
+            self.set_polishing(c, true);
         });
         if let Err(error) = saved {
+            // The address before is still the saved one, and the key is not for its server.
+            if stores_key && !self.text.is_on_loaded_server(&shown) {
+                let _ = services::try_store_secret(&self.st, &shown.account(), "");
+            }
             self.text.test = TestState::Failed(error.to_string());
             cx.notify();
             return false;
         }
-        self.text.loaded = Some(saved_configurations(&self.st.cfg.get()));
+        self.text.note_saved(&shown, &saved_configurations(&self.st.cfg.get()));
         true
     }
 
-    /// Skip: polishing goes off. What was typed stays in its configuration, untested, so a text model that has an
-    /// address stays the one in use for everything else.
+    /// Skip: the cloud route is saved with polishing off. What was typed is untested, so it only goes into a
+    /// configuration that had no address, and a text model that has one stays the one in use for everything else.
     pub(in crate::onboarding) fn skip_text_model(&mut self, cx: &mut Context<Self>) {
         if self.slide.is_some() {
             return;
         }
-        let as_loaded = self.text.still_as_loaded(&saved_configurations(&self.st.cfg.get()));
-        let shown = self.text.draft.active().filter(|_| as_loaded).cloned();
-        if let Some(shown) = &shown {
-            match self.text.key_source() {
-                Key::None | Key::Stored(_) => {}
-                Key::Typed(key) => {
-                    let _ = services::try_store_secret(&self.st, &shown.account(), &key);
+        let fills_empty = self.text.is_current(&self.st.cfg.get()) && self.text.loaded_address().trim().is_empty();
+        let mut speech_account = None;
+        let kept = self.text.draft.active().filter(|_| fills_empty).cloned().filter(|shown| {
+            let key = match self.text.key_source() {
+                Key::None | Key::Stored(_) => return true,
+                Key::Typed(key) => key,
+                Key::Speech(account) => {
+                    speech_account = Some(account);
+                    String::new()
                 }
-                Key::Speech(account) => services::copy_secret(&self.st, account, shown.account()),
-            }
-        }
-        services::save_config(&self.st, |c| {
-            c.polish.enabled = false;
-            let Some(shown) = shown else { return };
+            };
+            services::try_store_secret(&self.st, &shown.account(), &key).is_ok()
+        });
+        let st = self.st.clone();
+        let saved = services::try_save_config(&st, |c| {
+            c.asr.source = Source::Provider;
+            self.set_polishing(c, false);
+            let Some(kept) = &kept else { return };
             let list = c.text_model.text_configurations_mut(c.general.lang());
             if list.active().is_none_or(|active| active.target.address().trim().is_empty()) {
-                list.select(&shown.id);
+                list.select(&kept.id);
             }
-            if let Some(item) = list.get_mut(&shown.id) {
-                item.target = shown.target;
+            if let Some(item) = list.get_mut(&kept.id) {
+                item.target = kept.target.clone();
             }
         });
-        self.text.loaded = Some(saved_configurations(&self.st.cfg.get()));
+        if let (Ok(()), Some(kept)) = (saved, kept) {
+            self.text.note_saved(&kept, &saved_configurations(&self.st.cfg.get()));
+            if let (Some(from), Some(speech)) = (speech_account, self.text.speech.clone()) {
+                let (to, id) = (kept.account(), kept.id);
+                services::copy_secret(&self.st, from, to, move |cfg| speech.still_serves(cfg, &id));
+            }
+        }
         self.go(Step::Try, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Config, SpeechService};
+
+    #[test]
+    fn a_speech_key_read_late_goes_only_to_a_text_address_still_on_its_server() {
+        let mut cfg = Config::default();
+        let speech = cfg.asr.cloud_asr.get_or_insert_default();
+        speech.select("openrouter");
+        speech.active_mut().unwrap()["connection"]["base_url"] = "https://openrouter.ai/api/v1".into();
+        let lang = cfg.general.lang();
+        let text = cfg.text_model.text_configurations_mut(lang).get_mut("compat").unwrap();
+        *text.target.address_mut() = "https://openrouter.ai/api/v1".into();
+        let service = SpeechService::of(&cfg).unwrap();
+        assert!(service.still_serves(&cfg, "compat"));
+
+        let mut text_moved = cfg.clone();
+        let text = text_moved.text_model.text_configurations_mut(lang).get_mut("compat").unwrap();
+        *text.target.address_mut() = "https://other.example/v1".into();
+        assert!(!service.still_serves(&text_moved, "compat"));
+
+        let speech = cfg.asr.cloud_asr.as_mut().unwrap().active_mut().unwrap();
+        speech["connection"]["base_url"] = "https://eu.openrouter.ai/api/v1".into();
+        assert!(!service.still_serves(&cfg, "compat"), "the speech key may be another one now");
     }
 }

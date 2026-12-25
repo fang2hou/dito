@@ -8,7 +8,7 @@ use gpui_kit::*;
 use crate::assets::Ic;
 use crate::onboarding::Onboarding;
 use crate::settings::Ctx;
-use crate::settings::models::{address_label, model_label};
+use crate::settings::models::{AwsProfileSelect, address_label, model_label};
 use crate::ui::{self, TestState, cbk, cbk_idx, text};
 
 use super::prepare::{provider_tile, test_control};
@@ -77,19 +77,15 @@ fn fields(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>, shown: &CloudTe
 }
 
 fn aws_profile_select(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>, current: &str) -> Div {
-    let profiles = &w.text.aws_profiles;
-    if profiles.is_empty() {
-        return ui::select_form_disabled(&c.p, c.t(Tr::ModelsNoProfiles)).h(px(ui::CONTROL_H));
+    AwsProfileSelect {
+        id: "wizard-aws-profile",
+        profiles: &w.text.aws_profiles,
+        current,
+        open: w.text.aws_open,
+        form: false,
     }
-    let options: Vec<SharedString> = profiles.iter().map(|name| name.clone().into()).collect();
-    let selected = profiles.iter().position(|name| name == current).unwrap_or(0);
-    ui::select(
-        "wizard-aws-profile",
-        &c.p,
-        &options,
-        selected,
-        w.text.aws_open,
-        None,
+    .view(
+        c,
         cbk(cx, |this: &mut Onboarding, _, cx| {
             this.text.aws_open = !this.text.aws_open;
             cx.notify();
@@ -113,7 +109,7 @@ fn card_footer(w: &Onboarding, c: &Ctx, cx: &mut Context<Onboarding>, shown: &Cl
     } else {
         div()
     };
-    let on_test = cbk(cx, |this: &mut Onboarding, _, cx| this.run_text_test(cx));
+    let on_test = cbk(cx, |this: &mut Onboarding, window, cx| this.run_text_test(window, cx));
     div()
         .w_full()
         .min_h(px(53.))

@@ -10,7 +10,7 @@ Dictations contain whatever people say at work. The only acceptable place for au
 ## Decision
 
 - API keys live only in the macOS Keychain, never in config files, logs or copied text.
-- Onboarding offers the key of cloud speech recognition for the text model only when the same service is known to run both with one key, and only to the host the user gave it for (`text_base_url`). Moving the text address to another server drops the key. The copy goes from one Keychain account to the other when the user presses Continue or Skip, and the connection test is the only request before that (2026-12-25).
+- Onboarding offers the key of cloud speech recognition for the text model only when the same service is known to run both with one key, and only to the host the user gave it for (`text_base_url`). Moving the text address to another server drops the key, also when it was stored by an earlier Continue, Skip or setup: on this page a stored key only goes to the server of the saved address. The copy goes from one Keychain account to the other when the user presses Continue or Skip, and the connection test is the only request before that (2026-12-25).
 - History, wordbook, audio and models are stored locally.
 - A command run is stored in History with the text it handled: the instruction, the selected or entered text, the result, the router's decision, the tool, the outcome, the time and engine of each step, and any error. It is local, like a dictation, and there is no audio for it.
 - Nothing is sent anywhere except to the providers the user configured; there is no analytics or telemetry.
