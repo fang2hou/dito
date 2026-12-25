@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use dito_core::config::CloudTextConfiguration;
 use dito_core::error::ErrorKind;
 use dito_core::pipeline::{self, PolishJob};
 use dito_core::provider::{TestOutcome, test_text_model, test_transcriber_with_language};
@@ -46,6 +47,20 @@ pub async fn test_asr_draft(
         .spawn(async move {
             match dito_core::provider::configured_asr::ConfiguredAsr::new(config, key) {
                 Ok(engine) => test_transcriber_with_language(&engine, language.code()).await,
+                Err(error) => TestOutcome::Failed { kind: error.kind, message: error.message },
+            }
+        })
+        .await
+        .unwrap_or_else(|error| TestOutcome::Failed { kind: ErrorKind::Other, message: error.to_string() })
+}
+
+/// Uses the draft and its transient key; saved settings stay untouched.
+pub async fn test_text_draft(st: Arc<AppState>, draft: CloudTextConfiguration, key: String) -> TestOutcome {
+    let factory = st.factory.clone();
+    st.rt
+        .spawn(async move {
+            match factory.text_model_for_draft(&draft, key).await {
+                Ok(engine) => test_text_model(engine.as_ref()).await,
                 Err(error) => TestOutcome::Failed { kind: error.kind, message: error.message },
             }
         })

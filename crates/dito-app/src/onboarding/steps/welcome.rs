@@ -42,7 +42,7 @@ pub(in crate::onboarding) fn page(_w: &Onboarding, c: &Ctx, cx: &mut Context<Onb
         BtnSize::Hero,
         None,
         None,
-        cbk(cx, |this: &mut Onboarding, _, cx| this.next(cx)),
+        cbk(cx, |this: &mut Onboarding, window, cx| this.next(window, cx)),
     );
     div()
         .size_full()

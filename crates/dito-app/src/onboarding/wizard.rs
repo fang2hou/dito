@@ -3,7 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dito_core::config::{RecordMode, Source};
+use dito_core::config::{Config, RecordMode, Source};
 use dito_core::i18n::Tr;
 use dito_platform::{Permission, Status, permissions};
 use gpui_kit::*;
@@ -23,10 +23,14 @@ mod prepare;
 #[cfg(feature = "screenshots")]
 mod probe;
 mod render;
+mod text_model;
+#[cfg(all(test, feature = "screenshots"))]
+mod text_model_tests;
 mod watchers;
 
 use connection::{connection_fields, starting_cloud_asr};
 pub(super) use prepare::PreparePhase;
+use text_model::TextModelStep;
 
 pub(super) const PERMS: [Permission; 3] = [Permission::Microphone, Permission::Accessibility, Permission::SystemAudio];
 
@@ -45,6 +49,9 @@ pub struct Onboarding {
     shown_key: String,
     key_lookups: ui::Requests,
     pub(super) test: TestState,
+    pub(super) text: TextModelStep,
+    /// The text model source and polish switch of the engine route not taken, put back when the user changes route.
+    other_route: Option<(Source, bool)>,
     /// Generation of the connection-test request whose result may still land.
     pub(super) reqs: ui::Requests,
     pub(super) perms: [Status; 3],
@@ -100,6 +107,8 @@ impl Onboarding {
         Self::watch_try_progress(&st, cx);
 
         let starting = starting_cloud_asr(&configurations);
+        // A first setup left on the cloud route may have turned polishing off without the user asking for it.
+        let left_on_cloud = !cfg.onboarded && cfg.asr.source == Source::Provider;
         let mut this = Self {
             mode: cfg.general.record_mode,
             local: cfg.asr.source == Source::Local,
@@ -111,6 +120,8 @@ impl Onboarding {
             shown_key: String::new(),
             key_lookups: ui::Requests::default(),
             test: TestState::Idle,
+            text: TextModelStep::new(window, cx),
+            other_route: left_on_cloud.then_some((Source::Local, true)),
             reqs: ui::Requests::default(),
             perms: PERMS.map(permissions::status),
             permission_poll: None,
@@ -173,7 +184,7 @@ impl Onboarding {
             self.supersede_pending_test();
             self.slide = Some(Slide {
                 from: self.step,
-                forward: step.number() > self.step.number(),
+                forward: step > self.step,
                 motion: Motion::system(),
                 at: Instant::now(),
             });
@@ -188,11 +199,11 @@ impl Onboarding {
         cx.notify();
     }
 
-    pub(super) fn next(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slide.is_some() {
             return;
         }
-        let target = self.step.next();
+        let target = self.step.next(self.local);
         match self.step {
             Step::Welcome | Step::Permissions | Step::Shortcut => {}
             Step::Usage => {
@@ -200,13 +211,8 @@ impl Onboarding {
                 services::save_config(&self.st, |c| c.general.record_mode = mode);
             }
             Step::Engine => {
-                let src = if self.local { Source::Local } else { Source::Provider };
-                services::save_config(&self.st, |c| {
-                    c.asr.source = src;
-                    if self.local {
-                        c.text_model.source = Source::Local;
-                    }
-                });
+                let st = self.st.clone();
+                services::save_config(&st, |c| self.take_route(c));
             }
             Step::Prepare => {
                 if self.local {
@@ -223,6 +229,12 @@ impl Onboarding {
                     });
                 } else {
                     self.apply_cloud_asr(cx);
+                    self.open_text_model(window, cx);
+                }
+            }
+            Step::TextModel => {
+                if !self.connect_text_model(window, cx) {
+                    return;
                 }
             }
             Step::Try => {
@@ -252,7 +264,7 @@ impl Onboarding {
         if self.slide.is_some() {
             return;
         }
-        if let Some(prev) = self.step.prev() {
+        if let Some(prev) = self.step.prev(self.local) {
             self.go(prev, cx);
         }
     }
@@ -261,6 +273,35 @@ impl Onboarding {
         let cfg = self.st.cfg.get();
         let models_installed =
             [&cfg.asr.local_model, &cfg.text_model.local_model].iter().all(|id| self.st.models.is_installed(id));
-        can_continue(self.step, self.local, models_installed, matches!(self.test, TestState::Ok(_)), self.tried_ok)
+        let test = if self.step == Step::TextModel { &self.text.test } else { &self.test };
+        can_continue(self.step, self.local, models_installed, matches!(test, TestState::Ok(_)), self.tried_ok)
+    }
+
+    /// On the cloud route polishing goes off while the text model in use cannot run, so that leaving before the text
+    /// model page is done does not leave every polish failing.
+    fn take_route(&mut self, c: &mut Config) {
+        let source = if self.local { Source::Local } else { Source::Provider };
+        if c.asr.source != source {
+            let left = (c.text_model.source, c.polish.enabled);
+            if let Some((text_source, polish)) = self.other_route.replace(left) {
+                c.text_model.source = text_source;
+                c.polish.enabled = polish;
+            }
+            c.asr.source = source;
+        }
+        if self.local {
+            c.text_model.source = Source::Local;
+        } else if !self.text_model_can_run(c) {
+            c.polish.enabled = false;
+        }
+    }
+
+    fn text_model_can_run(&self, c: &Config) -> bool {
+        match c.text_model.source {
+            Source::Local => self.st.models.is_installed(&c.text_model.local_model),
+            Source::Provider => c.text_model.active_text().is_some_and(|active| {
+                !active.target.address().trim().is_empty() && !active.target.model().trim().is_empty()
+            }),
+        }
     }
 }

@@ -158,7 +158,7 @@ pub(super) fn art(step: Step, p: &Palette) -> Div {
         Step::Usage => "usage",
         Step::Shortcut => "key",
         Step::Engine => "engine",
-        Step::Prepare => "prepare",
+        Step::Prepare | Step::TextModel => "prepare",
         Step::Try => "try",
     };
     let theme = if p.dark { "dark" } else { "light" };
@@ -196,7 +196,7 @@ pub(super) fn footer(
             BtnSize::Large,
             lead,
             trail,
-            cbk(cx, |this: &mut Onboarding, _, cx| this.next(cx)),
+            cbk(cx, |this: &mut Onboarding, window, cx| this.next(window, cx)),
         )
         .into_any_element()
     } else {
@@ -222,5 +222,22 @@ pub(super) fn footer(
                 cbk(cx, |this: &mut Onboarding, _, cx| this.back(cx)),
             ))
         })
-        .child(next)
+        .child(
+            div()
+                .flex()
+                .gap(px(10.))
+                .when(step == Step::TextModel && !can_next, |actions| {
+                    actions.child(ui::button_with(
+                        "wizard-skip",
+                        p,
+                        &c.t(Tr::OnboardingIntroSkip),
+                        BtnKind::Secondary,
+                        BtnSize::Large,
+                        None,
+                        None,
+                        cbk(cx, |this: &mut Onboarding, _, cx| this.skip_text_model(cx)),
+                    ))
+                })
+                .child(next),
+        )
 }

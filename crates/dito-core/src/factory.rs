@@ -202,18 +202,17 @@ impl EngineFactory {
     }
 
     /// Takes nothing but the inputs the engine is cached under, so nothing outside them can shape it.
-    async fn build_text(&self, inputs: &TextInputs) -> ProviderResult<Arc<dyn TextModel>> {
-        let key = || self.secret(inputs.account.as_deref());
+    async fn build_text(&self, inputs: &TextInputs, key: String) -> ProviderResult<Arc<dyn TextModel>> {
         let params = inputs.params.clone();
         Ok(match &inputs.target {
             CloudTextTarget::Azure { endpoint, deployment } => Arc::new(OpenAiEngine::new(
                 Flavor::Azure { endpoint: endpoint.clone(), deployment: deployment.clone() },
-                key()?,
+                key,
                 params,
             )?),
             CloudTextTarget::Compat { base_url, model } => Arc::new(OpenAiEngine::new(
                 Flavor::Compat { base_url: base_url.clone(), model: model.clone() },
-                key()?,
+                key,
                 params,
             )?),
             CloudTextTarget::Bedrock { profile, region, model_id } => Arc::new(
@@ -306,7 +305,8 @@ impl EngineFactory {
                     ProviderError::new(ErrorKind::Unavailable, "no cloud polish configuration is selected")
                 })?;
                 let inputs = TextInputs::of(&active);
-                self.cloud_engine(|cache| &mut cache.text, &inputs, lookup, self.build_text(&inputs)).await
+                let build = async { self.build_text(&inputs, self.secret(inputs.account.as_deref())?).await };
+                self.cloud_engine(|cache| &mut cache.text, &inputs, lookup, build).await
             }
         }
     }
@@ -319,6 +319,15 @@ impl EngineFactory {
     /// The text engine `e` selects. A cloud engine is the one every caller of that configuration shares.
     pub async fn text_model_for(&self, e: &EngineConfig) -> ProviderResult<Arc<dyn TextModel>> {
         self.text_engine(e, Lookup::Reuse).await
+    }
+
+    /// An engine for a configuration that is not saved, with a key that is not stored. No other caller gets it.
+    pub async fn text_model_for_draft(
+        &self,
+        configuration: &CloudTextConfiguration,
+        key: String,
+    ) -> ProviderResult<Arc<dyn TextModel>> {
+        self.build_text(&TextInputs::of(configuration), key).await
     }
 
     /// A cloud engine built anew, which then replaces the shared one. For callers that must start from nothing: the
@@ -679,7 +688,7 @@ mod tests {
         let inputs = TextInputs::of(&cfg.text_model.active_text().unwrap());
         let overtaken = async {
             factory.invalidate_engines();
-            factory.build_text(&inputs).await
+            factory.build_text(&inputs, String::new()).await
         };
         let stale = factory.cloud_engine(|cache| &mut cache.text, &inputs, Lookup::Reuse, overtaken).await.unwrap();
         assert!(!Arc::ptr_eq(&stale, &text_model(&factory, &cfg).await));

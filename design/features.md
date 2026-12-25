@@ -128,6 +128,8 @@ The first-run onboarding can play an intro film over the welcome page. The film 
 
 Local setup offers three model pairs (`design:onboarding`): Ultra fast uses SenseVoice Small and Qwen3.5-2B-Instruct; Balanced uses Qwen3-ASR-1.7B and Qwen3.5-9B-Instruct; High quality uses Qwen3-ASR-1.7B and Qwen3.8-27B. A new installation selects Balanced. Nothing downloads until requested. Once both models are downloaded, Continue starts the selected pair before the dictation trial. Existing saved model choices stay unchanged.
 
+Cloud setup connects speech recognition first, then a text model on a second page of the same step (`design:onboarding/cloud/text-model`). When the speech service also runs text models with the same key (FunASR, Qwen ASR, OpenRouter, or an edited request sent to `/chat/completions` with the key as Bearer), its address and key are filled in, on the same host, so a region keeps its own address. Any other service fills in nothing, and a text configuration that has an address is never filled over. Continue needs a successful test, makes the tested model the text model in use and turns polishing on; Skip turns polishing off and keeps what was typed. Until one of them is pressed nothing on the page is saved, and polishing stays off while the text model in use cannot run. Voice commands still need a local text model, which the page says and does not download.
+
 ## Behavior Details
 
 Design decisions that aren't visible in a single screen. Timings and sizes themselves live in `dito.figcraft`.

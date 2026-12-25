@@ -21,7 +21,7 @@ pub use chat_model::{
     chat_thinking_choice, follow_chat_model, warm_on_demand,
 };
 pub use compare_asr::{Heard, compare_transcribe};
-pub use connection::{test_asr_draft, test_connection, try_polish};
+pub use connection::{test_asr_draft, test_connection, test_text_draft, try_polish};
 pub use find_words::{WordSearchError, find_words};
 pub use history::{delete_history_entry, history_entry, polish_again, transcribe_again};
 pub use local_api::InstalledCatalog;
@@ -32,6 +32,6 @@ pub use queries::{
     StatsSnapshot, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot, wordbook_words,
 };
 pub use save_config::{save_config, try_save_config};
-pub use store_secret::try_store_secret;
+pub use store_secret::{copy_secret, try_store_secret};
 pub use updater::{UpdateSnapshot, UpdaterService};
 pub use watch_config::watch_config;

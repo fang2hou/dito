@@ -41,6 +41,8 @@ impl Onboarding {
     pub(in crate::onboarding) fn invalidate_test(&mut self) {
         self.reqs.bump();
         self.test = TestState::Idle;
+        // The text model may use the address and key of speech recognition.
+        self.text.invalidate_test();
     }
 
     /// A step change makes any in-flight connection test stale: entering, leaving or restarting a step supersedes the
@@ -51,6 +53,7 @@ impl Onboarding {
         if matches!(self.test, TestState::Running) {
             self.test = TestState::Idle;
         }
+        self.text.supersede_pending_test();
     }
 
     pub(in crate::onboarding) fn select_cloud_asr(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {

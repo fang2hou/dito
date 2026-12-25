@@ -113,7 +113,7 @@ impl Index<CloudTextField> for CloudTextForm {
     }
 }
 
-fn placeholder(field: CloudTextField, template: CloudTextTemplate, lang: Lang) -> &'static str {
+pub(crate) fn placeholder(field: CloudTextField, template: CloudTextTemplate, lang: Lang) -> &'static str {
     match (field, template) {
         (CloudTextField::Name, _) => "",
         (CloudTextField::Address, CloudTextTemplate::Azure) => "https://…openai.azure.com/",
@@ -257,7 +257,7 @@ fn form_input(p: &Palette, state: &Entity<InputState>) -> impl IntoElement {
     ui::text_input(p, state, None).form()
 }
 
-fn address_label(template: CloudTextTemplate) -> Tr {
+pub(crate) fn address_label(template: CloudTextTemplate) -> Tr {
     match template {
         CloudTextTemplate::Azure => Tr::ModelsEndpoint,
         CloudTextTemplate::Bedrock => Tr::ModelsRegion,
@@ -265,7 +265,7 @@ fn address_label(template: CloudTextTemplate) -> Tr {
     }
 }
 
-fn model_label(template: CloudTextTemplate) -> Tr {
+pub(crate) fn model_label(template: CloudTextTemplate) -> Tr {
     match template {
         CloudTextTemplate::Azure => Tr::ModelsDeployment,
         CloudTextTemplate::Bedrock => Tr::ModelsModelId,
