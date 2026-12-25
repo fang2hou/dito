@@ -250,15 +250,19 @@ fn after_meeting(
     if let Some(label) = working(&view.phase) {
         return Some(state.child(message(c.t(label), c)));
     }
-    if view.stale.memo {
+    let cloud = services::cloud_chat_model(&page.st.cfg.get());
+    // A failure offers to try again only with a model the transcript may already go to. Another cloud model is named
+    // first.
+    if view.stale.memo && view.may_send_to(cloud.as_deref()) {
         let line = match memo {
             Some(_) => status_line(Tr::TranscriptionNotesStale, c),
             None => message(c.t(Tr::TranscriptionNotesMemoFailed), c),
         };
-        return Some(state.child(line).child(write_button(page, Tr::HistoryRetry, c, cx)));
+        return Some(state.child(line).child(write_button(Tr::HistoryRetry, cloud, c, cx)));
     }
     match (view.left, memo) {
-        (Left::Unread | Left::Nothing, _) => None,
+        (Left::Unread, _) | (Left::Nothing, Some(_)) => None,
+        (Left::Nothing, None) => Some(state.child(message(c.t(Tr::TranscriptionNotesNothing), c))),
         (Left::NoSpeech, _) => Some(state.child(message(c.t(Tr::TranscriptionNotesNoSpeech), c))),
         (Left::Speech, memo) => {
             let (line, button) = match memo {
@@ -268,15 +272,16 @@ fn after_meeting(
                 }
                 None => (c.t(Tr::TranscriptionNotesNone).to_string(), Tr::TranscriptionNotesCreate),
             };
-            let cloud = (!services::chat_model_is_local(&page.st))
+            let named = cloud
+                .is_some()
                 .then(|| message(fmt::transcription_notes_cloud(c.lang, &services::chat_model_label(&page.st)), c));
-            Some(state.child(message(line, c)).children(cloud).child(write_button(page, button, c, cx)))
+            Some(state.child(message(line, c)).children(named).child(write_button(button, cloud, c, cx)))
         }
     }
 }
 
-fn write_button(page: &TranscriptionPage, label: Tr, c: &Ctx, cx: &mut Context<TranscriptionPage>) -> Div {
-    let cloud = services::cloud_chat_model(&page.st.cfg.get());
+/// `cloud` is the cloud model in use as the panel is drawn, the only one the press agrees to.
+fn write_button(label: Tr, cloud: Option<String>, c: &Ctx, cx: &mut Context<TranscriptionPage>) -> Div {
     div().flex().child(ui::button(
         "meeting-notes-write",
         &c.p,
@@ -553,6 +558,7 @@ mod tests {
             stale: Stale::default(),
             ended: false,
             left: Left::default(),
+            agreed: None,
             seq: 0,
         };
         let memo =

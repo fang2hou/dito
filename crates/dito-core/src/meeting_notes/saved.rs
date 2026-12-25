@@ -45,13 +45,13 @@ pub(super) fn restored(saved: PersistedMeetingNotes, started_ts: i64) -> Notes {
 }
 
 /// The notes saved with the meeting, read off the async runtime. A memo that cannot be read leaves the notes to start
-/// over, and the next memo replaces it; so does one without entries.
+/// over, and the next memo replaces it.
 pub(super) async fn load(store: &Arc<Store>, meeting: i64) -> Option<Notes> {
     let store = store.clone();
     let read = tokio::task::spawn_blocking(move || -> Result<Option<Notes>, StoreError> {
         let Some(saved) = store.load_meeting_notes(meeting)? else { return Ok(None) };
         let started_ts = store.get_transcript(meeting)?.map(|t| t.summary.started_ts);
-        Ok(started_ts.map(|started_ts| restored(saved, started_ts)).filter(|notes| !notes.memo.is_empty()))
+        Ok(started_ts.map(|started_ts| restored(saved, started_ts)))
     });
     match read.await {
         Ok(Ok(notes)) => notes,

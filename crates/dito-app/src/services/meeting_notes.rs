@@ -49,7 +49,7 @@ pub fn follow_meeting_notes(st: &Arc<AppState>) {
     st.rt.clone().spawn(async move {
         let mut model = ChatModelWatch::new(st.cfg.subscribe(), st.models.subscribe());
         while model.changed().await {
-            st.meeting_notes.model_changed(cloud_chat_model(&st.cfg.get()).as_deref());
+            st.meeting_notes.model_changed();
         }
     });
 }
@@ -67,6 +67,11 @@ impl NotesModelSource for ChatNotes {
         chat_model_is_local(&self.st) && self.st.local.status(&engine.local_model) != EngineStatus::Running
     }
 
+    fn stopping(&self) -> bool {
+        let engine = self.st.cfg.get().chat_engine().into_owned();
+        chat_model_is_local(&self.st) && self.st.local.status(&engine.local_model) == EngineStatus::Stopping
+    }
+
     fn cloud(&self) -> Option<String> {
         cloud_chat_model(&self.st.cfg.get())
     }
@@ -76,8 +81,13 @@ impl NotesModelSource for ChatNotes {
             let cfg = self.st.cfg.get();
             let engine = cfg.chat_engine().into_owned();
             let facts = chat_model_facts(&self.st);
+            let loads = engine.source == Source::Local
+                && matches!(self.st.local.status(&engine.local_model), EngineStatus::Stopped | EngineStatus::Failed(_));
             let model =
                 self.st.factory.text_model_for(&engine).await.map_err(|e| Unavailable::ModelFailed(e.to_string()))?;
+            if loads {
+                self.st.chat_model.loaded_for_notes(&engine.local_model);
+            }
             let max_tokens = match engine.source {
                 Source::Local => engine.local_params_for(&engine.local_model).max_tokens,
                 Source::Provider => engine.active_text().and_then(|text| text.params.max_tokens),

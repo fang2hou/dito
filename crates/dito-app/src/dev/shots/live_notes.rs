@@ -127,6 +127,7 @@ async fn panel_states(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp, ended: 
         stale: Stale::default(),
         ended,
         left: Left::Nothing,
+        agreed: None,
         seq: 0,
     };
     let first = NotesView { notes: None, ..ready.clone() };
@@ -150,7 +151,8 @@ async fn panel_states(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp, ended: 
             ("ended-early-cloud", early.clone()),
             ("ended-early-writing", NotesView { phase: working, ..early.clone() }),
             ("ended-early-failed", NotesView { stale: failed, ..early }),
-            ("ended-no-speech", NotesView { left: Left::NoSpeech, ..first }),
+            ("ended-no-speech", NotesView { left: Left::NoSpeech, ..first.clone() }),
+            ("ended-nothing", first),
         ]
     } else {
         vec![

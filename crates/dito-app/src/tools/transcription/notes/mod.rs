@@ -62,6 +62,7 @@ impl NotesPane {
                 stale: Stale::default(),
                 ended: false,
                 left: Left::default(),
+                agreed: None,
                 seq: 0,
             },
             #[cfg(feature = "screenshots")]
@@ -215,7 +216,7 @@ impl TranscriptionPage {
             while model.changed().await {
                 let followed = this.update(cx, |page, cx| {
                     let notes = &page.st.meeting_notes;
-                    notes.model_changed(services::cloud_chat_model(&page.st.cfg.get()).as_deref());
+                    notes.model_changed();
                     if let Some(id) = page.notes.meeting.filter(|id| !notes.holds(*id)) {
                         page.enter_notes(id, cx);
                     }

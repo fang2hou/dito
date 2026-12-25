@@ -1,5 +1,5 @@
-use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use super::*;
 use crate::chat::Limits;
@@ -9,14 +9,64 @@ use crate::meeting_notes::{Left, ModelFuture, NotesModel, NotesModelSource, Stal
 use crate::store::{Sources, Speaker, Store};
 use crate::transcription::SessionState;
 
+/// A local model on its way into memory. As with an embedded one, a load whose caller goes away runs to its end, and
+/// until then the model refuses every request.
+#[derive(Default)]
+struct Memory {
+    load_ms: AtomicU64,
+    loads: AtomicUsize,
+    loaded: AtomicBool,
+    one_load: tokio::sync::Mutex<()>,
+    stopping_until: Mutex<Option<Instant>>,
+}
+
+struct Load<'a> {
+    memory: &'a Memory,
+    until: Instant,
+}
+
+impl Drop for Load<'_> {
+    fn drop(&mut self) {
+        if !self.memory.loaded.load(Ordering::SeqCst) {
+            *self.memory.stopping_until.lock().unwrap() = Some(self.until);
+        }
+    }
+}
+
+impl Memory {
+    fn stopping(&self) -> bool {
+        self.stopping_until.lock().unwrap().is_some_and(|until| Instant::now() < until)
+    }
+
+    async fn load(&self) -> Result<(), Unavailable> {
+        let _one_load = self.one_load.lock().await;
+        if self.stopping() {
+            return Err(Unavailable::ModelFailed("model is stopping".into()));
+        }
+        if !self.loaded.load(Ordering::SeqCst) {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            let time = Duration::from_millis(self.load_ms.load(Ordering::SeqCst));
+            let _load = Load { memory: self, until: Instant::now() + time };
+            tokio::time::sleep(time).await;
+            self.loaded.store(true, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+}
+
 /// The chat model of the settings, which a test replaces as the user would.
 struct Chat {
     model: Arc<Scripted>,
     cloud: Mutex<Option<String>>,
     broken: Mutex<bool>,
+    memory: Memory,
 }
 
 impl NotesModelSource for Chat {
+    fn stopping(&self) -> bool {
+        self.memory.stopping()
+    }
+
     fn cloud(&self) -> Option<String> {
         self.cloud.lock().unwrap().clone()
     }
@@ -26,10 +76,14 @@ impl NotesModelSource for Chat {
             if *self.broken.lock().unwrap() {
                 return Err(Unavailable::ModelFailed("not downloaded".into()));
             }
+            let cloud = self.cloud();
+            if cloud.is_none() {
+                self.memory.load().await?;
+            }
             Ok(NotesModel {
                 model: self.model.clone(),
                 limits: Limits::local(None),
-                cloud: self.cloud(),
+                cloud,
                 thinking_off: true,
                 max_tokens: None,
             })
@@ -56,6 +110,7 @@ impl Rig {
                 model: Arc::default(),
                 cloud: Mutex::new(cloud.map(Into::into)),
                 broken: Mutex::default(),
+                memory: Memory::default(),
             }),
             notes: Arc::default(),
         };
@@ -112,8 +167,14 @@ impl Rig {
         self.store.load_meeting_notes(meeting).unwrap().map(|saved| saved.covered_ms)
     }
 
+    /// The user picks another chat model in the settings.
+    fn choose(&self, cloud: Option<&str>) {
+        *self.chat.cloud.lock().unwrap() = cloud.map(Into::into);
+        self.notes.model_changed();
+    }
+
     fn over(&self, meeting: i64) -> bool {
-        self.notes.desk().runs[&meeting].handle.is_over()
+        self.notes.desk().runs.get(&meeting).is_none_or(|run| run.handle.is_over())
     }
 
     async fn wait(&self, ms: u64) {
@@ -180,7 +241,7 @@ async fn a_local_model_finishes_the_notes_when_the_meeting_ends() {
     let asked = rig.requests();
     rig.record(silent).await;
     rig.end();
-    rig.until("the silent meeting", || rig.notes.holds(silent)).await;
+    rig.wait(50).await;
     assert_eq!(settled(&mut rig.notes.open(rig.deps(), silent)).await.left, Left::NoSpeech);
     assert_eq!(rig.requests(), asked);
 }
@@ -275,6 +336,126 @@ async fn writing_gives_a_local_model_to_a_dictation_and_goes_on_after_it() {
 }
 
 #[tokio::test]
+async fn a_dictation_lets_the_model_finish_loading_and_the_notes_go_on_after_it() {
+    for (dictation_ms, busy) in [(50, HudState::Transcribing), (400, HudState::Working)] {
+        let rig = Rig::new(None);
+        rig.chat.memory.load_ms.store(200, Ordering::SeqCst);
+        let meeting = rig.meeting();
+        rig.say_long(meeting, 1);
+        rig.record(meeting).await;
+        rig.end();
+        rig.until("the load", || rig.chat.memory.loads.load(Ordering::SeqCst) == 1).await;
+        rig.dictation.send_replace(busy);
+        rig.wait(20).await;
+        assert!(rig.chat.model().await.is_ok(), "a command that needs the same model waits for the load");
+        rig.wait(dictation_ms).await;
+        assert_eq!(rig.requests(), 0, "nothing is asked beside the dictation");
+        rig.dictation.send_replace(HudState::Inserted);
+        rig.until("the memo", || rig.saved_ms(meeting) == Some(2_000)).await;
+        assert_eq!(rig.chat.memory.loads.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn deleting_a_meeting_lets_the_model_finish_loading() {
+    let rig = Rig::new(None);
+    rig.chat.memory.load_ms.store(150, Ordering::SeqCst);
+    let meeting = rig.meeting();
+    rig.say_long(meeting, 1);
+    rig.notes.write(rig.deps(), meeting, None);
+    rig.until("the load", || rig.chat.memory.loads.load(Ordering::SeqCst) == 1).await;
+    rig.notes.forget(meeting);
+    rig.wait(20).await;
+    assert!(rig.chat.model().await.is_ok());
+    assert_eq!((rig.chat.memory.loads.load(Ordering::SeqCst), rig.requests()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_model_that_is_stopping_is_waited_out() {
+    let rig = Rig::new(None);
+    *rig.chat.memory.stopping_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(200));
+    let meeting = rig.meeting();
+    rig.say_long(meeting, 1);
+    rig.notes.write(rig.deps(), meeting, None);
+    rig.until("the memo", || rig.saved_ms(meeting) == Some(2_000)).await;
+}
+
+#[tokio::test]
+async fn a_meeting_with_nothing_to_note_is_finished_until_more_is_said() {
+    let rig = Rig::new(None);
+    let meeting = rig.meeting();
+    rig.say(meeting, 0, "small talk");
+    rig.chat.model.replies(&["END"]);
+    rig.record(meeting).await;
+    rig.end();
+    rig.until("the empty memo", || rig.saved_ms(meeting) == Some(2_000)).await;
+    rig.until("the run to end", || rig.over(meeting)).await;
+    let view = settled(&mut rig.notes.open(rig.deps(), meeting)).await;
+    assert_eq!((view.left, view.stale), (Left::Nothing, Stale::default()));
+    assert!(view.notes.unwrap().memo.is_empty());
+    rig.notes.close(meeting);
+
+    let restarted = MeetingNotes::default();
+    let mut view = restarted.open(rig.deps(), meeting);
+    assert_eq!(settled(&mut view).await.left, Left::Nothing, "the result is saved with the meeting");
+    restarted.close(meeting);
+    let mut again = restarted.open(rig.deps(), meeting);
+    assert_eq!((settled(&mut again).await.left, rig.requests()), (Left::Nothing, 1), "opening it sends nothing");
+
+    rig.say(meeting, 60_000, "a decision");
+    let view = settled(&mut rig.notes.open(rig.deps(), meeting)).await;
+    assert_eq!(view.left, Left::Speech, "new speech is offered as in any meeting");
+    rig.notes.close(meeting);
+    rig.record(meeting).await;
+    rig.end();
+    rig.until("the memo", || rig.saved_ms(meeting) == Some(62_000)).await;
+    let memo = rig.store.load_meeting_notes(meeting).unwrap().unwrap();
+    assert!(!memo.memo.decided.is_empty());
+    assert_eq!(memo.span_ms, Some((0, 62_000)));
+    assert_eq!(rig.requests(), 2);
+    let last = rig.chat.model.requests.lock().unwrap().last().unwrap().messages.last().unwrap().content.clone();
+    assert!(last.contains("small talk") && last.contains("a decision"), "the whole meeting is judged again");
+}
+
+#[tokio::test]
+async fn a_later_part_with_nothing_to_note_keeps_the_memo_and_completes_it() {
+    let rig = Rig::new(None);
+    let meeting = rig.meeting();
+    rig.say(meeting, 0, "a decision");
+    rig.record(meeting).await;
+    rig.end();
+    rig.until("the memo", || rig.saved_ms(meeting) == Some(2_000)).await;
+    let first = rig.store.load_meeting_notes(meeting).unwrap().unwrap().memo;
+    rig.say(meeting, 60_000, "goodbye");
+    rig.chat.model.replies(&["END"]);
+    let view = settled(&mut rig.notes.write(rig.deps(), meeting, None)).await;
+    assert_eq!((view.left, view.stale), (Left::Nothing, Stale::default()), "no line and nothing left to write");
+    let saved = rig.store.load_meeting_notes(meeting).unwrap().unwrap();
+    assert_eq!((saved.memo, saved.covered_ms), (first, 62_000));
+}
+
+#[tokio::test]
+async fn finished_notes_leave_memory_unless_the_panel_shows_them() {
+    let rig = Rig::new(None);
+    let (closed, shown) = (rig.meeting(), rig.meeting());
+    for meeting in [closed, shown] {
+        rig.say(meeting, 0, "speech");
+        rig.record(meeting).await;
+        if meeting == shown {
+            rig.notes.open(rig.deps(), meeting);
+        }
+        rig.end();
+        rig.until("the memo", || rig.saved_ms(meeting) == Some(2_000)).await;
+    }
+    rig.until("the closed one to go", || !rig.notes.holds(closed)).await;
+    rig.until("the run to end", || rig.over(shown)).await;
+    rig.wait(30).await;
+    assert!(rig.notes.holds(shown));
+    rig.notes.close(shown);
+    assert!(!rig.notes.holds(shown));
+}
+
+#[tokio::test]
 async fn recording_on_ends_the_writing_and_the_next_end_starts_it_again() {
     let rig = Rig::new(None);
     rig.slow(60);
@@ -325,17 +506,66 @@ async fn a_new_chat_model_clears_what_the_last_one_failed_at_and_writes_nothing(
     view.wait_for(|v| matches!(v.phase, NotesPhase::Unavailable(_))).await.unwrap();
 
     *rig.chat.broken.lock().unwrap() = false;
-    rig.notes.model_changed(None);
+    rig.notes.model_changed();
     assert!(!rig.notes.holds(meeting));
     assert_eq!(settled(&mut rig.notes.open(rig.deps(), meeting)).await.left, Left::Speech);
 
     rig.chat.model.fail.store(true, Ordering::SeqCst);
     let mut view = rig.notes.write(rig.deps(), meeting, None);
-    settled(&mut view).await;
-    rig.until("the run to end", || rig.over(meeting)).await;
-    rig.notes.model_changed(None);
-    assert!(rig.notes.holds(meeting), "the same kind of model keeps its failure and the retry");
-    rig.notes.model_changed(Some("cloud"));
-    assert!(!rig.notes.holds(meeting), "a cloud model is named before anything is sent to it");
-    assert_eq!(rig.requests(), 1);
+    let failed = settled(&mut view).await;
+    assert!(failed.stale.memo && failed.may_send_to(None), "the same model is offered for a retry");
+    assert!(!failed.may_send_to(Some("cloud")), "a cloud model is named before anything is sent to it");
+    assert_eq!((failed.left, rig.requests()), (Left::Speech, 1));
+}
+
+#[tokio::test]
+async fn a_chat_model_chosen_after_the_end_gets_nothing_until_the_user_asks() {
+    for (before, after) in [(None, "cloud"), (Some("first"), "second")] {
+        for closed in [false, true] {
+            for finishing in [false, true] {
+                let rig = Rig::new(before);
+                rig.slow(120);
+                let meeting = rig.meeting();
+                rig.say_long(meeting, 4);
+                rig.record(meeting).await;
+                let mut view = rig.notes.open(rig.deps(), meeting);
+                rig.until("a memo in flight", || rig.chat.model.memos() == 1).await;
+                if finishing {
+                    rig.status.send_modify(|s| s.state = SessionState::Finishing { id: meeting });
+                } else {
+                    rig.end();
+                }
+                rig.wait(20).await;
+                let asked = rig.requests();
+                rig.choose(Some(after));
+                rig.end();
+                if closed {
+                    rig.notes.close(meeting);
+                }
+                let shown = settled(&mut view).await;
+                assert_eq!((shown.phase, shown.left, shown.stale), (NotesPhase::Ready, Left::Speech, Stale::default()));
+                rig.wait(150).await;
+                assert_eq!(rig.requests(), asked, "{before:?} to {after}, closed: {closed}, finishing: {finishing}");
+
+                rig.notes.write(rig.deps(), meeting, Some(after.into()));
+                rig.until("the rest", || rig.saved_ms(meeting) == Some(182_000)).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failure_never_offers_a_retry_with_a_cloud_model_that_was_not_named() {
+    let rig = Rig::new(Some("first"));
+    let meeting = rig.meeting();
+    rig.say_long(meeting, 1);
+    rig.record(meeting).await;
+    let mut view = rig.notes.open(rig.deps(), meeting);
+    rig.until("the first topic", || rig.requests() == 1).await;
+    rig.choose(None);
+    rig.chat.model.fail.store(true, Ordering::SeqCst);
+    rig.end();
+    let failed = settled(&mut view).await;
+    assert!(failed.stale.memo && failed.may_send_to(None));
+    assert!(!failed.may_send_to(Some("first")), "the model of the recording was not the one in use at its end");
 }

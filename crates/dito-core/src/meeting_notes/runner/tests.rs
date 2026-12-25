@@ -44,6 +44,11 @@ impl Scripted {
         self.count(MEMO)
     }
 
+    /// The replies to the next memo requests.
+    pub fn replies(&self, replies: &[&'static str]) {
+        self.memo_replies.lock().unwrap().extend(replies);
+    }
+
     pub fn hints(&self) -> usize {
         self.count(HINT)
     }
@@ -597,7 +602,7 @@ async fn a_failed_chunk_keeps_the_last_watermark_and_retries_only_uncovered_spee
 
 #[tokio::test]
 async fn a_bad_final_memo_never_replaces_the_previous_memo_or_retries() {
-    for reply in ["", "DECIDED: cut off", "#Purpose#\nEND", "END"] {
+    for reply in ["", "DECIDED: cut off", "#Purpose#\nEND"] {
         let first = Memo {
             decided: vec![Item { at: None, text: "Keep this decision".into() }],
             span_ms: Some((0, 2_000)),
