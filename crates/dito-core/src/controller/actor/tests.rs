@@ -247,6 +247,8 @@ struct FakeSelectionSource {
     later_editable: bool,
     replaced: Replaced,
     captures: Arc<AtomicUsize>,
+    /// Whether each reading asked for the text around the selection.
+    surrounding_asked: Arc<Mutex<Vec<bool>>>,
     readings: Option<Vec<Option<&'static str>>>,
     gate: Option<SelectionGate>,
     /// What each cursor context read returns in turn; `None` once they run out.
@@ -261,6 +263,7 @@ impl SelectionSource for FakeSelectionSource {
 
     fn capture(&self, surrounding: bool) -> Option<Arc<dyn CapturedSelection>> {
         let capture = self.captures.fetch_add(1, Ordering::SeqCst) + 1;
+        self.surrounding_asked.lock().unwrap().push(surrounding);
         if let Some(gate) = &self.gate {
             let release = gate.releases.lock().unwrap().remove(&capture);
             let Some(release) = release else {
@@ -512,6 +515,7 @@ struct Rig {
     /// How often the microphone was opened and the selection was read.
     recordings: Arc<AtomicUsize>,
     captures: Arc<AtomicUsize>,
+    surrounding_asked: Arc<Mutex<Vec<bool>>>,
     /// How often a recording was stopped without waiting for its last audio.
     aborts: Arc<AtomicUsize>,
     opening: Arc<Mutex<()>>,
@@ -574,6 +578,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
     let replaced = Replaced::default();
     let (recordings, captures) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
     let cursor_reads = Arc::new(AtomicUsize::new(0));
+    let surrounding_asked = Arc::new(Mutex::new(Vec::new()));
     let aborts = Arc::new(AtomicUsize::new(0));
     let opening = Arc::new(Mutex::new(()));
     let speech: Arc<dyn Transcriber> = match &options.speech {
@@ -608,6 +613,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
                 later_editable: options.later_editable,
                 replaced: replaced.clone(),
                 captures: captures.clone(),
+                surrounding_asked: surrounding_asked.clone(),
                 readings: options.selection_reads,
                 gate: options.selection_gate,
                 cursor_contexts: options.cursor_contexts,
@@ -635,6 +641,7 @@ fn rig(asr: MockTranscriber, polish: impl TextModel + 'static, options: RigOptio
         aborts,
         opening,
         captures,
+        surrounding_asked,
         cursor_reads,
         gate: gate_control,
         live,
@@ -2748,6 +2755,8 @@ async fn a_cloud_command_gets_only_the_instruction_and_the_selection_unless_the_
         assert_eq!(user == plain, !allowed, "{user}");
         assert_eq!(system.contains("#Context#"), allowed, "{system}");
         assert_eq!(user.contains("Dear team"), allowed, "{user}");
+        let asked = r.surrounding_asked.lock().unwrap().clone();
+        assert_eq!(asked, [allowed; 2], "both readings, at the press and at the end of the recording");
     }
 }
 

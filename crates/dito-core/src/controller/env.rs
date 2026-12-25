@@ -70,7 +70,8 @@ pub trait SelectionSource: Send + Sync {
     /// Accessibility, or copied from an app without Accessibility text. `None`: nothing is selected and the field has
     /// no text, or it cannot be read; the second reading of a run then keeps the first.
     ///
-    /// Without `surrounding` the text around the selection is not read at all, and the reading has none.
+    /// Without `surrounding` the text around the selection is not read at all, and the reading has none. An empty
+    /// selection is then `None` unless the field is sure to hold text.
     fn capture(&self, surrounding: bool) -> Option<Arc<dyn CapturedSelection>>;
 
     /// The text around the cursor of the focused field of the app in front when a dictation starts, read through
