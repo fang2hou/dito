@@ -19,6 +19,8 @@ Only meeting transcription needs System Audio Recording, so it never gates dicta
 
 The global shortcut uses an active event tap, which needs only Accessibility and can also swallow Esc and shortcut keys; it recognizes lone modifiers such as right ⌘ and treats a quick following key as typing. It also sees the middle and side mouse buttons, never the left or right one, and swallows such a click only when it is a shortcut. Screen Recording is not used: ScreenCaptureKit would capture audio too, but it asks for far more trust than the feature needs. A transcription session records only the sources the user picked for it (desktop audio, the microphone or both).
 
+An agent ([ADR-0017](0017-agent-socket.md)) may only ask for a transcription session. The user starts it with a click in Dito, one click for each session, so it stays a session the user started. An agent never requests a permission (2026-12-28).
+
 ### Reading and requesting System Audio Recording
 
 macOS exposes no public API for this permission: neither `AVCaptureDevice` nor Core Audio reports whether the app may record other apps' output. Dito therefore uses TCC's private SPI, the way insidegui/AudioCap does:
@@ -71,6 +73,7 @@ Moves that look reasonable but go against this decision:
 - Adding a dependency to read or request this permission: the SPI costs one `dlopen` and two function pointers.
 - Capturing system audio through ScreenCaptureKit, which needs Screen Recording.
 - Opening a system audio tap anywhere but a transcription session the user started.
+- Starting a session because an agent asked, without the user's click for that session.
 
 ## Review Triggers
 

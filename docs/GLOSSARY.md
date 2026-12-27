@@ -81,6 +81,12 @@ How a command is decided is in [INTENT_ROUTING.md](INTENT_ROUTING.md); how it is
 | Meeting context | The latest available text of a meeting: closed paragraphs plus the words still being heard | — | — | — | `MeetingContext` | transcript snapshot |
 | Linked meeting | A meeting attached in Chat while it records; it stays with the conversation, is read again on every send and is left behind when another chat opens | — | — | — | `ChatPage::linked` | live attachment |
 | Local API | The opt-in loopback service (`127.0.0.1`) in the Tools window that serves the active text and speech models over an OpenAI-compatible HTTP API and MCP | ローカル API | Local API | 本地 API | `local_api/`, `tools/local_api/` | local server |
+| Agent | An AI program outside Dito, such as Claude Code or Codex, that uses Dito for the user | — | — | — | `agents/` | assistant, client (a client uses the Local API) |
+| Agent access | The opt-in service on a Unix socket in the data directory through which agents use Dito, always by way of the `dito` command | — | — | — | `agents/` | Local API, server |
+| Right | What the user allows agents to do: read history and meetings, add words, use models, change settings and prompts, and later record. One set for all agents, all off by default | — | — | — | `agents/` | permission (that is one macOS grants), scope |
+| Confirmation card | The card on which the user accepts or refuses, by a mouse click, a change an agent asked for | — | — | — | — | command window, dialog |
+| Access log | Which agent called which tool, when, with what outcome, which words it added and which settings it changed; never the text it read, in memory only | — | — | — | `agents/` | history |
+| Agent tool | One thing an agent can ask Dito for over MCP or with a `dito` subcommand | — | — | — | `agents/` | tool on its own (that is a command's prompt) |
 | Speech detection | The on-device voice activity detector model role (`Silero VAD`) that cuts live streams into utterances | 発話検出 | Speech detection | 发话检测 | `ModelKind::Vad`, `VoiceDetector` | speaker detection, diarization |
 | Tile | The horizontal card control representing one saved cloud configuration | — | — | — | `ConfigTile`, `config_tiles/` | card (cards are grouped containers) |
 | Page | One screen of the settings window | — | — | — | `settings/*` | tab |
@@ -104,6 +110,7 @@ Code, docs, and skills name a design section as `design:<id>` (for example `desi
 | Settings, schema versions | `dito-core` (`config`) | [10](adr/0010-one-home-per-setting.md), [15](adr/0015-versioned-persistence.md) |
 | History, wordbook, stats, transcripts, chats | `dito-core` (`store`) | [8](adr/0008-data-stays-local.md) |
 | Meeting transcription, live meeting notes, chat, Local API | `dito-core` (`transcription`, `meeting_notes`, `chat`, `local_api`), `dito-app` (`tools`) | [6](adr/0006-minimal-permissions.md), [8](adr/0008-data-stays-local.md), [13](adr/0013-ui-state-ownership.md) |
+| Agent access | `dito-core` (`agents`) | [17](adr/0017-agent-socket.md) |
 | UI copy | `dito-core` (`i18n/messages.toml`) | [11](adr/0011-japanese-first.md) |
 | Shared controls, motion, typography, color tokens | `dito-ui` (`crates/dito-ui/src`) | [13](adr/0013-ui-state-ownership.md), [16](adr/0016-ui-kit-crate.md) |
 | App-bound UI, HUD, settings, Tools window, onboarding | `dito-app` (`crates/dito-app/src/ui` for app-bound controls) | [4](adr/0004-hud-out-of-the-way.md), [13](adr/0013-ui-state-ownership.md), [14](adr/0014-silent-launch.md) |
