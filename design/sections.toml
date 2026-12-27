@@ -64,6 +64,11 @@ layer = "Control icon contracts"
 board = "20.03"
 layer = "Prompts"
 
+[settings.prompts.agent-change]
+board = "20.03"
+item = "20.03.10"
+layer = "Changed by an agent"
+
 [settings.local-models.parameters]
 board = "20.04"
 item = "20.04.2"
