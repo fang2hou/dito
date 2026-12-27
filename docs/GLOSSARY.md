@@ -83,7 +83,7 @@ How a command is decided is in [INTENT_ROUTING.md](INTENT_ROUTING.md); how it is
 | Local API | The opt-in loopback service (`127.0.0.1`) in the Tools window that serves the active text and speech models over an OpenAI-compatible HTTP API and MCP | ローカル API | Local API | 本地 API | `local_api/`, `tools/local_api/` | local server |
 | Agent | An AI program outside Dito, such as Claude Code or Codex, that uses Dito for the user | — | — | — | `agents/` | assistant, client (a client uses the Local API) |
 | Agent access | The opt-in service on a Unix socket in the data directory through which agents use Dito, always by way of the `dito` command | — | — | — | `agents/` | Local API, server |
-| Right | What the user allows agents to do: read history and meetings, add words, change settings and prompts, and later record. One set for all agents, all off by default | — | — | — | `agents/` | permission (that is one macOS grants), scope |
+| Right | What the user allows agents to do: read history and meetings, add words, use models, change settings and prompts, and later record. One set for all agents, all off by default | — | — | — | `agents/` | permission (that is one macOS grants), scope |
 | Confirmation card | The card on which the user accepts or refuses, by a mouse click, a change an agent asked for | — | — | — | — | command window, dialog |
 | Access log | Which agent called which tool, when, with what outcome, which words it added and which settings it changed; never the text it read, in memory only | — | — | — | `agents/` | history |
 | Agent tool | One thing an agent can ask Dito for over MCP or with a `dito` subcommand | — | — | — | `agents/` | tool on its own (that is a command's prompt) |
