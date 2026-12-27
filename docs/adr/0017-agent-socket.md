@@ -149,3 +149,7 @@ Moves that look reasonable but go against this decision:
 ## Review Triggers
 
 Agents can speak MCP over a Unix socket themselves, macOS gains a way to identify an agent that a program cannot imitate, or agents outside this Mac should reach Dito.
+
+## Code
+
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).

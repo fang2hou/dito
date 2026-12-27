@@ -24,6 +24,7 @@ screenshots = ["mock", "gpui-kit/test-support", "dito-ui/screenshots"]
 
 [dependencies]
 serde_json.workspace = true
+dito-agent = { path = "../dito-agent" }
 dito-core = { path = "../dito-core" }
 dito-audio = { path = "../dito-audio" }
 dito-local = { path = "../dito-local" }

@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 26;
+pub const SCHEMA_VERSION: u32 = 27;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -45,6 +45,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     remove_polish_escalation,
     cursor_text_to_cloud,
     wordbook_suggestions,
+    agent_access,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -511,10 +512,18 @@ fn cursor_text_to_cloud(_table: &mut Table) {}
 /// bump lets an older build refuse the file instead of dropping the choice of a user who switched it off.
 fn wordbook_suggestions(_table: &mut Table) {}
 
+/// 26 to 27: the `agents` table (absent: agent access and every right off), so nothing is rewritten; the version bump
+/// lets an older build refuse the file instead of dropping what the user allowed.
+fn agent_access(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
+    use dito_agent::Rights;
+
     use super::*;
-    use crate::config::{CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, Source, UpdateChannel};
+    use crate::config::{
+        AgentSettings, CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, Source, UpdateChannel,
+    };
 
     #[test]
     fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
@@ -616,6 +625,26 @@ mod tests {
 
         store.update(|c| c.wordbook_suggestions = false).unwrap();
         assert!(!ConfigStore::open(&path).unwrap().get().wordbook_suggestions);
+    }
+
+    #[test]
+    fn a_file_from_version_twenty_six_allows_agents_nothing_and_keeps_what_the_user_turns_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let original = "schema_version = 26\nonboarded = true\n";
+        std::fs::write(&path, original).unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        let off = AgentSettings { enabled: false, rights: Rights::default() };
+        assert_eq!(store.get().agents, off);
+        assert_eq!(Config::default().agents, off, "and so does a new installation");
+        assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v26.bak")).unwrap(), original);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("[agents]\nenabled = false\n"), "written out, to be turned on by hand: {text}");
+
+        store.update(|c| c.agents.enabled = true).unwrap();
+        store.update(|c| c.agents.rights.add_words = true).unwrap();
+        let rights = Rights { add_words: true, ..Rights::default() };
+        assert_eq!(ConfigStore::open(&path).unwrap().get().agents, AgentSettings { enabled: true, rights });
     }
 
     #[test]

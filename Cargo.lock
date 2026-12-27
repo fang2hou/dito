@@ -2276,10 +2276,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dito-agent"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "directories",
+ "rmcp",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dito-app"
 version = "1.0.0-alpha.1"
 dependencies = [
  "anyhow",
+ "dito-agent",
  "dito-audio",
  "dito-core",
  "dito-local",
@@ -2323,7 +2334,7 @@ dependencies = [
  "aws-smithy-types",
  "axum",
  "base64 0.22.1",
- "directories",
+ "dito-agent",
  "futures-util",
  "hex",
  "quick-xml 0.42.0",

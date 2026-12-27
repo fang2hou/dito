@@ -1,6 +1,7 @@
 //! App-level operations on shared state. The re-exports below are the whole public surface: views call
 //! `services::<fn>`, never the submodules.
 
+mod agents;
 mod chat_model;
 mod compare_asr;
 mod connection;
@@ -16,6 +17,7 @@ mod store_secret;
 mod updater;
 mod watch_config;
 
+pub use agents::MacPermissions;
 pub use chat_model::{
     ChatModelKeeper, ModelFacts, chat_left, chat_model_facts, chat_model_is_local, chat_model_label, chat_opened,
     chat_thinking_choice, follow_chat_model, warm_on_demand,
