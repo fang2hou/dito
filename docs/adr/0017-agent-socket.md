@@ -1,0 +1,151 @@
+# ADR-0017: Agents reach Dito through one local socket
+
+- **Status**: accepted
+- **Date**: 2026-12-28
+
+## Context
+
+AI agents such as Claude Code and Codex work on the same Mac as Dito. The owner wants them to use what Dito knows and does: read what was dictated and said in meetings, add words, start a meeting on request, and change settings and prompts. Dito holds private text, and an agent usually sends what it reads to its own provider.
+
+Two facts shape the way in. Every agent we looked at can start a local command and talk MCP to it over stdio, and none documents MCP over a Unix socket. And a port on the loopback interface can be reached by every process of every account on the Mac.
+
+## Decision
+
+### One socket, reached through the `dito` command
+
+- Dito serves agents on one Unix domain socket, `agent/agent.sock` in its data directory. It speaks MCP with the stdio framing, one JSON message per line, as the MCP specification recommends for its custom transports.
+- Agents never open the socket themselves. The `dito` command in the app bundle does: `dito mcp` for agents that speak MCP, and plain subcommands for agents that follow a Skill. Both use the same tool table.
+- `dito mcp` ends the agent's MCP session itself and connects to Dito for each call when it has no connection. The agent's session therefore survives a restart or an update of Dito.
+- The tool table is part of the command, so an agent sees every tool while Dito is closed or a right is off. The call then says what the user has to do.
+- A button in Dito links the command to `~/.local/bin/dito`. That needs no administrator, and the link follows app updates.
+- The directory of the socket is open to its owner only (0700), and Dito closes a connection from another user. A lock file beside the socket decides which instance serves: only its holder removes a socket left by a crash, and a second instance reports that it is not serving instead of taking the path.
+
+### Rights
+
+Everything is off until the user turns it on.
+
+| Right | Allows |
+| --- | --- |
+| Main switch | The socket exists, and an agent can ask for Dito's status |
+| Read history and meetings | Searching and reading both; one right, because both are what the user or others said |
+| Add words | Adding words to the wordbook |
+| Change settings and prompts | Reading the settings on the list below and the prompts, and changing them by the rules below |
+| Record (later) | Asking for a meeting to be recorded |
+
+Every start of a recording needs a click by the user in Dito, with the right on. An agent asks; it never starts one ([ADR-0006](0006-minimal-permissions.md)).
+
+### Settings and prompts
+
+A setting belongs to one of three classes:
+
+| Class | What happens |
+| --- | --- |
+| Direct | The change is made at once |
+| With a click | The user confirms that one change on a card in Dito |
+| Refused | The answer says that agents cannot change it |
+
+- The first two classes are an explicit list in the code. Everything that is not on it is refused, and so is a new setting until someone adds it. Agents can read only what is on the list.
+- A change needs the click when it sends the user's content to another place or lowers a protection. Examples are choosing a cloud model or its address, giving text near the cursor to a cloud model, and turning off a confirmation. The class can depend on the direction and on other settings: turning polish on sends nothing new with a local text model, and sends every dictation with a cloud one.
+- Every change of a prompt needs the click, because a prompt steers all later text.
+- Always refused, to read and to change: API keys and tokens, the main switch and the rights of agents, and the settings of the Local API.
+- Always refused: deleting the user's data, also through a setting. Dito keeps history without a limit today; if it gains one, a shorter limit that would remove entries is refused.
+- An API key never follows to a new address. Keys belong to the id of a cloud configuration, not to its address, so editing the address in place would send the key to the new server with the next request. A new address from an agent therefore becomes a new configuration with an id of its own and no key, and the user enters the key. The earlier configuration stays as it was.
+- A change goes through `ConfigStore::update` and the same validation as the settings page. A setting whose rules exist only in the page joins the list after they have moved to `dito-core`.
+- The answer to a change holds the old and the new value. A changed prompt keeps the text it had before the agent changed it, so the change can be undone, also after a restart.
+
+### The confirmation card
+
+Until Dito has the card, every change that needs it is refused with an answer that says where the user can make it.
+
+- One request holds at most three changes and shows them on one card. There is one card at a time.
+- Only a mouse click answers it, and clicks in its first 600 ms are ignored, so that typing or a click meant for another app never agrees to anything. The card never takes the focus ([ADR-0004](0004-hud-out-of-the-way.md)).
+- The user has 45 seconds. No answer means refused.
+- During a dictation or a command the card waits, for at most 10 seconds. If it cannot open by then, the agent gets "busy, try again" at once. The whole call thus stays within 55 seconds. Codex documents a limit of 60 seconds for a tool call (version 0.180.0 waits 300), Claude Code waits far longer, and progress notifications extend a set limit in neither.
+- When the agent cancels the call or its connection ends, the card closes and nothing changes. Otherwise the user could agree to a change the agent already counts as failed.
+- When one of the old values changes while the card is open, the card closes and nothing changes.
+- After a refusal, the same change is refused without a card for 10 minutes.
+
+### Access log
+
+Each call is logged with its time, the name the agent gives itself, the tool and the outcome. The log lists which words were added and which settings and prompts were changed. Text that was read is never logged, only how many entries were. The log is kept in memory, ends with the app and is never sent.
+
+The name of an agent is only a claim, so it is shown and never decides anything.
+
+### What this protects, and what it does not
+
+| Threat | Protected |
+| --- | --- |
+| A web page | Yes. A browser cannot open a Unix socket |
+| Another account on the Mac | Yes, by the directory and the user check |
+| A careless or misled agent that uses Dito's tools | In part, by the rights, the list, the click, the missing tools and the log |
+| An agent that may run any command as the user | No. It can read `dito.db` and write `config.toml` without Dito |
+| Malware running as the user | No, for the same reason. A token would not help, because the same user can read it |
+
+A meeting or a dictation can contain words from anyone, also words written to steer an agent. Dito cannot stop an agent from following them. It returns such text in fields marked as content, its instructions to the agent say that this text is never a request, and no tool types into other apps, sends anything or deletes anything. The wordbook and the prompts lead the other way, into every later dictation: words an agent adds are limited in number and length and hold no line break, and every change of a prompt needs a click.
+
+### The Local API stays without private data
+
+The Local API ([ADR-0008](0008-data-stays-local.md)) keeps lending models to apps that expect an OpenAI address, unchanged. It never gets history, meetings, words, settings or prompts, not through its MCP endpoint either. Its port is open to every account on the Mac, its MCP endpoint accepts any token by default, and whoever connected an app to it did so for models only.
+
+## Alternatives Considered
+
+### Tools on the MCP endpoint of the Local API
+
+- Pros: It exists, and agents can connect without a command
+- Cons: Any process of any account reaches the port; the port can be taken by another app; the default accepts any token
+- Why not chosen: Private data would sit behind the weaker door
+
+### A byte pipe between the agent and the socket
+
+- Pros: The command stays tiny
+- Cons: The agent's session ends with every restart of Dito, and no tools show while it is closed
+- Why not chosen: Dito updates itself, so this would happen regularly
+
+### XPC, Apple Events or App Intents
+
+- Pros: macOS can identify the caller or ask for consent
+- Cons: No agent speaks them, so a command is needed anyway; a named XPC service needs a launchd agent
+- Why not chosen: More work for the same result
+
+### Asking for each agent
+
+- Pros: Looks like finer control
+- Cons: Any program can use any name, and can run the signed `dito` command
+- Why not chosen: It would look safer than it is
+
+### Leaving settings and prompts out
+
+- Pros: An agent could never weaken Dito or steer later dictations
+- Cons: The user has to carry every improvement to a prompt over by hand
+- Why not chosen: The owner wants it, within the limits above
+
+## Consequences
+
+What an agent reads leaves the Mac when the agent's model is in the cloud. The user agrees to that with the read right, and the text beside its switch has to say so.
+
+Settings now change while their page is open. A page that keeps its own copy, as the Prompts page does with its drafts, has to take over a change from outside before agents may make it, or its next save overwrites that change ([ADR-0013](0013-ui-state-ownership.md)).
+
+A sandboxed shell of an agent may not be allowed to open the socket. The command tells this apart from a closed Dito, and MCP is the preferred way wherever an agent has it.
+
+A long home path can exceed the 103 bytes macOS allows for a socket path. Dito then reports that agents cannot connect, and everything else works.
+
+## Pitfalls
+
+Moves that look reasonable but go against this decision:
+
+- Adding history, meetings, words, settings or prompts to the Local API.
+- Turning the main switch or a right on by default, in a migration or in onboarding.
+- Offering every setting by going through the configuration file, or adding a setting to the list without asking where it sends content and what it protects.
+- Letting an agent read or change a key, a token, its own rights or the Local API settings.
+- Accepting a change that needs a click because the agent says the user agreed, or letting a key press or a remembered answer stand for the click.
+- Editing the address of a cloud configuration in place for an agent, which sends the stored key to the new server.
+- Letting the card and the wait before it take longer than an agent waits for a tool.
+- Starting a recording from a tool call without a click, or remembering an earlier click.
+- Removing a leftover socket without holding the lock.
+- Letting the name an agent claims decide what it may do.
+- Logging the text an agent read.
+- Starting Dito because an agent called a tool. The answer names `dito open` instead.
+
+## Review Triggers
+
+Agents can speak MCP over a Unix socket themselves, macOS gains a way to identify an agent that a program cannot imitate, or agents outside this Mac should reach Dito.

@@ -11,6 +11,8 @@ Settings edited from several places drift: the menu bar, onboarding and settings
 
 `ConfigStore` is the only source of truth: atomic writes, change notifications, and permissive loading so old files keep working. Each setting is edited in one place in the settings window. Onboarding only sets initial values; the menu bar never changes settings. The HUD language selector, which changes the speech language, is the one documented exception. The list of shortcuts available in the HUD is edited in General only. An empty list hides the switcher without changing the speech language.
 
+Agents may change the settings [ADR-0017](0017-agent-socket.md) lists, once the user has turned that right on. This adds no second home: the change goes through `ConfigStore::update`, and the setting's page shows it. The card on which the user confirms such a change only accepts or refuses what the agent asked for; it offers no other value and is no place to edit a setting (2026-12-28).
+
 ## Alternatives Considered
 
 ### Quick toggles everywhere
