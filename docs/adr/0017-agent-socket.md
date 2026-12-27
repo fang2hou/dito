@@ -5,7 +5,7 @@
 
 ## Context
 
-AI agents such as Claude Code and Codex work on the same Mac as Dito. The owner wants them to use what Dito knows and does: read what was dictated and said in meetings, add words, start a meeting on request, and change settings and prompts. Dito holds private text, and an agent usually sends what it reads to its own provider.
+AI agents such as Claude Code and Codex work on the same Mac as Dito. The owner wants them to use what Dito knows and does: read what was dictated and said in meetings, add words, use its models, start a meeting on request, and change settings and prompts. Dito holds private text, and an agent usually sends what it reads to its own provider.
 
 Two facts shape the way in. Every agent we looked at can start a local command and talk MCP to it over stdio, and none documents MCP over a Unix socket. And a port on the loopback interface can be reached by every process of every account on the Mac.
 
@@ -26,11 +26,16 @@ Everything is off until the user turns it on.
 
 | Right | Allows |
 | --- | --- |
-| Main switch | The socket exists, and an agent can ask for Dito's status |
+| Main switch | The socket exists, and an agent can ask for Dito's status, as described below |
 | Read history and meetings | Searching and reading both; one right, because both are what the user or others said |
 | Add words | Adding words to the wordbook |
+| Use models | Listing the models Dito is set to, and having the text model in use write a text |
 | Change settings and prompts | Reading the settings on the list below and the prompts, and changing them by the rules below |
 | Record (later) | Asking for a meeting to be recorded |
+
+The status needs no right beyond the main switch. It tells an agent whether the user is dictating and whether a meeting is being recorded at that moment. It also names the state of the two models and whether they are in the cloud, the macOS permissions, the rights and the version. It never holds text, a title or the name of a model.
+
+Using models is a right of its own because of the cloud: a cloud text model costs the user money and receives everything the agent sends.
 
 Every start of a recording needs a click by the user in Dito, with the right on. An agent asks; it never starts one ([ADR-0006](0006-minimal-permissions.md)).
 
@@ -44,8 +49,9 @@ A setting belongs to one of three classes:
 | With a click | The user confirms that one change on a card in Dito |
 | Refused | The answer says that agents cannot change it |
 
-- The first two classes are an explicit list in the code. Everything that is not on it is refused, and so is a new setting until someone adds it. Agents can read only what is on the list.
+- The first two classes are the list below. Everything that is not on it is refused, and so is a new setting until someone adds it. Agents can read only what is on the list.
 - A change needs the click when it sends the user's content to another place or lowers a protection. Examples are choosing a cloud model or its address, giving text near the cursor to a cloud model, and turning off a confirmation. The class can depend on the direction and on other settings: turning polish on sends nothing new with a local text model, and sends every dictation with a cloud one.
+- All other settings on the list are direct, because they change only how Dito looks and behaves on this Mac.
 - Every change of a prompt needs the click, because a prompt steers all later text.
 - Always refused, to read and to change: API keys and tokens, the main switch and the rights of agents, and the settings of the Local API.
 - Always refused: deleting the user's data, also through a setting. Dito keeps history without a limit today; if it gains one, a shorter limit that would remove entries is refused.
@@ -53,21 +59,44 @@ A setting belongs to one of three classes:
 - A change goes through `ConfigStore::update` and the same validation as the settings page. A setting whose rules exist only in the page joins the list after they have moved to `dito-core`.
 - The answer to a change holds the old and the new value. A changed prompt keeps the text it had before the agent changed it, so the change can be undone, also after a restart.
 
+The list, by the names in `config.toml`. The code gets it with the tools for settings, and a later change of it changes this table too:
+
+| Setting | Direct | With a click |
+| --- | --- | --- |
+| `general.record_mode`, `general.music_mute` | every value | |
+| `general.preferred_language`, `general.hud_languages`, `general.display_language` | every value | |
+| `general.appearance`, `general.hud_appearance`, `general.show_dock_icon` | every value | |
+| `general.hud_position`, `general.hud_height_level` | every value | |
+| `general.insert_method` | `key_input` | `paste`, because clipboard managers can keep the text |
+| `general.confirm_before_replace` | on | off |
+| `general.cursor_text_to_cloud` | off | on |
+| `general.auto_check_updates` | on | off, because security fixes then arrive later |
+| `polish.enabled`, `wordbook_for_polish`, `transcription.auto_title` | off, and on with a local text model | on with a cloud text model |
+| `wordbook_suggestions` | off | on, because it reads text back from other apps |
+
+The choice of the speech and text models joins the list after the card exists.
+
+### Models
+
+- The tools `generate_text` and `list_local_models` move here from the MCP endpoint of the Local API, behind the right to use models. The resource `dito://models` is dropped, because `list_local_models` returns the same.
+- `generate_text` answers within 55 seconds, the time to load the model included, for the same reason as the card below. At the limit it returns the text written so far, which may be none, and says that it is incomplete.
+- When the agent cancels the call or its connection ends, the model stops writing.
+
 ### The confirmation card
 
 Until Dito has the card, every change that needs it is refused with an answer that says where the user can make it.
 
 - One request holds at most three changes and shows them on one card. There is one card at a time.
 - Only a mouse click answers it, and clicks in its first 600 ms are ignored, so that typing or a click meant for another app never agrees to anything. The card never takes the focus ([ADR-0004](0004-hud-out-of-the-way.md)).
-- The user has 45 seconds. No answer means refused.
+- The user has 45 seconds. Without an answer, that call is refused.
 - During a dictation or a command the card waits, for at most 10 seconds. If it cannot open by then, the agent gets "busy, try again" at once. The whole call thus stays within 55 seconds. Codex documents a limit of 60 seconds for a tool call (version 0.180.0 waits 300), Claude Code waits far longer, and progress notifications extend a set limit in neither.
 - When the agent cancels the call or its connection ends, the card closes and nothing changes. Otherwise the user could agree to a change the agent already counts as failed.
 - When one of the old values changes while the card is open, the card closes and nothing changes.
-- After a refusal, the same change is refused without a card for 10 minutes.
+- After a click on refuse, the same change is refused without a card for 10 minutes. A card that closed without an answer does not start this, because the user may have been away: the agent may ask once more. A second card without an answer does start it.
 
 ### Access log
 
-Each call is logged with its time, the name the agent gives itself, the tool and the outcome. The log lists which words were added and which settings and prompts were changed. Text that was read is never logged, only how many entries were. The log is kept in memory, ends with the app and is never sent.
+Each call is logged with its time, the name the agent gives itself, the tool and the outcome. The log lists which words were added and which settings and prompts were changed. Text that was read is never logged, only how many entries were, and neither is text sent to a model or written by it. The log is kept in memory, ends with the app and is never sent.
 
 The name of an agent is only a claim, so it is shown and never decides anything.
 
@@ -83,9 +112,12 @@ The name of an agent is only a claim, so it is shown and never decides anything.
 
 A meeting or a dictation can contain words from anyone, also words written to steer an agent. Dito cannot stop an agent from following them. It returns such text in fields marked as content, its instructions to the agent say that this text is never a request, and no tool types into other apps, sends anything or deletes anything. The wordbook and the prompts lead the other way, into every later dictation: words an agent adds are limited in number and length and hold no line break, and every change of a prompt needs a click.
 
-### The Local API stays without private data
+### The Local API keeps only its OpenAI routes
 
-The Local API ([ADR-0008](0008-data-stays-local.md)) keeps lending models to apps that expect an OpenAI address, unchanged. It never gets history, meetings, words, settings or prompts, not through its MCP endpoint either. Its port is open to every account on the Mac, its MCP endpoint accepts any token by default, and whoever connected an app to it did so for models only.
+- The Local API ([ADR-0008](0008-data-stays-local.md)) keeps lending models to apps that expect an OpenAI address, through `/v1/models`, `/v1/chat/completions` and `/v1/audio/transcriptions`. These stay unchanged.
+- Its `/mcp` route and the setting `local_api.mcp_any_token` go away. Two MCP servers in one app would give agents two doors with different rules, and the one on the port is open to every account on the Mac and accepts any token by default.
+- Both end in the release in which the page for agents appears, so nobody loses the old way before the new one can be turned on. From then on `/mcp` answers that it has moved and where to turn agent access on.
+- The Local API never gets history, meetings, words, settings or prompts. Whoever connected an app to it did so for models only.
 
 ## Alternatives Considered
 
@@ -93,7 +125,7 @@ The Local API ([ADR-0008](0008-data-stays-local.md)) keeps lending models to app
 
 - Pros: It exists, and agents can connect without a command
 - Cons: Any process of any account reaches the port; the port can be taken by another app; the default accepts any token
-- Why not chosen: Private data would sit behind the weaker door
+- Why not chosen: Private data would sit behind the weaker door, so that endpoint moves to the socket instead
 
 ### A byte pipe between the agent and the socket
 
@@ -121,7 +153,9 @@ The Local API ([ADR-0008](0008-data-stays-local.md)) keeps lending models to app
 
 ## Consequences
 
-What an agent reads leaves the Mac when the agent's model is in the cloud. The user agrees to that with the read right, and the text beside its switch has to say so.
+What an agent reads leaves the Mac when the agent's model is in the cloud. The user agrees to that with the read right, and the text beside its switch has to say so. What an agent has a cloud text model write also leaves the Mac, to the provider the user chose, and the switch for models has to say that and name the cost.
+
+An agent set up with the address of `/mcp` has to be set up again with the `dito` command, and the user has to turn on the right to use models.
 
 Settings now change while their page is open. A page that keeps its own copy, as the Prompts page does with its drafts, has to take over a change from outside before agents may make it, or its next save overwrites that change ([ADR-0013](0013-ui-state-ownership.md)).
 
@@ -133,13 +167,13 @@ A long home path can exceed the 103 bytes macOS allows for a socket path. Dito t
 
 Moves that look reasonable but go against this decision:
 
-- Adding history, meetings, words, settings or prompts to the Local API.
+- Adding history, meetings, words, settings or prompts to the Local API, or giving it an MCP endpoint again.
 - Turning the main switch or a right on by default, in a migration or in onboarding.
 - Offering every setting by going through the configuration file, or adding a setting to the list without asking where it sends content and what it protects.
 - Letting an agent read or change a key, a token, its own rights or the Local API settings.
 - Accepting a change that needs a click because the agent says the user agreed, or letting a key press or a remembered answer stand for the click.
 - Editing the address of a cloud configuration in place for an agent, which sends the stored key to the new server.
-- Letting the card and the wait before it take longer than an agent waits for a tool.
+- Letting the card and the wait before it, or `generate_text`, take longer than an agent waits for a tool.
 - Starting a recording from a tool call without a click, or remembering an earlier click.
 - Removing a leftover socket without holding the lock.
 - Letting the name an agent claims decide what it may do.
