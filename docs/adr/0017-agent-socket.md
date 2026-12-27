@@ -15,7 +15,7 @@ Two facts shape the way in. Every agent we looked at can start a local command a
 
 - Dito serves agents on one Unix domain socket, `agent/agent.sock` in its data directory. It speaks MCP with the stdio framing, one JSON message per line, as the MCP specification recommends for its custom transports.
 - Agents never open the socket themselves. The `dito` command in the app bundle does: `dito mcp` for agents that speak MCP, and plain subcommands for agents that follow a Skill. Both use the same tool table.
-- `dito mcp` ends the agent's MCP session itself and connects to Dito for each call when it has no connection. The agent's session therefore survives a restart or an update of Dito.
+- `dito mcp` ends the agent's MCP session itself and opens one connection to Dito for each call. The agent's session therefore survives a restart or an update of Dito, and a call the agent cancels or leaves ends at Dito with its connection.
 - The tool table is part of the command, so an agent sees every tool while Dito is closed or a right is off. The call then says what the user has to do.
 - A button in Dito links the command to `~/.local/bin/dito`. That needs no administrator, and the link follows app updates.
 - The directory of the socket is open to its owner only (0700), and Dito closes a connection from another user. A lock file beside the socket decides which instance serves: only its holder removes a socket left by a crash, and a second instance reports that it is not serving instead of taking the path.
@@ -186,4 +186,4 @@ Agents can speak MCP over a Unix socket themselves, macOS gains a way to identif
 
 ## Code
 
-`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).
