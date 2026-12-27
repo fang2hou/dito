@@ -11,21 +11,24 @@ use serde_json::json;
 use tokio::net::UnixStream;
 use tokio_util::sync::CancellationToken;
 
+use super::connection::Connection;
 use super::{Deps, status};
 
 const MAX_LOGGED_NAME: usize = 64;
 
 pub(super) struct AgentServer {
-    deps: Arc<Deps>,
+    pub(super) deps: Arc<Deps>,
+    /// `AgentTool::right`, except in the test of a refused call: no tool needs a right yet.
+    pub(super) right_of: fn(AgentTool) -> Option<Right>,
 }
 
 impl AgentServer {
     pub(super) fn new(deps: Arc<Deps>) -> Self {
-        Self { deps }
+        Self { deps, right_of: AgentTool::right }
     }
 
     fn call(&self, tool: AgentTool) -> CallToolResult {
-        if let Some(reason) = refusal(tool.right(), &self.deps.cfg.get().agents.rights) {
+        if let Some(reason) = refusal((self.right_of)(tool), &self.deps.cfg.get().agents.rights) {
             return CallToolResult::error(vec![ContentBlock::text(reason)]);
         }
         match tool {
@@ -34,8 +37,11 @@ impl AgentServer {
     }
 }
 
-pub(super) async fn serve(server: AgentServer, stream: UnixStream, cancel: CancellationToken) {
-    match server.serve_with_ct(stream, cancel).await {
+pub(super) async fn serve(server: impl ServerHandler, stream: UnixStream, switched_off: CancellationToken) {
+    // A child, because rmcp cancels the token of a session that ends.
+    let session = switched_off.child_token();
+    let connection = Connection::new(stream, switched_off, session.clone());
+    match server.serve_with_ct(connection, session).await {
         Ok(session) => drop(session.waiting().await),
         Err(e) => tracing::debug!("an agent connection ended before it began: {e}"),
     }
@@ -46,6 +52,7 @@ pub(super) fn refusal(right: Option<Right>, rights: &Rights) -> Option<String> {
     let what = match right {
         Right::ReadHistoryAndMeetings => "read history and meetings",
         Right::AddWords => "add words",
+        Right::UseModels => "use models",
         Right::ChangeSettingsAndPrompts => "change settings and prompts",
     };
     Some(format!("The user has not allowed agents to {what}. Only the user can turn this on in Dito."))

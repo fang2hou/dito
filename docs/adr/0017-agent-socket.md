@@ -186,4 +186,4 @@ Agents can speak MCP over a Unix socket themselves, macOS gains a way to identif
 
 ## Code
 
-`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).

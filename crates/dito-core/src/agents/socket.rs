@@ -15,7 +15,8 @@ pub enum ClaimError {
     Io(#[from] io::Error),
 }
 
-/// The socket this process owns. Dropping it removes the socket and then gives up the lock.
+/// The socket this process owns. Dropping it removes the socket and then gives up the lock. The directory and the lock
+/// file stay: if one instance removed the file while another opened it, both could hold a lock.
 pub(super) struct Socket {
     listener: UnixListener,
     path: PathBuf,
@@ -51,10 +52,12 @@ impl Socket {
     pub(super) async fn accept(&self) -> io::Result<UnixStream> {
         loop {
             let (stream, _) = self.listener.accept().await?;
-            if stream.peer_cred().is_ok_and(|peer| peer.uid() == self.owner) {
-                return Ok(stream);
+            match stream.peer_cred() {
+                Ok(peer) if peer.uid() == self.owner => return Ok(stream),
+                Ok(_) => tracing::warn!("agent access refused a connection from another account"),
+                // The other end has already left, so nobody is there to be named or served.
+                Err(_) => {}
             }
-            tracing::warn!("agent access refused a connection from another account");
         }
     }
 }

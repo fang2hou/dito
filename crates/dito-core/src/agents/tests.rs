@@ -4,8 +4,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use dito_agent::{AgentTool, Permission, Permissions, Right, Rights, socket_dir, socket_path};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use super::*;
@@ -52,18 +55,24 @@ struct Fixture {
     status: watch::Receiver<ServiceStatus>,
 }
 
-fn dito_in(data_dir: &Path) -> Fixture {
+fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<TranscriptionStatus>) {
     let cfg = Arc::new(ConfigStore::open(data_dir.join("config.toml")).unwrap());
     let (hud, _) = watch::channel(HudState::Hidden);
     let (transcription, _) = watch::channel(TranscriptionStatus::default());
     let deps = Deps {
-        cfg: cfg.clone(),
+        cfg,
         data_dir: data_dir.to_owned(),
         hud: hud.subscribe(),
         transcription: transcription.subscribe(),
         local: Arc::new(Stopped),
         permissions: Arc::new(MicrophoneOnly),
     };
+    (deps, hud, transcription)
+}
+
+fn dito_in(data_dir: &Path) -> Fixture {
+    let (deps, hud, transcription) = deps_in(data_dir);
+    let cfg = deps.cfg.clone();
     let status = spawn(deps, &tokio::runtime::Handle::current());
     Fixture { cfg, hud, transcription, status }
 }
@@ -72,6 +81,10 @@ impl Fixture {
     async fn set(&mut self, change: impl FnOnce(&mut Config), reached: fn(&ServiceStatus) -> bool) {
         self.cfg.update(change).unwrap();
         tokio::time::timeout(Duration::from_secs(5), self.status.wait_for(reached)).await.unwrap().unwrap();
+    }
+
+    async fn turn_off(&mut self) {
+        self.set(|cfg| cfg.agents.enabled = false, |status| matches!(status, ServiceStatus::Stopped)).await;
     }
 
     async fn turn_on(&mut self) {
@@ -83,7 +96,11 @@ struct Agent(BufReader<UnixStream>);
 
 impl Agent {
     async fn connect(data_dir: &Path) -> Self {
-        let mut agent = Self(BufReader::new(UnixStream::connect(socket_path(data_dir)).await.unwrap()));
+        Self::greet(UnixStream::connect(socket_path(data_dir)).await.unwrap()).await
+    }
+
+    async fn greet(stream: UnixStream) -> Self {
+        let mut agent = Self(BufReader::new(stream));
         let hello = json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {},
@@ -129,7 +146,7 @@ async fn agents_reach_dito_only_while_the_switch_is_on() {
     assert_eq!(tools["result"]["tools"][0]["name"], "status");
     assert_eq!(tools["result"]["tools"][0]["annotations"]["readOnlyHint"], true);
 
-    dito.set(|cfg| cfg.agents.enabled = false, |status| matches!(status, ServiceStatus::Stopped)).await;
+    dito.turn_off().await;
     assert_eq!(agent.line().await, "", "an open connection ends with the switch");
     assert!(!socket_path(dir.path()).exists());
 }
@@ -149,6 +166,93 @@ async fn an_agent_that_leaves_does_not_end_the_service_for_the_others() {
 }
 
 #[tokio::test]
+async fn the_switch_ends_a_connection_whose_agent_does_not_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dito = dito_in(dir.path());
+    dito.turn_on().await;
+    let mut agent = Agent::connect(dir.path()).await;
+    for id in 0..200 {
+        let call = json!({ "name": "status", "arguments": {} });
+        agent.write(json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": call })).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    dito.turn_off().await;
+    let written = agent.0.write_all(b"\n").await;
+    assert_eq!(written.unwrap_err().kind(), std::io::ErrorKind::BrokenPipe, "nothing is read from it any more");
+    let mut answers = 0;
+    while !agent.line().await.is_empty() {
+        answers += 1;
+    }
+    assert!(answers < 200, "the answers that did not fit were not delivered");
+}
+
+#[tokio::test]
+async fn connections_above_the_limit_are_closed_until_one_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dito = dito_in(dir.path());
+    dito.turn_on().await;
+    let mut agents = Vec::new();
+    for _ in 0..MAX_CONNECTIONS {
+        agents.push(Agent::connect(dir.path()).await);
+    }
+    let is_closed = async || {
+        let mut stream = UnixStream::connect(socket_path(dir.path())).await.unwrap();
+        let mut buf = [0];
+        let read = tokio::time::timeout(Duration::from_millis(200), stream.read(&mut buf)).await;
+        matches!(read, Ok(Ok(0)))
+    };
+    assert!(is_closed().await);
+    assert_eq!(agents[0].status().await["dictation"], "idle");
+
+    agents.pop();
+    let room = async { while is_closed().await {} };
+    tokio::time::timeout(Duration::from_secs(5), room).await.unwrap();
+}
+
+/// Stands for a tool that waits for the user, and reports when its call begins and ends.
+struct Waits(tokio::sync::mpsc::UnboundedSender<&'static str>);
+
+impl ServerHandler for Waits {
+    async fn call_tool(
+        &self,
+        _: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        self.0.send("waits").unwrap();
+        context.ct.cancelled().await;
+        self.0.send("ended").unwrap();
+        Ok(CallToolResult::success(Vec::new()).into())
+    }
+}
+
+#[tokio::test]
+async fn a_waiting_tool_hears_at_once_that_nobody_waits_for_its_answer() {
+    for how in ["the agent leaves", "the agent cancels", "the switch"] {
+        let (stream, dito_side) = UnixStream::pair().unwrap();
+        let (tx, mut tool) = tokio::sync::mpsc::unbounded_channel();
+        let switch = CancellationToken::new();
+        tokio::spawn(server::serve(Waits(tx), dito_side, switch.clone()));
+        let mut agent = Agent::greet(stream).await;
+        let call = json!({ "name": "waits", "arguments": {} });
+        agent.write(json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": call })).await;
+        assert_eq!(tool.recv().await, Some("waits"));
+
+        match how {
+            "the agent leaves" => drop(agent),
+            "the agent cancels" => {
+                let cancelled = json!({ "requestId": 7 });
+                let method = "notifications/cancelled";
+                agent.write(json!({ "jsonrpc": "2.0", "method": method, "params": cancelled })).await;
+            }
+            _ => switch.cancel(),
+        }
+        let ended = tokio::time::timeout(Duration::from_secs(1), tool.recv()).await;
+        assert_eq!(ended, Ok(Some("ended")), "{how}");
+    }
+}
+
+#[tokio::test]
 async fn the_status_tool_follows_what_dito_does_and_what_the_user_allows() {
     let dir = tempfile::tempdir().unwrap();
     let mut dito = dito_in(dir.path());
@@ -163,7 +267,12 @@ async fn the_status_tool_follows_what_dito_does_and_what_the_user_allows() {
             "speech_model": "stopped",
             "text_model": "stopped",
             "permissions": { "microphone": "granted", "accessibility": "denied", "system_audio": "not_determined" },
-            "rights": { "read_history_and_meetings": false, "add_words": false, "change_settings_and_prompts": false }
+            "rights": {
+                "read_history_and_meetings": false,
+                "add_words": false,
+                "use_models": false,
+                "change_settings_and_prompts": false
+            }
         })
     );
 
@@ -180,6 +289,25 @@ async fn the_status_tool_follows_what_dito_does_and_what_the_user_allows() {
     assert_eq!(status["meeting"], "finishing");
     assert_eq!(status["text_model"], "off");
     assert_eq!(status["rights"]["add_words"], true, "a right counts at once, on an open connection");
+}
+
+#[tokio::test]
+async fn a_call_without_its_right_is_refused_over_the_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    let (deps, ..) = deps_in(dir.path());
+    let cfg = deps.cfg.clone();
+    let server = AgentServer { deps: Arc::new(deps), right_of: |_| Some(Right::AddWords) };
+    let (stream, dito_side) = UnixStream::pair().unwrap();
+    tokio::spawn(server::serve(server, dito_side, CancellationToken::new()));
+    let mut agent = Agent::greet(stream).await;
+    let call = json!({ "name": "status", "arguments": {} });
+    let refused = agent.request("tools/call", call).await["result"].clone();
+    assert_eq!(refused["isError"], true);
+    assert_eq!(refused["structuredContent"], Value::Null);
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("add words"), "{refused}");
+
+    cfg.update(|cfg| cfg.agents.rights.add_words = true).unwrap();
+    assert_eq!(agent.status().await["dictation"], "idle");
 }
 
 #[test]

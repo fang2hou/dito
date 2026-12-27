@@ -1,6 +1,7 @@
 //! Agent access (ADR-0017): an opt-in MCP server on a Unix socket in the data directory, reached through the `dito`
 //! command. It follows `ConfigStore` as the Local API does, and asks for the rights at every call.
 
+mod connection;
 mod server;
 mod socket;
 mod status;
@@ -10,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use server::AgentServer;
@@ -24,6 +26,9 @@ use crate::transcription::TranscriptionStatus;
 
 /// Accepting fails when the process has no file descriptor left, so the next try waits.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+
+/// macOS gives an app 256 file descriptors, and without a free one Dito cannot save. Each open connection needs one.
+const MAX_CONNECTIONS: usize = 32;
 
 pub struct Deps {
     pub cfg: Arc<ConfigStore>,
@@ -50,17 +55,18 @@ pub fn spawn(deps: Deps, rt: &tokio::runtime::Handle) -> watch::Receiver<Service
 
 struct Listener {
     cancel: CancellationToken,
-    task: tokio::task::JoinHandle<Option<()>>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Listener {
     fn start(deps: &Arc<Deps>) -> Result<Self, ClaimError> {
         let socket = Socket::claim(&deps.data_dir)?;
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(cancel.clone().run_until_cancelled_owned(accept(socket, deps.clone(), cancel.clone())));
+        let task = tokio::spawn(accept(socket, deps.clone(), cancel.clone()));
         Ok(Self { cancel, task })
     }
 
+    /// Returns once every connection is closed.
     async fn stop(self) {
         self.cancel.cancel();
         let _ = self.task.await;
@@ -68,18 +74,32 @@ impl Listener {
 }
 
 async fn accept(socket: Socket, deps: Arc<Deps>, cancel: CancellationToken) {
+    let mut connections = JoinSet::new();
+    let mut limit_logged = false;
     loop {
-        match socket.accept().await {
+        let accepted = tokio::select! {
+            () = cancel.cancelled() => break,
+            Some(_) = connections.join_next() => continue,
+            accepted = socket.accept() => accepted,
+        };
+        match accepted {
+            Ok(_) if connections.len() >= MAX_CONNECTIONS => {
+                if !limit_logged {
+                    tracing::warn!("agent access closes new connections, because {MAX_CONNECTIONS} are open");
+                    limit_logged = true;
+                }
+            }
             Ok(stream) => {
-                // A child, because a session cancels its token when its agent leaves.
-                tokio::spawn(server::serve(AgentServer::new(deps.clone()), stream, cancel.child_token()));
+                connections.spawn(server::serve(AgentServer::new(deps.clone()), stream, cancel.clone()));
             }
             Err(e) => {
                 tracing::warn!("agent access could not accept a connection: {e}");
-                tokio::time::sleep(ACCEPT_RETRY).await;
+                let _ = tokio::time::timeout(ACCEPT_RETRY, cancel.cancelled()).await;
             }
         }
     }
+    drop(socket);
+    while connections.join_next().await.is_some() {}
 }
 
 async fn supervise(deps: Arc<Deps>, status: watch::Sender<ServiceStatus>) {

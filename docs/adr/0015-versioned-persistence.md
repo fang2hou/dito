@@ -45,7 +45,7 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 24 | `polish.escalation` is removed, because tiered polish left the app before any screen could set it up. The rest of `polish` keeps its values, and the backup keeps a table written by hand |
 | 25 | `general` gains `cursor_text_to_cloud` (off: a cloud text model gets no text from around the cursor or the selection). Nothing is rewritten; the version bump lets older builds, which always send that text, report `NewerSchema` instead of dropping the choice |
 | 26 | `wordbook_suggestions` at the top level (on, also for a file from before it: an inserted dictation is read back once to suggest the words the user corrected). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice of a user who switched it off |
-| 27 | Agent access gains its `agents` table: `enabled` (off) and `agents.rights` with `read_history_and_meetings`, `add_words` and `change_settings_and_prompts` (all off). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping what the user allowed |
+| 27 | Agent access gains its `agents` table: `enabled` (off) and `agents.rights` with `read_history_and_meetings`, `add_words`, `use_models` and `change_settings_and_prompts` (all off). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping what the user allowed |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
 

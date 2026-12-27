@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 pub enum Right {
     ReadHistoryAndMeetings,
     AddWords,
+    UseModels,
     ChangeSettingsAndPrompts,
 }
 
@@ -14,6 +15,7 @@ pub enum Right {
 pub struct Rights {
     pub read_history_and_meetings: bool,
     pub add_words: bool,
+    pub use_models: bool,
     pub change_settings_and_prompts: bool,
 }
 
@@ -22,6 +24,7 @@ impl Rights {
         match right {
             Right::ReadHistoryAndMeetings => self.read_history_and_meetings,
             Right::AddWords => self.add_words,
+            Right::UseModels => self.use_models,
             Right::ChangeSettingsAndPrompts => self.change_settings_and_prompts,
         }
     }
