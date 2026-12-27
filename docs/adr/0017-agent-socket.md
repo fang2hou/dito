@@ -26,11 +26,13 @@ Everything is off until the user turns it on.
 
 | Right | Allows |
 | --- | --- |
-| Main switch | The socket exists, and an agent can ask for Dito's status |
+| Main switch | The socket exists, and an agent can ask for Dito's status, as described below |
 | Read history and meetings | Searching and reading both; one right, because both are what the user or others said |
 | Add words | Adding words to the wordbook |
 | Change settings and prompts | Reading the settings on the list below and the prompts, and changing them by the rules below |
 | Record (later) | Asking for a meeting to be recorded |
+
+The status needs no right beyond the main switch. It tells an agent whether the user is dictating and whether a meeting is being recorded at that moment. It also names the state of the two models and whether they are in the cloud, the macOS permissions, the rights and the version. It never holds text, a title or the name of a model.
 
 Every start of a recording needs a click by the user in Dito, with the right on. An agent asks; it never starts one ([ADR-0006](0006-minimal-permissions.md)).
 
@@ -44,8 +46,9 @@ A setting belongs to one of three classes:
 | With a click | The user confirms that one change on a card in Dito |
 | Refused | The answer says that agents cannot change it |
 
-- The first two classes are an explicit list in the code. Everything that is not on it is refused, and so is a new setting until someone adds it. Agents can read only what is on the list.
+- The first two classes are the list below. Everything that is not on it is refused, and so is a new setting until someone adds it. Agents can read only what is on the list.
 - A change needs the click when it sends the user's content to another place or lowers a protection. Examples are choosing a cloud model or its address, giving text near the cursor to a cloud model, and turning off a confirmation. The class can depend on the direction and on other settings: turning polish on sends nothing new with a local text model, and sends every dictation with a cloud one.
+- All other settings on the list are direct, because they change only how Dito looks and behaves on this Mac.
 - Every change of a prompt needs the click, because a prompt steers all later text.
 - Always refused, to read and to change: API keys and tokens, the main switch and the rights of agents, and the settings of the Local API.
 - Always refused: deleting the user's data, also through a setting. Dito keeps history without a limit today; if it gains one, a shorter limit that would remove entries is refused.
@@ -53,17 +56,34 @@ A setting belongs to one of three classes:
 - A change goes through `ConfigStore::update` and the same validation as the settings page. A setting whose rules exist only in the page joins the list after they have moved to `dito-core`.
 - The answer to a change holds the old and the new value. A changed prompt keeps the text it had before the agent changed it, so the change can be undone, also after a restart.
 
+The list, by the names in `config.toml`. The code gets it with the tools for settings, and a later change of it changes this table too:
+
+| Setting | Direct | With a click |
+| --- | --- | --- |
+| `general.record_mode`, `general.music_mute` | every value | |
+| `general.preferred_language`, `general.hud_languages`, `general.display_language` | every value | |
+| `general.appearance`, `general.hud_appearance`, `general.show_dock_icon` | every value | |
+| `general.hud_position`, `general.hud_height_level` | every value | |
+| `general.insert_method` | `key_input` | `paste`, because clipboard managers can keep the text |
+| `general.confirm_before_replace` | on | off |
+| `general.cursor_text_to_cloud` | off | on |
+| `general.auto_check_updates` | on | off, because security fixes then arrive later |
+| `polish.enabled`, `wordbook_for_polish`, `transcription.auto_title` | off, and on with a local text model | on with a cloud text model |
+| `wordbook_suggestions` | off | on, because it reads text back from other apps |
+
+The choice of the speech and text models joins the list after the card exists.
+
 ### The confirmation card
 
 Until Dito has the card, every change that needs it is refused with an answer that says where the user can make it.
 
 - One request holds at most three changes and shows them on one card. There is one card at a time.
 - Only a mouse click answers it, and clicks in its first 600 ms are ignored, so that typing or a click meant for another app never agrees to anything. The card never takes the focus ([ADR-0004](0004-hud-out-of-the-way.md)).
-- The user has 45 seconds. No answer means refused.
+- The user has 45 seconds. Without an answer, that call is refused.
 - During a dictation or a command the card waits, for at most 10 seconds. If it cannot open by then, the agent gets "busy, try again" at once. The whole call thus stays within 55 seconds. Codex documents a limit of 60 seconds for a tool call (version 0.180.0 waits 300), Claude Code waits far longer, and progress notifications extend a set limit in neither.
 - When the agent cancels the call or its connection ends, the card closes and nothing changes. Otherwise the user could agree to a change the agent already counts as failed.
 - When one of the old values changes while the card is open, the card closes and nothing changes.
-- After a refusal, the same change is refused without a card for 10 minutes.
+- After a click on refuse, the same change is refused without a card for 10 minutes. A card that closed without an answer does not start this, because the user may have been away: the agent may ask once more. A second card without an answer does start it.
 
 ### Access log
 
