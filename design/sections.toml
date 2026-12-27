@@ -139,6 +139,10 @@ layer = "HUD Buttons"
 board = "21.12"
 layer = "Command Mode"
 
+[hud.agent-confirm]
+board = "21.13"
+layer = "Agent Confirmation"
+
 [onboarding.usage-demo]
 board = "22.09"
 layer = "Usage Demo"
@@ -340,6 +344,10 @@ layer = "Local API"
 [tools.mcp]
 board = "23.07"
 layer = "MCP"
+
+[tools.agents]
+board = "23.08"
+layer = "Agents"
 
 [brand]
 board = "30"
