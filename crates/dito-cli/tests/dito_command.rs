@@ -139,7 +139,7 @@ impl Agent {
 type Call = Lines<tokio::net::unix::OwnedReadHalf, tokio::net::unix::OwnedWriteHalf>;
 
 /// Answers the greeting of one connection and leaves the call that follows open.
-async fn hold_a_call(listener: &UnixListener) -> (Call, String) {
+async fn hold_a_call(listener: &UnixListener) -> (Call, String, Value) {
     let (stream, _): (UnixStream, _) = soon(listener.accept()).await.unwrap();
     let (read, write) = stream.into_split();
     let mut call = Lines(BufReader::new(read), write);
@@ -151,8 +151,9 @@ async fn hold_a_call(listener: &UnixListener) -> (Call, String) {
     });
     call.write(json!({ "jsonrpc": "2.0", "id": hello["id"], "result": answer })).await;
     assert_eq!(call.read().await.unwrap()["method"], "notifications/initialized");
-    assert_eq!(call.read().await.unwrap()["method"], "tools/call");
-    (call, hello["params"]["clientInfo"]["name"].as_str().unwrap().to_owned())
+    let request = call.read().await.unwrap();
+    assert_eq!(request["method"], "tools/call");
+    (call, hello["params"]["clientInfo"]["name"].as_str().unwrap().to_owned(), request["id"].clone())
 }
 
 fn stand_in(data_dir: &Path) -> UnixListener {
@@ -191,7 +192,7 @@ async fn a_call_that_the_agent_cancels_ends_at_dito_and_the_session_goes_on() {
     let listener = stand_in(dir.path());
     let mut agent = Agent::start(dir.path()).await;
     agent.ask_status(7).await;
-    let (mut call, name) = hold_a_call(&listener).await;
+    let (mut call, name, _) = hold_a_call(&listener).await;
     assert_eq!(name, "test-agent", "Dito logs the agent, not the command");
 
     let cancelled = json!({ "requestId": 7 });
@@ -208,12 +209,27 @@ async fn an_agent_that_leaves_ends_its_call_at_dito_and_the_command() {
     let listener = stand_in(dir.path());
     let mut agent = Agent::start(dir.path()).await;
     agent.ask_status(1).await;
-    let (mut call, _) = hold_a_call(&listener).await;
+    let (mut call, ..) = hold_a_call(&listener).await;
 
     drop(agent.session);
     let ended = tokio::time::timeout(Duration::from_secs(1), call.read()).await;
     assert!(ended.expect("at once, because Dito may be asking the user").is_none());
     assert!(soon(agent.command.wait()).await.unwrap().success());
+}
+
+#[tokio::test]
+async fn an_answer_that_takes_time_finds_the_connection_open_on_both_sides() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = stand_in(dir.path());
+    let command = dito(dir.path(), "status").stdin(Stdio::null()).stdout(Stdio::piped()).spawn().unwrap();
+    let (mut call, _, id) = hold_a_call(&listener).await;
+    let ended = tokio::time::timeout(Duration::from_millis(300), call.read()).await;
+    assert!(ended.is_err(), "Dito takes the end of the sending side for an agent that left");
+
+    let answer = json!({ "content": [], "structuredContent": { "dictation": "idle" } });
+    call.write(json!({ "jsonrpc": "2.0", "id": id, "result": answer })).await;
+    let printed = soon(command.wait_with_output()).await.unwrap().stdout;
+    assert_eq!(serde_json::from_slice::<Value>(&printed).unwrap()["dictation"], "idle");
 }
 
 #[tokio::test]
