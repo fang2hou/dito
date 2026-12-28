@@ -148,7 +148,7 @@ impl TranscriptionPage {
         cx.spawn(async move |this, cx| {
             while models.changed().await.is_ok() {
                 let alive = this.update(cx, |page, cx| {
-                    page.readiness = page.st.recording.readiness();
+                    page.readiness.voice_detector = page.st.recording.voice_detector();
                     cx.notify();
                 });
                 if alive.is_err() {

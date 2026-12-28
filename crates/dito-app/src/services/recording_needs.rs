@@ -13,8 +13,12 @@ impl RecordingNeeds for MacRecordingNeeds {
         Readiness {
             microphone: permissions.microphone,
             system_audio: permissions.system_audio,
-            // Without the local runtimes the detector is not part of the path.
-            voice_detector: !cfg!(feature = "runtimes") || self.0.is_installed(SILERO_VAD),
+            voice_detector: self.voice_detector(),
         }
+    }
+
+    /// Without the local runtimes the detector is not part of the path.
+    fn voice_detector(&self) -> bool {
+        !cfg!(feature = "runtimes") || self.0.is_installed(SILERO_VAD)
     }
 }
