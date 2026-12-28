@@ -46,7 +46,7 @@ impl Dito {
             permissions: Arc::new(Granted),
         };
         let runtime = Runtime::new().unwrap();
-        Self { cfg, status: spawn(deps, runtime.handle()), runtime }
+        Self { cfg, status: spawn(deps, runtime.handle()).status, runtime }
     }
 
     async fn serves(&mut self) {
@@ -260,6 +260,20 @@ async fn the_status_command_answers_or_says_why_dito_is_out_of_reach() {
 
     let open = soon(dito(dir.path(), "open").output()).await.unwrap();
     assert!(open.status.success(), "opening a running Dito again would show its settings window: {open:?}");
+
+    let change = async || {
+        let mut command = dito(dir.path(), "settings");
+        soon(command.args(["change", "general.hud_height_level=3", "general.hud_languages=ja,en"]).output())
+            .await
+            .unwrap()
+    };
+    let refused = change().await;
+    assert_eq!(refused.status.code(), Some(6));
+    assert!(String::from_utf8(refused.stderr).unwrap().contains("has not allowed"));
+    app.cfg.update(|cfg| cfg.agents.rights.change_settings_and_prompts = true).unwrap();
+    assert!(change().await.status.success());
+    let general = app.cfg.get().general.clone();
+    assert_eq!((general.hud_height_level(), general.hud_languages().count()), (3, 2));
 
     let closed: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o000);
     std::fs::set_permissions(socket_dir(dir.path()), closed).unwrap();

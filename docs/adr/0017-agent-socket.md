@@ -59,7 +59,7 @@ A setting belongs to one of three classes:
 - A change goes through `ConfigStore::update` and the same validation as the settings page. A setting whose rules exist only in the page joins the list after they have moved to `dito-core`.
 - The answer to a change holds the old and the new value. A changed prompt keeps the text it had before the agent changed it, so the change can be undone, also after a restart.
 
-The list, by the names in `config.toml`. The code gets it with the tools for settings, and a later change of it changes this table too:
+The list, by the names in `config.toml`. The code holds it in `agents/settings.rs`, and a later change of it changes this table too:
 
 | Setting | Direct | With a click |
 | --- | --- | --- |
@@ -69,7 +69,7 @@ The list, by the names in `config.toml`. The code gets it with the tools for set
 | `general.hud_position`, `general.hud_height_level` | every value | |
 | `general.insert_method` | `key_input` | `paste`, because clipboard managers can keep the text |
 | `general.confirm_before_replace` | on | off |
-| `general.cursor_text_to_cloud` | off | on |
+| `general.cursor_text_to_cloud`, only while the text model is a cloud one | off | on |
 | `general.auto_check_updates` | on | off, because security fixes then arrive later |
 | `polish.enabled`, `wordbook_for_polish`, `transcription.auto_title` | off, and on with a local text model | on with a cloud text model |
 | `wordbook_suggestions` | off | on, because it reads text back from other apps |
@@ -96,9 +96,9 @@ Until Dito has the card, every change that needs it is refused with an answer th
 
 ### Access log
 
-Each call is logged with its time, the name the agent gives itself, the tool and the outcome. The log lists which words were added and which settings and prompts were changed. Text that was read is never logged, only how many entries were, and neither is text sent to a model or written by it. The log is kept in memory, ends with the app and is never sent.
+Each call is logged with its time, the name the agent gives itself, the tool and the outcome, except reading the status and the list of models, which hold nothing of the user. The log lists which words were added and which settings and prompts were changed. Text that was read is never logged, only how many entries were, and neither is text sent to a model or written by it. The log keeps the newest 50 entries in memory, ends with the app and is never sent.
 
-The name of an agent is only a claim, so it is shown and never decides anything.
+The name of an agent is only a claim, so it is shown and never decides anything. It is one line of at most 32 characters, in which characters that hide or reorder text become spaces.
 
 ### What this protects, and what it does not
 
@@ -186,4 +186,4 @@ Agents can speak MCP over a Unix socket themselves, macOS gains a way to identif
 
 ## Code
 
-`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`, `settings.rs` for the list of settings and what each change needs, `prompts.rs`, `access.rs` for the access log), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).

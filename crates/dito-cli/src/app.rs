@@ -22,6 +22,9 @@ pub enum Unavailable {
     Blocked(PathBuf),
     #[error("Dito ended the connection before it answered. Check what happened before you try again.")]
     Lost,
+    /// Dito's own words.
+    #[error("{0}")]
+    Refused(String),
     #[error("Dito did not accept the call: {0}")]
     Rejected(String),
     #[error("Dito could not be started: {0}")]
@@ -37,6 +40,7 @@ impl Unavailable {
             Self::NotRunning => 3,
             Self::SwitchedOff => 4,
             Self::Blocked(_) => 5,
+            Self::Refused(_) => 6,
             Self::Lost | Self::Rejected(_) | Self::NotStarted(_) | Self::Io(_) => 1,
         }
     }
