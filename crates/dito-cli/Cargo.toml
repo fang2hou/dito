@@ -26,3 +26,4 @@ toml.workspace = true
 [dev-dependencies]
 dito-core = { path = "../dito-core" }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

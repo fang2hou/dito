@@ -1,0 +1,106 @@
+use std::time::SystemTime;
+
+use tokio::sync::watch;
+
+use super::settings::SettingChange;
+
+const MAX_ENTRIES: usize = 50;
+const MAX_NAME: usize = 32;
+
+/// What one agent did or tried to do, as the user sees it (`design:tools/agents`). It never holds text that was read,
+/// sent to a model or written by one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Access {
+    pub at: SystemTime,
+    /// A claim of the agent: one line, at most 32 characters.
+    pub agent: String,
+    pub action: Action,
+    pub outcome: Outcome,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    SearchHistory,
+    ReadMeetings,
+    GenerateText,
+    AddWords(Vec<String>),
+    ReadSettings,
+    ReadPrompts,
+    /// Empty when the request named a setting that agents cannot change.
+    ChangeSettings(Vec<SettingChange>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Done {
+        count: Option<usize>,
+    },
+    NoRight,
+    /// By the user or by Dito.
+    Refused,
+    TimedOut,
+    /// By the agent, or because a setting changed meanwhile.
+    Cancelled,
+    Busy,
+}
+
+/// The newest entries first. They live in memory only and end with the app.
+pub(super) struct AccessList(watch::Sender<Vec<Access>>);
+
+impl AccessList {
+    pub(super) fn new() -> Self {
+        Self(watch::Sender::new(Vec::new()))
+    }
+
+    pub(super) fn subscribe(&self) -> watch::Receiver<Vec<Access>> {
+        self.0.subscribe()
+    }
+
+    pub(super) fn add(&self, agent: String, action: Action, outcome: Outcome) {
+        self.0.send_modify(|entries| {
+            entries.truncate(MAX_ENTRIES - 1);
+            entries.insert(0, Access { at: SystemTime::now(), agent, action, outcome });
+        });
+    }
+}
+
+pub(super) fn shown_name(claimed: &str) -> String {
+    shown_text(claimed).chars().take(MAX_NAME).collect()
+}
+
+/// Text an agent chose, as one line that looks like what it is. Characters that hide or reorder text could make the
+/// user agree to something else than they read, so each becomes a space.
+pub fn shown_text(text: &str) -> String {
+    let visible: String = text.chars().map(|c| if c.is_control() || is_format(c) { ' ' } else { c }).collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The Unicode category Cf where it is used outside single scripts; `char::is_control` knows only Cc.
+fn is_format(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_list_keeps_the_fifty_newest_entries_newest_first() {
+        let list = AccessList::new();
+        for n in 0..60 {
+            list.add(n.to_string(), Action::ReadSettings, Outcome::NoRight);
+        }
+        let shown = list.subscribe().borrow().clone();
+        assert_eq!(shown.len(), 50);
+        assert_eq!((shown[0].agent.as_str(), shown[49].agent.as_str()), ("59", "10"));
+    }
+
+    #[test]
+    fn a_name_is_one_short_line_without_characters_that_hide_or_reorder_text() {
+        assert_eq!(shown_name("claude-code"), "claude-code");
+        assert_eq!(shown_name("a\nb\u{202e}c\u{200b}d\u{2028}e\u{7}"), "a b c d e");
+        assert_eq!(shown_name(&"名".repeat(40)).chars().count(), 32);
+    }
+}

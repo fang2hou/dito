@@ -3,16 +3,19 @@ use std::process::Command;
 use std::time::Duration;
 
 use crate::app::{App, Unavailable};
+use crate::output;
 
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+/// A running Dito is not started a second time, so one with another data folder never answers here.
+const NO_ANSWER: &str = "it was opened but does not answer. If it was already running, ask the user to quit it and open \
+                         it again";
 const POLL: Duration = Duration::from_millis(200);
 
 /// Starts Dito only when it does not answer: opening a running Dito again shows its settings window (ADR-0014).
 pub async fn open(app: &App) -> Result<(), Unavailable> {
     match app.connect().await {
         Ok(_) => {
-            println!("Dito is already running.");
-            return Ok(());
+            return Ok(output::print("Dito is already running.\n")?);
         }
         Err(Unavailable::NotRunning) => {}
         Err(other) => return Err(other),
@@ -36,11 +39,8 @@ pub async fn open(app: &App) -> Result<(), Unavailable> {
             }
         }
     };
-    tokio::time::timeout(START_TIMEOUT, ready)
-        .await
-        .map_err(|_| Unavailable::NotStarted("it was opened but does not answer".to_owned()))??;
-    println!("Dito is running.");
-    Ok(())
+    tokio::time::timeout(START_TIMEOUT, ready).await.map_err(|_| Unavailable::NotStarted(NO_ANSWER.to_owned()))??;
+    Ok(output::print("Dito is running.\n")?)
 }
 
 /// The app this command ships in, also when it was started through a link.

@@ -154,6 +154,7 @@ impl AppState {
                 transcription: transcription.subscribe(),
                 local: local.clone(),
                 permissions: Arc::new(MacPermissions),
+                confirmations: confirmations.clone(),
             },
             rt,
         );
