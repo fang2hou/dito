@@ -163,6 +163,12 @@ impl Rig {
         self.release(position);
     }
 
+    /// Whether the mouse button that is down now will answer the card.
+    fn press_counts(&self) -> bool {
+        let view = self.view();
+        self.app.cx.update(|cx| view.read(cx).card.pressed)
+    }
+
     fn type_key(&mut self, key: &'static str) {
         let keystroke = Keystroke::parse(key).unwrap();
         let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
@@ -289,17 +295,24 @@ fn the_buttons_stay_while_the_rest_scrolls_on_a_low_screen() {
 }
 
 #[test]
-fn the_wait_starts_again_for_a_card_that_moved_or_is_a_new_one() {
+fn the_wait_starts_again_for_a_card_that_moved_or_changed_its_size_or_is_a_new_one() {
     let mut rig = Rig::new();
-    let first = rig.ask();
-    rig.present_a_frame();
-    rig.pass(CLICKS_IGNORED);
-    rig.update_view(|view, _| view.card_moved());
-    let allow = rig.button(true);
-    rig.click(allow);
-    rig.present_a_frame();
-    rig.click(allow);
-    assert!(!first.is_finished(), "the user has not seen the card here yet");
+    let _call = rig.ask_for(vec![paste_change(); 3]);
+    let full = rig.card_bounds().unwrap();
+    type Event = fn(&mut Rig);
+    let changes: [(&str, Event); 2] =
+        [("moved", |rig| rig.update_view(|view, _| view.card_moved())), ("lower", |rig| rig.give_room(300.))];
+    for (what, change) in changes {
+        rig.present_a_frame();
+        rig.pass(CLICKS_IGNORED);
+        change(&mut rig);
+        rig.present_a_frame();
+        let allow = rig.button(true);
+        rig.press(allow);
+        assert!(!rig.press_counts(), "{what}: the user has not seen the card like this yet");
+        rig.release(allow);
+    }
+    assert!(rig.card_bounds().unwrap().size.height < full.size.height);
     rig.pass(CLICKS_IGNORED);
 
     rig.update_view(|view, cx| {
@@ -309,9 +322,10 @@ fn the_wait_starts_again_for_a_card_that_moved_or_is_a_new_one() {
     });
     (0..2).for_each(|_| rig.update_view(|_, cx| cx.notify()));
     rig.present_a_frame();
+    assert_eq!(rig.card_bounds(), Some(full), "the room was that of the last card");
+    let allow = rig.button(true);
     rig.press(allow);
-    let view = rig.view();
-    assert!(!rig.app.cx.update(|cx| view.read(cx).card.pressed), "nor the card that took its place");
+    assert!(!rig.press_counts(), "nor the card that took its place");
 }
 
 #[test]

@@ -804,6 +804,7 @@ async fn words_are_added_as_the_user_sees_them_or_not_at_all() {
         json!(["fine", "x".repeat(51)]),
         json!(["fine", "\u{3164}\u{200b}"]),
         json!(["\u{fe0f}"]),
+        json!(["\u{200d}"]),
         json!(many),
     ] {
         let refused = agent.call("add_words", json!({ "words": words })).await.unwrap_err();
@@ -811,6 +812,27 @@ async fn words_are_added_as_the_user_sees_them_or_not_at_all() {
         assert_eq!(dito.accesses()[0], (Action::AddWords(Vec::new()), Outcome::Refused));
     }
     assert_eq!(dito.store.word_count().unwrap(), 3);
+}
+
+/// Rare forms of kanji in names, an emoji made of three, one with its selector, and Mongolian and Persian letters.
+#[tokio::test]
+async fn a_word_keeps_every_character_that_shapes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    let words = [
+        "\u{845b}\u{e0100}\u{57ce}",
+        "\u{8fbb}\u{e0101}",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+        "\u{2764}\u{fe0f}",
+        "\u{1820}\u{180b}\u{1821}",
+        "\u{645}\u{6cc}\u{200c}\u{62e}",
+    ];
+    agent.call("add_words", json!({ "words": words })).await.unwrap();
+    let mut stored = dito.store.words(None).unwrap();
+    stored.sort();
+    let mut expected = words.map(str::to_owned);
+    expected.sort();
+    assert_eq!(stored, expected);
 }
 
 #[tokio::test]

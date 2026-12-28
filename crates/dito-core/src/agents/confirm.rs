@@ -604,6 +604,25 @@ mod tests {
         assert_eq!(call.await.unwrap(), Ok(()));
     }
 
+    /// Something can change between the click and the write, after everything else was checked.
+    #[tokio::test(start_paused = true)]
+    async fn the_write_itself_checks_the_right_the_old_values_and_what_the_card_said() {
+        type Event = fn(&mut Config);
+        let events: [(&str, Event, NotChanged); 3] = [
+            ("right", |cfg| cfg.agents.rights.change_settings_and_prompts = false, NotChanged::NotAllowed),
+            ("old value", |cfg| cfg.general.insert_method = InsertMethod::Paste, NotChanged::Outdated),
+            ("consequence", |_| {}, NotChanged::Outdated),
+        ];
+        for (name, event, why) in events {
+            let dito = Dito::new();
+            dito.cfg.update(event).unwrap();
+            let before = dito.cfg.get();
+            let shown: &[Consequence] = if name == "consequence" { &[] } else { &[Consequence::PassesClipboard] };
+            assert_eq!(dito.confirmations.make(&request(vec![paste_change()]), shown), Err(why), "{name}");
+            assert_eq!(dito.cfg.get(), before, "{name}");
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_dropped_call_takes_its_card_along() {
         let mut dito = Dito::new();

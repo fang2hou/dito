@@ -55,6 +55,8 @@ pub struct HudFollowState {
     cursor: Option<Point>,
     last_tick: Option<Instant>,
     frozen: bool,
+    /// The confirmation card the window was placed for.
+    card: Option<u64>,
 }
 
 pub(super) struct FollowFrame {
@@ -67,9 +69,16 @@ pub(super) struct FollowFrame {
 }
 
 impl HudFollowState {
-    /// Whether the HUD has been brought to the pointer yet.
-    pub fn placed(&self) -> bool {
-        self.position.is_some()
+    /// The user has to reach a card's buttons, so it stays where it came up. Every card finds its own place: the
+    /// pointer may still be where the last one was answered. `busy`: the pointer works the controls, or a mouse button
+    /// is held.
+    pub fn contact(&mut self, card: Option<u64>, busy: bool) -> PointerContact {
+        if card.is_some() && card != self.card {
+            *self = Self::default();
+        }
+        self.card = card;
+        let holds = if card.is_some() { self.position.is_some() } else { busy };
+        if holds { PointerContact::OnControls } else { PointerContact::Away }
     }
 
     /// `current` is the window origin as last placed. Returns `None` while the window holds still for the pointer.
@@ -189,6 +198,32 @@ mod tests {
                 assert!(on_screen, "a card of {height} pt leaves the screen for the pointer at {cursor:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_card_stays_where_it_came_up_and_the_next_one_finds_its_own_place() {
+        const HEIGHT: f64 = 400.;
+        let screen = Area { x: 0., y: 80., width: 1470., height: 843. };
+        let mut state = HudFollowState::default();
+        let mut window = (555., 65.);
+        let mut tick = |window: &mut Point, card, busy, cursor| {
+            let contact = state.contact(card, busy);
+            let (target, bounds) = pointer_target(cursor, 360., HEIGHT, screen);
+            let frame = FollowFrame { cursor, window_width: 360., target, bounds, contact, reduced_motion: false };
+            *window = state.step(*window, &frame, Instant::now()).unwrap_or(*window);
+        };
+        tick(&mut window, Some(1), false, (700., 300.));
+        let first = window;
+        let on_allow = (first.0 + 260., first.1 + 110.);
+        for busy in [false, true, false] {
+            tick(&mut window, Some(1), busy, on_allow);
+            assert_eq!(window, first, "it stays for the click");
+        }
+        tick(&mut window, Some(2), true, on_allow);
+        assert_eq!(window, pointer_target(on_allow, 360., HEIGHT, screen).0, "also while the button is still down");
+        let second = window;
+        tick(&mut window, Some(2), false, (100., 700.));
+        assert_eq!(window, second);
     }
 
     #[test]
