@@ -35,6 +35,10 @@ Everything is off until the user turns it on.
 
 The status needs no right beyond the main switch. It tells an agent whether the user is dictating and whether a meeting is being recorded at that moment. It also names the state of the two models and whether they are in the cloud, the macOS permissions, the rights and the version. It never holds text, a title or the name of a model.
 
+History holds what was dictated and the results of commands. The text a command worked on stays out, also as a search result, because it can come from any app. Meetings come as notes and as a transcript in pages, because agents cut long answers.
+
+One request adds at most 20 words of at most 50 characters each, all or none. Characters that hide or reorder text become spaces, line breaks included, so a word is stored as the user sees it.
+
 Using models is a right of its own because of the cloud: a cloud text model costs the user money and receives everything the agent sends.
 
 Every start of a recording needs a click by the user in Dito, with the right on. An agent asks; it never starts one ([ADR-0006](0006-minimal-permissions.md)).
@@ -80,7 +84,7 @@ The choice of the speech and text models joins the list after the card exists.
 
 - The tools `generate_text` and `list_local_models` move here from the MCP endpoint of the Local API, behind the right to use models. The resource `dito://models` is dropped, because `list_local_models` returns the same.
 - `generate_text` answers within 55 seconds, the time to load the model included, for the same reason as the card below. At the limit it returns the text written so far, which may be none, and says that it is incomplete.
-- When the agent cancels the call or its connection ends, the model stops writing.
+- When the agent cancels the call, its connection ends, or the user takes the right back, the model stops writing.
 
 ### The confirmation card
 
@@ -186,4 +190,4 @@ Agents can speak MCP over a Unix socket themselves, macOS gains a way to identif
 
 ## Code
 
-`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`, `settings.rs` for the list of settings and what each change needs, `prompts.rs`, `access.rs` for the access log), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`, `history.rs`, `meetings.rs`, `words.rs`, `generate.rs`, `settings.rs` for the list of settings and what each change needs, `prompts.rs`, `access.rs` for the access log), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).

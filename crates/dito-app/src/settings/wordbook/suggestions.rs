@@ -471,6 +471,7 @@ mod tests {
     #[test]
     fn a_word_added_elsewhere_appears_on_the_open_page() {
         let mut rig = SettingsRig::open(Page::Wordbook);
+        wait_until("the page is loaded", || rig.wordbook(|page, _, _| !page.listed().is_empty()));
         rig.state().store.add_words(&["Northwind".to_owned()], 1).unwrap();
         wait_until("the word is listed", || rig.wordbook(|page, _, _| page.listed().contains(&"Northwind".to_owned())));
     }
