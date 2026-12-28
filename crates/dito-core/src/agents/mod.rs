@@ -1,8 +1,10 @@
 //! Agent access (ADR-0017): an opt-in MCP server on a Unix socket in the data directory, reached through the `dito`
 //! command. It follows `ConfigStore` as the Local API does, and asks for the rights at every call.
 
+mod access;
 mod connection;
 mod server;
+mod settings;
 mod socket;
 mod status;
 
@@ -10,11 +12,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+use access::AccessList;
+pub use access::{Access, Action, Outcome};
 use server::AgentServer;
+pub use settings::{Setting, SettingChange};
 pub use socket::ClaimError;
 use socket::Socket;
 pub use status::PermissionStates;
@@ -26,6 +31,9 @@ use crate::transcription::TranscriptionStatus;
 
 /// Accepting fails when the process has no file descriptor left, so the next try waits.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+
+/// How long another Dito may already be gone before this one takes over the socket.
+const TAKE_OVER_CHECK: Duration = Duration::from_secs(2);
 
 /// macOS gives an app 256 file descriptors, and without a free one Dito cannot save. Each open connection needs one.
 const MAX_CONNECTIONS: usize = 32;
@@ -43,14 +51,32 @@ pub struct Deps {
 pub enum ServiceStatus {
     Stopped,
     Running,
-    /// The next settings change tries again.
+    /// While another Dito holds the socket, this one tries again by itself. Otherwise [`AgentAccess::retry`] or the next
+    /// settings change does.
     Failed(ClaimError),
 }
 
-pub fn spawn(deps: Deps, rt: &tokio::runtime::Handle) -> watch::Receiver<ServiceStatus> {
+/// What the app shows of the service.
+pub struct AgentAccess {
+    pub status: watch::Receiver<ServiceStatus>,
+    /// The newest first.
+    pub recent: watch::Receiver<Vec<Access>>,
+    retry: Arc<Notify>,
+}
+
+impl AgentAccess {
+    /// Tries to open the connection again after it failed.
+    pub fn retry(&self) {
+        self.retry.notify_one();
+    }
+}
+
+pub fn spawn(deps: Deps, rt: &tokio::runtime::Handle) -> AgentAccess {
     let (tx, status) = watch::channel(ServiceStatus::Stopped);
-    rt.spawn(supervise(Arc::new(deps), tx));
-    status
+    let retry = Arc::new(Notify::new());
+    let recent = AccessList::new().subscribe();
+    rt.spawn(supervise(Arc::new(deps), tx, retry.clone()));
+    AgentAccess { status, recent, retry }
 }
 
 struct Listener {
@@ -102,37 +128,59 @@ async fn accept(socket: Socket, deps: Arc<Deps>, cancel: CancellationToken) {
     while connections.join_next().await.is_some() {}
 }
 
-async fn supervise(deps: Arc<Deps>, status: watch::Sender<ServiceStatus>) {
+async fn supervise(deps: Arc<Deps>, status: watch::Sender<ServiceStatus>, retry: Arc<Notify>) {
     let mut config = deps.cfg.subscribe();
     let mut listener: Option<Listener> = None;
     loop {
         let wanted = config.borrow_and_update().agents.enabled;
-        if wanted != listener.is_some() {
-            if let Some(old) = listener.take() {
+        match listener.take() {
+            Some(old) if !wanted => {
                 old.stop().await;
                 tracing::info!("agent access stopped");
+                status.send_replace(ServiceStatus::Stopped);
             }
-            status.send_replace(ServiceStatus::Stopped);
-            if wanted {
-                match Listener::start(&deps) {
-                    Ok(started) => {
-                        tracing::info!("agent access is on");
-                        listener = Some(started);
-                        status.send_replace(ServiceStatus::Running);
-                    }
-                    Err(e) => {
-                        tracing::warn!("agent access could not start: {e}");
-                        status.send_replace(ServiceStatus::Failed(e));
-                    }
+            None if wanted => listener = open(&deps, &status),
+            None => {
+                if !matches!(*status.borrow(), ServiceStatus::Stopped) {
+                    status.send_replace(ServiceStatus::Stopped);
                 }
             }
+            kept => listener = kept,
         }
-        if config.changed().await.is_err() {
-            break;
+        let blocked = is_blocked(&status.borrow());
+        tokio::select! {
+            changed = config.changed() => {
+                if changed.is_err() {
+                    break;
+                }
+            }
+            () = retry.notified() => {}
+            () = tokio::time::sleep(TAKE_OVER_CHECK), if blocked => {}
         }
     }
     if let Some(old) = listener {
         old.stop().await;
+    }
+}
+
+fn is_blocked(status: &ServiceStatus) -> bool {
+    matches!(status, ServiceStatus::Failed(ClaimError::AnotherInstance))
+}
+
+/// Says nothing new while another Dito still holds the socket, so waiting for it fills no log and redraws no page.
+fn open(deps: &Arc<Deps>, status: &watch::Sender<ServiceStatus>) -> Option<Listener> {
+    match Listener::start(deps) {
+        Ok(started) => {
+            tracing::info!("agent access is on");
+            status.send_replace(ServiceStatus::Running);
+            Some(started)
+        }
+        Err(ClaimError::AnotherInstance) if is_blocked(&status.borrow()) => None,
+        Err(e) => {
+            tracing::warn!("agent access could not start: {e}");
+            status.send_replace(ServiceStatus::Failed(e));
+            None
+        }
     }
 }
 
