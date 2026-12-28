@@ -1,4 +1,4 @@
-//! The Method Label of `design:components` (11.03): a solid pill that names an HTTP method or a kind of MCP item.
+//! The Method Label of `design:components` (11.03): a solid pill that names an HTTP method or another kind of thing.
 
 use gpui_kit::prelude::*;
 use gpui_kit::*;

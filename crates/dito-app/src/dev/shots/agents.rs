@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use dito_agent::Rights;
 use dito_core::agents::{Access, Action, ClaimError, Outcome, ServiceStatus, Setting, SettingChange};
 use dito_core::config::{Appearance, DisplayLanguage};
+use dito_platform::{CommandLink, CommandState};
 use gpui_kit::*;
 use serde_json::json;
 
@@ -126,14 +127,31 @@ impl Shots<'_> {
         self.take(cx, "command-moved").await;
         let _ = self.st.command.remove();
 
-        let allow = |mode| link.parent().map(|bin| fs::set_permissions(bin, Permissions::from_mode(mode)));
-        allow(0o500);
-        self.pose(cx, |page, cx| page.install_for_shot(cx));
-        self.take(cx, "command-failed").await;
-        allow(0o700);
+        let bin = link.parent().unwrap_or(link);
+        let allow = |mode| fs::set_permissions(bin, Permissions::from_mode(mode));
+        let _ = allow(0o500);
+        self.failed_change(cx, CommandLink::install, "command-failed").await;
+        let _ = allow(0o700);
+        let _ = self.st.command.install();
+        let _ = allow(0o500);
+        self.failed_change(cx, CommandLink::remove, "command-remove-failed").await;
+        let _ = allow(0o700);
+        let _ = self.st.command.remove();
+        let _ = fs::remove_dir(bin);
+        let _ = fs::write(bin, "");
+        self.failed_change(cx, CommandLink::install, "command-check-folder").await;
+        let _ = fs::remove_file(bin);
 
-        self.pose(cx, |page, cx| page.show_command(dito_platform::CommandState::Temporary, cx));
+        self.pose(cx, |page, cx| page.show_command(CommandState::Temporary, cx));
         self.take(cx, "command-temporary").await;
+    }
+
+    async fn failed_change(&self, cx: &mut AsyncApp, change: fn(&CommandLink) -> io::Result<()>, name: &str) {
+        self.pose(cx, |page, cx| page.change_command_for_shot(change, cx));
+        self.take(cx, name).await;
+        cx.update(|cx| resize_tools_window(cx, 900., 1100.));
+        self.take(cx, &format!("{name}-rail")).await;
+        cx.update(|cx| resize_tools_window(cx, 1120., 1100.));
     }
 }
 

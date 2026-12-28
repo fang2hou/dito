@@ -73,7 +73,7 @@ impl AgentsPage {
         self.check_command(cx);
         if let Err(error) = changed {
             tracing::warn!("the dito command could not be changed: {error}");
-            self.failure = Some(error.into());
+            self.failure = Some((&error).into());
         }
     }
 
@@ -111,7 +111,11 @@ impl AgentsPage {
         cx.notify();
     }
 
-    pub(crate) fn install_for_shot(&mut self, cx: &mut Context<Self>) {
-        self.change_command(CommandLink::install, cx);
+    pub(crate) fn change_command_for_shot(
+        &mut self,
+        change: fn(&CommandLink) -> io::Result<()>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_command(change, cx);
     }
 }

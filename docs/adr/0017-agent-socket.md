@@ -160,7 +160,7 @@ A meeting or a dictation can contain words from anyone, also words written to st
 
 What an agent reads leaves the Mac when the agent's model is in the cloud. The user agrees to that with the read right, and the text beside its switch has to say so. What an agent has a cloud text model write also leaves the Mac, to the provider the user chose, and the switch for models has to say that and name the cost.
 
-An agent set up with the address of `/mcp` has to be set up again with the `dito` command, and the user has to turn on the right to use models.
+An agent set up with the address of `/mcp` has to be set up again: first its old entry is removed, because Claude Code refuses a second one with the name `dito`, then it is connected with the `dito` command. The user also has to turn on the right to use models.
 
 Settings now change while their page is open. A page that keeps its own copy, as the Prompts page does with its drafts, has to take over a change from outside before agents may make it, or its next save overwrites that change ([ADR-0013](0013-ui-state-ownership.md)).
 

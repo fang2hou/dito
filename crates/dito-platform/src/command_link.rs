@@ -3,7 +3,7 @@
 
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::symlink;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::updater::{
     Installability, RELEASE_BUNDLE_ID, UnsupportedReason, assess_current_app, bundle_identifier_at,
@@ -109,6 +109,9 @@ impl CommandLink {
 
 /// Where the app is gone, only the path can tell.
 fn is_command_of_dito(command: &Path) -> bool {
+    if !is_written_like_dito(command) {
+        return false;
+    }
     let app = command.ancestors().nth(Path::new(COMMAND_IN_APP).components().count());
     let Some(app) = app.filter(|app| app.join(COMMAND_IN_APP) == command) else { return false };
     if app.exists() {
@@ -117,6 +120,12 @@ fn is_command_of_dito(command: &Path) -> bool {
     }
     let name = app.file_name().unwrap_or_default().to_string_lossy();
     name.starts_with("Dito") && name.ends_with(".app")
+}
+
+/// Dito links to the full path of an app and never to one on another volume (`UnsupportedReason::ReadOnlyVolume`).
+fn is_written_like_dito(command: &Path) -> bool {
+    let names = command.components().filter(|part| matches!(part, Component::RootDir | Component::Normal(_)));
+    command.is_absolute() && names.collect::<PathBuf>().as_os_str() == command && !command.starts_with("/Volumes")
 }
 
 fn stays_in_place(app: &Installability) -> bool {
@@ -172,7 +181,7 @@ mod tests {
     #[test]
     fn a_file_dito_did_not_make_is_never_replaced_or_removed() {
         type Occupy = fn(&Path, &Path);
-        let cases: [(&str, Occupy); 6] = [
+        let cases: [(&str, Occupy); 10] = [
             ("a file", |at, _| fs::write(at, "theirs").unwrap()),
             ("a folder", |at, _| fs::create_dir(at).unwrap()),
             ("a link to a file", |at, home| {
@@ -186,6 +195,17 @@ mod tests {
             }),
             ("a link into another app that is gone", |at, home| {
                 symlink(home.join("Other.app").join(COMMAND_IN_APP), at).unwrap();
+            }),
+            ("a relative link into another app", |at, home| {
+                app_at(home.join("Applications/Ditoner.app"), "com.example.other");
+                symlink("../../Applications/Ditoner.app/Contents/Helpers/dito", at).unwrap();
+            }),
+            ("a relative link that leads nowhere", |at, _| symlink("Dito.app/Contents/Helpers/dito", at).unwrap()),
+            ("a link into an app on a drive that is not attached", |at, _| {
+                symlink("/Volumes/Dito Test Drive/Ditoner.app/Contents/Helpers/dito", at).unwrap();
+            }),
+            ("a link with a detour", |at, home| {
+                symlink(home.join("Applications/../Dito.app").join(COMMAND_IN_APP), at).unwrap();
             }),
         ];
         for (what, occupy) in cases {

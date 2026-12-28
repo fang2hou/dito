@@ -389,7 +389,8 @@ async fn the_old_mcp_address_says_where_agents_connect_now() {
     assert_eq!(without_token.status(), 410);
     let answer: Value = without_token.json().await.unwrap();
     let message = answer["error"]["message"].as_str().unwrap();
-    assert!(message.contains("Agents") && message.contains("connect this agent again"), "{message}");
+    let steps = ["claude mcp remove dito", "Agents", "connect this agent again"].map(|step| message.find(step));
+    assert!(steps[0].is_some() && steps.is_sorted(), "Claude Code takes no second entry named dito: {message}");
     assert_eq!(f.get("/mcp").send().await.unwrap().status(), 410, "a client may open its stream first");
 }
 

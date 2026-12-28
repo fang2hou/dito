@@ -50,26 +50,27 @@ impl Program {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Failure {
     NoPermission,
-    Other(String),
+    Other,
 }
 
-impl From<io::Error> for Failure {
-    fn from(error: io::Error) -> Self {
+impl From<&io::Error> for Failure {
+    fn from(error: &io::Error) -> Self {
         match error.kind() {
             ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => Self::NoPermission,
-            _ => Self::Other(error.to_string()),
+            _ => Self::Other,
         }
     }
 }
 
 impl Failure {
-    fn reason(&self, lang: Lang) -> &str {
-        match self {
-            Self::NoPermission => lang.tr(Tr::AgentsCommandNoPermission),
-            Self::Other(reason) => reason,
-        }
+    fn reason(self, lang: Lang) -> &'static str {
+        lang.tr(match self {
+            Self::NoPermission => Tr::AgentsCommandNoPermission,
+            Self::Other => Tr::AgentsCommandCheckFolder,
+        })
     }
 }
 
@@ -91,15 +92,15 @@ impl AgentsPage {
         })
     }
 
-    fn command_caption(&self, c: &Ctx) -> (String, Hsla) {
+    pub(super) fn command_caption(&self, c: &Ctx) -> (String, Hsla) {
         let p = &c.p;
-        if let Some(failure) = &self.failure {
+        if let Some(failure) = self.failure {
             let reason = failure.reason(c.lang);
             match self.command {
                 CommandState::Missing | CommandState::Moved => {
                     return (fmt::agents_command_failed(c.lang, reason), p.danger);
                 }
-                CommandState::Installed => return (reason.to_owned(), p.danger),
+                CommandState::Installed => return (fmt::agents_command_remove_failed(c.lang, reason), p.danger),
                 CommandState::Foreign | CommandState::Temporary => {}
             }
         }

@@ -89,6 +89,13 @@ impl Rig {
         self.app.cx.read(|cx| read(self.view.read(cx).agents().read(cx)))
     }
 
+    fn command_caption(&self) -> String {
+        self.app.cx.read(|cx| {
+            let page = self.view.read(cx).agents().read(cx);
+            page.command_caption(&page.ctx(cx)).0
+        })
+    }
+
     fn agents(&self) -> (bool, Rights) {
         let agents = self.app.st.cfg.get().agents.clone();
         (agents.enabled, agents.rights)
@@ -216,6 +223,34 @@ fn an_install_that_failed_can_be_tried_again() {
     fs::set_permissions(rig.command_path().parent().unwrap(), Permissions::from_mode(0o700)).unwrap();
     rig.click("agents-command-again");
     assert_eq!(rig.page(|page| (page.command, page.failure.is_some())), (CommandState::Installed, false));
+}
+
+#[test]
+fn a_failure_is_told_in_the_words_of_dito() {
+    let mut rig = Rig::turned_on(|_| {});
+    let bin = rig.command_path().parent().unwrap().to_owned();
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(&bin, "a file where the folder belongs").unwrap();
+    rig.click("agents-command-install");
+    assert_eq!(rig.command_caption(), "The command could not be installed. Check ~/.local/bin.");
+
+    fs::remove_file(&bin).unwrap();
+    rig.click("agents-command-again");
+    fs::set_permissions(&bin, Permissions::from_mode(0o500)).unwrap();
+    rig.click("agents-command-remove");
+    let caption = rig.command_caption();
+    fs::set_permissions(&bin, Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(caption, "The command could not be deleted. You do not have permission to write to ~/.local/bin.");
+}
+
+#[test]
+fn the_command_is_looked_at_again_whenever_the_page_is_opened() {
+    let mut rig = Rig::turned_on(|_| {});
+    assert!(rig.find("agents-command-install").is_some());
+    rig.click(&format!("nav-{}", ToolsPage::Transcription as usize));
+    rig.app.st.command.install().unwrap();
+    rig.click(&format!("nav-{}", ToolsPage::Agents as usize));
+    assert!(rig.find("agents-command-remove").is_some());
 }
 
 #[test]
