@@ -35,7 +35,7 @@ const LANGUAGES: [DisplayLanguage; 7] = [
 const LOWEST_ROOM: f32 = 328.;
 
 type Call = JoinHandle<Result<(), NotChanged>>;
-type Started = tokio::sync::oneshot::Receiver<Result<i64, NotStarted>>;
+type Started = tokio::sync::oneshot::Receiver<Result<Result<i64, NotStarted>, NotChanged>>;
 
 fn paste_change() -> SettingChange {
     SettingChange { setting: Setting::InsertMethod, old: json!("key_input"), new: json!("paste") }
@@ -587,7 +587,7 @@ fn a_recording_starts_with_the_click_on_its_card_and_a_refusal_starts_nothing() 
     let allow = rig.button(true);
     rig.click(allow);
     let started = rig.answer(call).unwrap();
-    let id = rig.app.rt().block_on(started).unwrap().expect("it records");
+    let id = rig.app.rt().block_on(started).unwrap().unwrap().expect("it records");
     let status = rig.app.st.transcription.status();
     assert_eq!((status.state.transcript_id(), status.by_agent), (Some(id), true));
     assert_eq!(rig.app.st.store.get_transcript(id).unwrap().unwrap().summary.title, "Weekly planning");

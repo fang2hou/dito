@@ -78,7 +78,7 @@ Chat uses your selected text model, supports attaching files or completed meetin
 
 ### 5. AI agents
 
-Let Claude Code, Codex and other AI agents use Dito: ask them for what you just dictated or what this morning's meeting decided, or have them add the names of a project to the wordbook and change a setting. Turn this on from the Agents page of the Tools window. Everything is off at first, and you allow four things separately: reading history and meetings, adding words, using the models, and changing settings and prompts. The page also shows what agents did recently. What an agent reads is usually sent to the cloud model it uses.
+Let Claude Code, Codex and other AI agents use Dito: ask them for what you just dictated or what this morning's meeting decided, or have them add the names of a project to the wordbook, change a setting or record a meeting. Turn this on from the Agents page of the Tools window. Everything is off at first, and you allow five things separately: reading history and meetings, adding words, using the models, changing settings and prompts, and recording meetings. Dito still asks you before every recording. The page also shows what agents did recently. What an agent reads is usually sent to the cloud model it uses.
 
 Agents connect over MCP through the `dito` command, which you install on the same page. Agents without MCP learn the command from a skill:
 
