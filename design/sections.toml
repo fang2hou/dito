@@ -361,10 +361,6 @@ layer = ""
 board = "23.06"
 layer = "Local API"
 
-[tools.mcp]
-board = "23.08"
-layer = "Agents"
-
 [tools.agents]
 board = "23.08"
 layer = "Agents"
