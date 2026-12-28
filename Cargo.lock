@@ -2325,6 +2325,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dito-cli"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dito-agent",
+ "dito-core",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
 name = "dito-core"
 version = "1.0.0-alpha.1"
 dependencies = [

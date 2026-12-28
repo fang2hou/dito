@@ -48,6 +48,7 @@ Project-specific overrides:
 - `crates/dito-platform`: macOS integration (hotkeys, text insertion, permissions, windows).
 - `crates/dito-audio`, `crates/dito-local`, `crates/dito-runtimes`: capture, local model management, on-device inference.
 - `crates/dito-agent`: socket path, rights and tool table for AI agents, shared by the app and the `dito` command.
+- `crates/dito-cli`: the `dito` command for AI agents (binary `dito-cli`, `Contents/Helpers/dito` in the bundle), with the manual it prints.
 - `crates/dito-testkit`: mock cloud servers.
 - `bench/`: Python benchmark harness for ASR and polish models (`dito-bench`), with stored results per chip. See `bench/README.md`.
 - `design/`: `dito.figcraft` (source of truth for UI and motion), its conventions, `sections.toml` (the ids behind `design:<id>`), `features.md` (goals and features), and `asr-templates/` (compiled into the app; never move or delete).

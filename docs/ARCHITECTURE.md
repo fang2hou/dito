@@ -10,6 +10,7 @@ Dito is a macOS dictation app. A global shortcut starts a recording; the audio i
 
 - `dito-core`: config, i18n, prompts, the dictation controller and pipeline, meeting transcription, chat, the loopback Local API and MCP server, agent access over a Unix socket (`agents`), the audio clip and its WAV encoding, cloud providers, the update check and verified release download (`updater`), the HTTP transfer updates and model files share (`download`), the SQLite store (history, wordbook, stats, transcripts, chats), the secrets trait, the text insertion policy, and intent routing for voice commands (router prompt, fitted heads, decision; see [INTENT_ROUTING.md](INTENT_ROUTING.md)).
 - `dito-agent`: what the app and the `dito` command share: the path of the agent socket, the rights and the tool table. It depends on no other workspace crate and stays small.
+- `dito-cli`: the `dito` command for agents, an MCP server over stdio and plain subcommands that call the app over its socket. It ships as `Contents/Helpers/dito` and links nothing of the app but `dito-agent`.
 - `dito-audio`: microphone and system audio capture, resampling to 16 kHz mono, device transport detection.
 - `dito-local`: local model catalog, downloads, model state and the local engines; runtimes plug in through `RuntimeLoader`.
 - `dito-runtimes`: llama.cpp (Metal), sherpa-onnx and transcribe.cpp bindings, plus managed NeMo-Speech.cpp and Prism llama-server workers, behind `dito-local`'s traits. Process-backed models use the same catalog and lifecycle; the app owns and stops their workers.
