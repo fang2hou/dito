@@ -246,6 +246,16 @@ async fn a_connection_that_dito_drops_says_that_the_outcome_is_unknown() {
 }
 
 #[tokio::test]
+async fn a_call_that_dito_never_got_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = stand_in(dir.path());
+    let command = dito(dir.path(), "status").stderr(Stdio::piped()).spawn().unwrap();
+    drop(soon(listener.accept()).await.unwrap());
+    let output = soon(command.wait_with_output()).await.unwrap();
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+}
+
+#[tokio::test]
 async fn the_status_command_answers_or_says_why_dito_is_out_of_reach() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(status(dir.path()).await.0, Some(4), "without a configuration the switch is off");

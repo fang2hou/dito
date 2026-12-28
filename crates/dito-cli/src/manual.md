@@ -27,6 +27,7 @@ The reason is on stderr, and the exit code says what kind it is.
 | 4 | Agent access is switched off | Tell the user. Only they can turn it on in Dito |
 | 5 | Your sandbox blocks the connection | Dito may well be running. Use the MCP server, or ask the user to allow the socket named in the message |
 | 6 | Dito refused the request, and nothing was changed | Tell the user what the message says |
+| 7 | Dito is busy and did not get the call | Try again in a moment |
 
 ## Rules
 

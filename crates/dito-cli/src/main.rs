@@ -4,8 +4,9 @@
 mod app;
 mod mcp;
 mod open;
+mod output;
 
-use std::path::PathBuf;
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 use dito_agent::AgentTool;
@@ -45,10 +46,10 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    let (command, app) = match parse(std::env::args().skip(1)) {
+    let (command, app) = match parse(std::env::args_os().skip(1)) {
         Ok(parsed) => parsed,
         Err(problem) => {
-            eprintln!("dito: {problem}\n\n{USAGE}");
+            output::complain(&format!("{problem}\n\n{USAGE}"));
             return ExitCode::from(USAGE_ERROR);
         }
     };
@@ -56,19 +57,22 @@ fn main() -> ExitCode {
     match runtime.block_on(run(command, app)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(problem) => {
-            eprintln!("dito: {problem}");
+            output::complain(&problem.to_string());
             ExitCode::from(problem.exit_code())
         }
     }
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<(Command, App), String> {
+fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Command, App), String> {
     let mut words = Vec::new();
     let mut data_dir = dito_agent::data_dir();
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--data-dir" => data_dir = PathBuf::from(args.next().ok_or("--data-dir needs a directory")?),
-            _ => words.push(arg),
+        if arg == "--data-dir" {
+            let given = args.next().ok_or("--data-dir needs a directory")?;
+            // `open` passes it on to the app, which runs in another directory.
+            data_dir = std::path::absolute(given).map_err(|e| format!("--data-dir: {e}"))?;
+        } else {
+            words.push(arg.into_string().map_err(|arg| format!("not UTF-8: {}", arg.display()))?);
         }
     }
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -110,14 +114,10 @@ async fn run(command: Command, app: App) -> Result<(), Unavailable> {
                 let reason = answer.content.iter().filter_map(|part| part.as_text()).map(|part| part.text.as_str());
                 return Err(Unavailable::Refused(reason.collect()));
             }
-            println!("{:#}", answer.structured_content.unwrap_or_default());
-            Ok(())
+            Ok(output::print(&output::json(&answer.structured_content.unwrap_or_default()))?)
         }
         Command::Open => open::open(&app).await,
         Command::Mcp => mcp::serve(app).await,
-        Command::Print(text) => {
-            print!("{text}");
-            Ok(())
-        }
+        Command::Print(text) => Ok(output::print(&text)?),
     }
 }
