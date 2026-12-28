@@ -8,5 +8,5 @@ pub fn prompt_name(lang: Lang, prompt: &PromptName) -> String {
         (None, Some(_)) => lang.tr(Tr::PromptsOther),
         (None, None) => lang.tr(Tr::PromptsBase),
     };
-    fmt::text_with_detail(lang, prompt.id.language.name(lang), name)
+    fmt::text_with_detail(lang, fmt::TextWithDetail { text: name, detail: prompt.id.language.name(lang) })
 }

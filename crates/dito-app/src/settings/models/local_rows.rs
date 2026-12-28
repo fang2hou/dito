@@ -1,4 +1,4 @@
-use dito_core::i18n::{Tr, fmt};
+use dito_core::i18n::{Lang, Tr, fmt};
 use dito_local::catalog::ModelSpec;
 use dito_local::{ModelManager, ModelState, Snapshot};
 use gpui_kit::prelude::*;
@@ -96,26 +96,21 @@ impl ModelsPage {
             run,
         };
         let cancel = || action("cancel", Tr::ModelsCancel, BtnKind::Danger, Ic::X, ModelManager::cancel);
-        let amount = |done: u64, total: u64| format!("{} / {}", ui::fmt_bytes(done), ui::fmt_bytes(total));
         let mut fell_back_tip = false;
         let (status, color, actions): (SharedString, Hsla, Vec<RowAction>) = match state {
             ModelState::Installed => return self.installed_row(c, cx, tab, spec, selected, parts),
             ModelState::Downloading { done, total, fell_back, custom_host, .. } => {
-                let transferred = amount(*done, *total);
-                let mut progress = match state.eta_secs() {
-                    Some(secs) => fmt::text_with_detail(c.lang, &transferred, &ui::fmt_eta(c.lang, secs)),
-                    None => transferred,
-                };
+                let mut progress = download_progress(c.lang, *done, *total, state.eta_secs());
                 let host = if *fell_back { Some(HUGGING_FACE) } else { custom_host.as_deref() };
                 if let Some(host) = host {
-                    progress = fmt::download_from_host(c.lang, host, &progress);
+                    progress = fmt::download_from_host(c.lang, fmt::DownloadFromHost { host, progress: &progress });
                 }
                 fell_back_tip = *fell_back;
                 let pause = action("pause", Tr::ModelsPause, BtnKind::Secondary, Ic::Pause, ModelManager::pause);
                 (progress.into(), p.model_meta, vec![pause, cancel()])
             }
             ModelState::Verifying { done, total, .. } => (
-                fmt::text_with_detail(c.lang, &c.t(Tr::ModelsVerifying), &amount(*done, *total)).into(),
+                with_amount(c.lang, c.lang.tr(Tr::ModelsVerifying), *done, *total).into(),
                 p.model_meta,
                 // "Cancel" during verification keeps the completed bytes (pause
                 // semantics): a restart skips the download and re-verifies, instead
@@ -123,12 +118,12 @@ impl ModelsPage {
                 vec![RowAction { run: ModelManager::pause, ..cancel() }],
             ),
             ModelState::Paused { done, total } => (
-                fmt::text_with_detail(c.lang, &c.t(Tr::ModelsPaused), &amount(*done, *total)).into(),
+                with_amount(c.lang, c.lang.tr(Tr::ModelsPaused), *done, *total).into(),
                 p.model_meta,
                 vec![action("resume", Tr::MenubarResume, BtnKind::Secondary, Ic::Play, start_download), cancel()],
             ),
             ModelState::Failed { error, done, total } => (
-                fmt::text_with_detail(c.lang, &ui::download_error(c.lang, error), &amount(*done, *total)).into(),
+                with_amount(c.lang, &ui::download_error(c.lang, error), *done, *total).into(),
                 p.model_error_text,
                 vec![action("retry", Tr::HistoryRetry, BtnKind::Secondary, Ic::Refresh, start_download), cancel()],
             ),
@@ -228,6 +223,24 @@ impl ModelsPage {
     }
 }
 
+fn amount(done: u64, total: u64) -> String {
+    format!("{} / {}", ui::fmt_bytes(done), ui::fmt_bytes(total))
+}
+
+fn with_amount(lang: Lang, status: &str, done: u64, total: u64) -> String {
+    fmt::text_with_detail(lang, fmt::TextWithDetail { text: status, detail: &amount(done, total) })
+}
+
+fn download_progress(lang: Lang, done: u64, total: u64, seconds_left: Option<u64>) -> String {
+    let amount = amount(done, total);
+    match seconds_left {
+        Some(seconds) => {
+            fmt::text_with_detail(lang, fmt::TextWithDetail { text: &amount, detail: &ui::fmt_eta(lang, seconds) })
+        }
+        None => amount,
+    }
+}
+
 fn start_download(models: &ModelManager, id: &str) {
     let _ = models.start_download(id);
 }
@@ -283,4 +296,28 @@ fn progress_fill(fraction: f32, tint: Hsla) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
+}
+
+#[cfg(test)]
+mod tests {
+    use dito_core::i18n::{Lang, Tr};
+
+    use super::{download_progress, with_amount};
+    use crate::ui;
+
+    const MB: u64 = 1024 * 1024;
+
+    #[test]
+    fn a_status_comes_before_the_amount_and_the_amount_before_the_time_left() {
+        for (lang, open, close) in [(Lang::Ja, "\u{ff08}", "\u{ff09}"), (Lang::En, " (", ")")] {
+            let paused = lang.tr(Tr::ModelsPaused);
+            assert_eq!(with_amount(lang, paused, 120 * MB, 240 * MB), format!("{paused}{open}120 MB / 240 MB{close}"));
+
+            let left = ui::fmt_eta(lang, 20);
+            assert_eq!(
+                download_progress(lang, 780 * MB, 900 * MB, Some(20)),
+                format!("780 MB / 900 MB{open}{left}{close}")
+            );
+        }
+    }
 }

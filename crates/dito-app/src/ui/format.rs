@@ -1,4 +1,4 @@
-use dito_core::i18n::{Lang, Tr};
+use dito_core::i18n::{Lang, Tr, fmt};
 use dito_local::download::DlError;
 use gpui_kit::SharedString;
 
@@ -39,7 +39,7 @@ pub fn download_error(lang: dito_core::i18n::Lang, error: &DlError) -> String {
 
 /// The state of a model whose download or engine failed.
 pub fn model_failed(lang: dito_core::i18n::Lang, reason: &str) -> String {
-    dito_core::i18n::fmt::label_with_detail(lang, reason, lang.tr(Tr::ModelsFailed))
+    fmt::label_with_detail(lang, fmt::LabelWithDetail { label: lang.tr(Tr::ModelsFailed), detail: reason })
 }
 
 fn other_label(lang: dito_core::i18n::Lang) -> SharedString {
@@ -90,9 +90,9 @@ pub fn fmt_bytes(n: u64) -> String {
 
 pub fn fmt_eta(lang: dito_core::i18n::Lang, secs: u64) -> String {
     if secs >= 90 {
-        dito_core::i18n::fmt::about_minutes_left(lang, &secs.div_ceil(60).to_string())
+        fmt::about_minutes_left(lang, &secs.div_ceil(60).to_string())
     } else {
-        dito_core::i18n::fmt::about_seconds_left(lang, &secs.max(1).to_string())
+        fmt::about_seconds_left(lang, &secs.max(1).to_string())
     }
 }
 

@@ -305,10 +305,12 @@ fn clock(notes: &Notes, ms: u64, offset: i32) -> String {
 }
 
 fn memo_range(notes: &Notes, lang: Lang, offset: i32) -> Option<String> {
-    notes
-        .memo
-        .span_ms
-        .map(|(from, to)| fmt::transcription_notes_range(lang, &clock(notes, from, offset), &clock(notes, to, offset)))
+    notes.memo.span_ms.map(|(from, to)| {
+        fmt::transcription_notes_range(
+            lang,
+            fmt::TranscriptionNotesRange { from: &clock(notes, from, offset), to: &clock(notes, to, offset) },
+        )
+    })
 }
 
 fn block_header(label: Tr, time: Option<String>, c: &Ctx) -> Div {

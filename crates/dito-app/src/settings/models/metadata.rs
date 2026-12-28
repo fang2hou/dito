@@ -77,17 +77,21 @@ fn parameters_tip(lang: Lang, millions: u32) -> String {
             fmt::model_parameters_count(lang, &two_figures(f64::from(millions) / 100.))
         }
     };
-    fmt::model_parameters_tip(lang, &count, &parameters_label(millions))
+    fmt::model_parameters_tip(lang, fmt::ModelParametersTip { short: &parameters_label(millions), count: &count })
 }
 
 fn quantization_tip(lang: Lang, quantization: Quantization) -> String {
     let (min, max) = quantization.bits;
-    let to = if min == max { min.to_string() } else { fmt::model_bit_range(lang, &max.to_string(), &min.to_string()) };
+    let to = if min == max {
+        min.to_string()
+    } else {
+        fmt::model_bit_range(lang, fmt::ModelBitRange { min: &min.to_string(), max: &max.to_string() })
+    };
     let from = quantization.source_bits.to_string();
     if min >= 8 {
-        fmt::model_quantization_tip(lang, &from, &to)
+        fmt::model_quantization_tip(lang, fmt::ModelQuantizationTip { from: &from, to: &to })
     } else {
-        fmt::model_quantization_lossy_tip(lang, &from, &to)
+        fmt::model_quantization_lossy_tip(lang, fmt::ModelQuantizationLossyTip { from: &from, to: &to })
     }
 }
 
