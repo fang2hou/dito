@@ -31,4 +31,4 @@ pub use nap_guard::NapGuard;
 pub use player::Player;
 pub use process::{exit_without_destructors, spawn_and_reap};
 pub use sysinfo::{local_utc_offset_secs, physical_memory_bytes};
-pub use typography::configure_text_rendering;
+pub use typography::{configure_text_rendering, use_equal_width_digits};
