@@ -5,11 +5,15 @@ use std::process::{Output, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use dito_agent::{Permission, Permissions, socket_dir, socket_path};
+use dito_agent::{Permission, Permissions, Rights, socket_dir, socket_path};
 use dito_core::agents::{Confirmations, Deps, PermissionStates, ScreenLock, ServiceStatus, spawn};
 use dito_core::config::ConfigStore;
 use dito_core::controller::{HudState, RunKind};
+use dito_core::factory::EngineFactory;
+use dito_core::local_api::{InstalledModel, InstalledModels};
 use dito_core::provider::mock::MockLocal;
+use dito_core::secrets::MemorySecrets;
+use dito_core::store::Store;
 use dito_core::transcription::TranscriptionStatus;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
@@ -35,6 +39,14 @@ impl ScreenLock for Unlocked {
     }
 }
 
+struct NoneInstalled;
+
+impl InstalledModels for NoneInstalled {
+    fn installed(&self) -> Vec<InstalledModel> {
+        Vec::new()
+    }
+}
+
 /// Dito's agent service on a runtime of its own, which takes everything with it like the end of the app.
 struct Dito {
     cfg: Arc<ConfigStore>,
@@ -55,6 +67,9 @@ impl Dito {
             transcription: watch::channel(TranscriptionStatus::default()).1,
             local: Arc::new(MockLocal),
             permissions: Arc::new(Granted),
+            store: Arc::new(Store::open_in_memory().unwrap()),
+            models: Arc::new(EngineFactory::new(Arc::new(MemorySecrets::default())).with_local(Arc::new(MockLocal))),
+            installed: Arc::new(NoneInstalled),
         };
         let runtime = Runtime::new().unwrap();
         Self { cfg, status: spawn(deps, runtime.handle()).status, runtime }
@@ -85,9 +100,10 @@ async fn soon<F: Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(10), future).await.expect("it happens soon")
 }
 
-fn dito(data_dir: &Path, command: &str) -> Command {
+/// `words` are separated by spaces.
+fn dito(data_dir: &Path, words: &str) -> Command {
     let mut dito = Command::new(env!("CARGO_BIN_EXE_dito-cli"));
-    dito.arg(command).arg("--data-dir").arg(data_dir).kill_on_drop(true);
+    dito.args(words.split(' ')).arg("--data-dir").arg(data_dir).kill_on_drop(true);
     dito
 }
 
@@ -283,10 +299,8 @@ async fn the_status_command_answers_or_says_why_dito_is_out_of_reach() {
     assert!(open.status.success(), "opening a running Dito again would show its settings window: {open:?}");
 
     let change = async || {
-        let mut command = dito(dir.path(), "settings");
-        soon(command.args(["change", "general.hud_height_level=3", "general.hud_languages=ja,en"]).output())
-            .await
-            .unwrap()
+        let change = "settings change general.hud_height_level=3 general.hud_languages=ja,en";
+        soon(dito(dir.path(), change).output()).await.unwrap()
     };
     let refused = change().await;
     assert_eq!(refused.status.code(), Some(6));
@@ -295,6 +309,34 @@ async fn the_status_command_answers_or_says_why_dito_is_out_of_reach() {
     assert!(change().await.status.success());
     let general = app.cfg.get().general.clone();
     assert_eq!((general.hud_height_level(), general.hud_languages().count()), (3, 2));
+
+    let all = Rights {
+        read_history_and_meetings: true,
+        add_words: true,
+        use_models: true,
+        change_settings_and_prompts: true,
+    };
+    app.cfg.update(|cfg| cfg.agents.rights = all).unwrap();
+    for (words, field) in [
+        ("words add Northwind Acme", "added"),
+        ("history search --since 2026-12-28 --limit 3 on friday", "entries"),
+        ("meeting list friday", "meetings"),
+        ("text generate --system Short. Hello", "finished"),
+        ("models list", "models"),
+    ] {
+        let output = soon(dito(dir.path(), words).output()).await.unwrap();
+        assert!(output.status.success(), "{words}: {output:?}");
+        assert!(serde_json::from_slice::<Value>(&output.stdout).unwrap().get(field).is_some(), "{words}: {output:?}");
+    }
+    for (words, reason) in [
+        ("history read 7", "no history entry with the id 7"),
+        ("meeting read 7 --page 2", "no meeting with the id 7"),
+        ("meeting read current --notes", "No meeting is being recorded"),
+    ] {
+        let output = soon(dito(dir.path(), words).output()).await.unwrap();
+        assert_eq!(output.status.code(), Some(6), "{words}: {output:?}");
+        assert!(String::from_utf8(output.stderr).unwrap().contains(reason), "{words}");
+    }
 
     let closed: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o000);
     std::fs::set_permissions(socket_dir(dir.path()), closed).unwrap();

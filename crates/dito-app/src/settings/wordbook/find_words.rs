@@ -17,7 +17,6 @@ use super::{ModalChanged, WordbookPage, off_main};
 use crate::assets::Ic;
 use crate::services::{self, WordSearchError};
 use crate::settings::Ctx;
-use crate::settings::page_query::QueryPage;
 use crate::timefmt::now;
 use crate::ui::{self, BtnKind, TextAreaStyle, TextareaState, cbk, cbk_idx, text};
 use crate::ui::{Edge, edge_fade};
@@ -349,10 +348,7 @@ impl WordbookPage {
             let store = st.store.clone();
             let added = off_main(&st, move || Ok(store.add_words(&words, now())?)).await;
             let _ = this.update(cx, |this, cx| match added {
-                Ok(_) => {
-                    this.succeeded(cx);
-                    this.load(cx);
-                }
+                Ok(_) => this.succeeded(cx),
                 Err(e) => this.failed(super::Failure::Add, &e, cx),
             });
         })

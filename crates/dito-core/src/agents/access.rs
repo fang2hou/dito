@@ -87,12 +87,13 @@ pub fn shown_text(text: &str) -> String {
 }
 
 pub(super) fn visible(c: char) -> char {
-    if c.is_control() || draws_nothing(c) { ' ' } else { c }
+    if c.is_control() || is_invisible(c) { ' ' } else { c }
 }
 
-/// What Unicode calls format characters and default ignorable ones, where they are used outside single scripts;
-/// `char::is_control` knows only the category Cc. The emoji selector U+FE0F stays, because emoji need it.
-fn draws_nothing(c: char) -> bool {
+/// What Unicode calls format characters and default ignorable ones, where they are used outside single scripts, and the
+/// letters and symbols that are drawn as nothing or as a gap; `char::is_control` knows only Cc. The emoji selector
+/// U+FE0F stays, because emoji need it.
+fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
         | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
