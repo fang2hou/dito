@@ -52,8 +52,25 @@ const TRAY_GLYPH_BARS: [(usize, usize); 5] = [(8, 10), (14, 22), (20, 30), (26, 
 const TRAY_GLYPH_BAR_HALF_WIDTH: usize = 2;
 const TRAY_GLYPH_ROUNDING: usize = 2;
 
-/// A template image (black with alpha), so macOS tints it for the menu bar.
-pub fn tray_glyph() -> Icon {
+/// What the menu bar item shows, each a template image (black with alpha), so macOS tints it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayGlyph {
+    Waveform,
+    Recording,
+    Paused,
+}
+
+impl TrayGlyph {
+    pub fn icon(self) -> Icon {
+        match self {
+            Self::Waveform => waveform(),
+            Self::Recording => recording_glyph(),
+            Self::Paused => paused_glyph(),
+        }
+    }
+}
+
+fn waveform() -> Icon {
     let size = TRAY_GLYPH_SIZE;
     let mut rgba = vec![0u8; size * size * 4];
     for (center, bar_h) in TRAY_GLYPH_BARS {
@@ -82,12 +99,11 @@ const MARK_BAR_HALF: (f32, f32) = (2., 6.);
 const MARK_BAR_OFFSET: f32 = 4.;
 const MARK_BAR_ROUNDING: f32 = 1.;
 
-/// The menu bar mark of a meeting being recorded, a template image like the waveform.
-pub fn recording_glyph() -> Icon {
+fn recording_glyph() -> Icon {
     ring_with(|x, y| x.hypot(y) - MARK_DOT_RADIUS)
 }
 
-pub fn paused_glyph() -> Icon {
+fn paused_glyph() -> Icon {
     ring_with(|x, y| {
         let dx = (x.abs() - MARK_BAR_OFFSET).abs() - (MARK_BAR_HALF.0 - MARK_BAR_ROUNDING);
         let dy = y.abs() - (MARK_BAR_HALF.1 - MARK_BAR_ROUNDING);

@@ -115,6 +115,7 @@ enum Cmd {
 pub struct TranscriptionHandle {
     tx: mpsc::UnboundedSender<Cmd>,
     status: watch::Receiver<TranscriptionStatus>,
+    quit: CancellationToken,
 }
 
 impl TranscriptionHandle {
@@ -132,6 +133,14 @@ impl TranscriptionHandle {
     /// The session finishes the utterances it already heard before it ends.
     pub fn stop(&self) {
         let _ = self.tx.send(Cmd::Stop);
+    }
+
+    /// For a quit: ends the session and returns once its last words are stored. It waits neither for their polish nor
+    /// for a title.
+    pub async fn shut_down(&self) {
+        self.quit.cancel();
+        self.stop();
+        let _ = self.subscribe().wait_for(|s| s.state.transcript_id().is_none()).await;
     }
 
     /// Turns sources on or off in the running session. Ignored unless recording, and when neither source is set.
@@ -160,8 +169,9 @@ pub fn spawn(deps: TranscriptionDeps) -> TranscriptionHandle {
     }
     let (tx, rx) = mpsc::unbounded_channel();
     let (status_tx, status_rx) = watch::channel(TranscriptionStatus::default());
-    tokio::spawn(actor(Arc::new(deps), rx, Arc::new(status_tx)));
-    TranscriptionHandle { tx, status: status_rx }
+    let quit = CancellationToken::new();
+    tokio::spawn(actor(Arc::new(deps), rx, Arc::new(status_tx), quit.clone()));
+    TranscriptionHandle { tx, status: status_rx, quit }
 }
 
 type Status = Arc<watch::Sender<TranscriptionStatus>>;
@@ -174,7 +184,18 @@ struct Running {
     paused: Arc<AtomicBool>,
 }
 
-async fn actor(deps: Arc<TranscriptionDeps>, mut rx: mpsc::UnboundedReceiver<Cmd>, status: Status) {
+/// What ends a session. After `quit` it ends as soon as its words are stored.
+struct End {
+    stop: CancellationToken,
+    quit: CancellationToken,
+}
+
+async fn actor(
+    deps: Arc<TranscriptionDeps>,
+    mut rx: mpsc::UnboundedReceiver<Cmd>,
+    status: Status,
+    quit: CancellationToken,
+) {
     let mut running: Option<Running> = None;
     while let Some(cmd) = rx.recv().await {
         match cmd {
@@ -190,7 +211,8 @@ async fn actor(deps: Arc<TranscriptionDeps>, mut rx: mpsc::UnboundedReceiver<Cmd
                     s.state = SessionState::Starting;
                     s.error = None;
                 });
-                tokio::spawn(run(deps.clone(), sources, resume, stop, status.clone(), source_rx, paused));
+                let end = End { stop, quit: quit.clone() };
+                tokio::spawn(run(deps.clone(), sources, resume, end, status.clone(), source_rx, paused));
             }
             Cmd::SetSources { sources } => {
                 if let Some(running) = running.as_ref()
@@ -379,12 +401,12 @@ async fn run(
     deps: Arc<TranscriptionDeps>,
     sources: Sources,
     resume: Option<i64>,
-    stop: CancellationToken,
+    end: End,
     status: Status,
     source_rx: watch::Receiver<Sources>,
     paused: Arc<AtomicBool>,
 ) {
-    let result = record(&deps, sources, resume, &stop, &status, source_rx, &paused).await;
+    let result = record(&deps, sources, resume, &end, &status, source_rx, &paused).await;
     if let Err(e) = &result {
         tracing::warn!("transcription failed: {e}");
     }
@@ -441,7 +463,7 @@ async fn record(
     deps: &TranscriptionDeps,
     sources: Sources,
     resume: Option<i64>,
-    stop: &CancellationToken,
+    end: &End,
     status: &Status,
     mut source_rx: watch::Receiver<Sources>,
     paused: &Arc<AtomicBool>,
@@ -460,7 +482,7 @@ async fn record(
     if wanted.is_empty() {
         return Err("no audio source selected".into());
     }
-    if stop.is_cancelled() {
+    if end.stop.is_cancelled() {
         return Ok(());
     }
 
@@ -551,7 +573,7 @@ async fn record(
     };
     loop {
         tokio::select! {
-            _ = stop.cancelled(), if inputs.is_some() => {
+            _ = end.stop.cancelled(), if inputs.is_some() => {
                 // Dropping the inputs ends the streams; the source threads then flush what they hold. Dropping the
                 // sender here is what lets `heard_rx` close once every one of them has ended.
                 inputs = None;
@@ -628,9 +650,16 @@ async fn record(
     }
     session.publish(true);
     drop(session);
-    let _ = polish_task.await;
-    if deps.config.get().transcription.auto_title {
-        name_untitled(&deps.store, &engines, id, status).await;
+    let refine = async {
+        let _ = polish_task.await;
+        if deps.config.get().transcription.auto_title {
+            name_untitled(&deps.store, &engines, id, status).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = end.quit.cancelled() => {}
+        () = refine => {}
     }
     for source in taps {
         let _ = tokio::task::spawn_blocking(move || source.thread.join()).await;
@@ -1762,6 +1791,34 @@ mod tests {
         let t = store.get_transcript(id).unwrap().unwrap();
         assert!(t.summary.ended_ts.is_some());
         assert!(t.paragraphs.iter().any(|p| p.raw.contains("Second")), "resume recorded nothing: {:?}", t.paragraphs);
+    }
+
+    #[tokio::test]
+    async fn a_quit_keeps_the_last_words_and_waits_for_no_polish() {
+        for stopped_before in [false, true] {
+            let store = Arc::new(Store::open_in_memory().unwrap());
+            let mut still_talking = speech(1.0);
+            still_talking.truncate(still_talking.len() - 16_000);
+            let slow = MockTranscriber::new("last words").with_delay(Duration::from_millis(300));
+            let polisher = MockTextModel::default().with_delay(Duration::from_secs(60));
+            let handle = spawn(TranscriptionDeps {
+                engines: Arc::new(FixedEngines::new(Arc::new(slow), Arc::new(polisher))),
+                ..demo_deps(ScriptedAudio::new(vec![(AudioSource::System, still_talking)]), store.clone())
+            });
+            handle.start(Sources { system: true, microphone: false });
+            let recording = wait_until(&handle, |s| matches!(s.state, SessionState::Recording { .. })).await;
+            let id = recording.state.transcript_id().unwrap();
+            if stopped_before {
+                handle.stop();
+                wait_until(&handle, |s| s.state == SessionState::Finishing { id }).await;
+                assert!(store.get_transcript(id).unwrap().unwrap().paragraphs.is_empty(), "not recognized yet");
+            }
+            tokio::time::timeout(Duration::from_secs(5), handle.shut_down()).await.expect("it ends without a polish");
+            let transcript = store.get_transcript(id).unwrap().unwrap();
+            let words: Vec<_> = transcript.paragraphs.iter().map(|p| p.text.as_str()).collect();
+            assert_eq!(words, ["last words"]);
+            assert!(transcript.summary.ended_ts.is_some());
+        }
     }
 
     #[tokio::test]
