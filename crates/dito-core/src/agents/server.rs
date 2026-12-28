@@ -14,6 +14,7 @@ use tokio::net::UnixStream;
 use tokio_util::sync::CancellationToken;
 
 use super::access::{self, AccessList, Action, Outcome};
+use super::confirm::{NotChanged, Request};
 use super::connection::Connection;
 use super::generate::{self, Prompt};
 use super::history::{self, Entry, Search};
@@ -22,15 +23,20 @@ use super::prompts::{self, PromptLanguage};
 use super::settings::{self, Reviewed, SettingChange, Wanted};
 use super::words::{self, Words};
 use super::{Deps, Found, RIGHT_TAKEN, status};
+use crate::config::Config;
 use crate::local_api::model_listing;
-
-const NEEDS_CLICK: &str = "The user has to confirm this change, and this version of Dito cannot ask them for you. Nothing \
-                           was changed. Tell the user which setting to change in Dito.";
 
 #[derive(Clone)]
 pub(super) struct AgentServer {
     pub(super) deps: Arc<Deps>,
     pub(super) accesses: Arc<AccessList>,
+}
+
+struct Caller {
+    /// The name is a claim of the agent, so it is only ever shown.
+    agent: String,
+    /// Nobody waits for the answer any more.
+    left: CancellationToken,
 }
 
 /// What the agent gets, and what the access list says about it (`None`: not listed).
@@ -62,9 +68,8 @@ fn arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ErrorData>
 }
 
 impl AgentServer {
-    /// `left` is cancelled when nobody waits for the answer any more.
-    async fn call(&self, tool: AgentTool, given: JsonObject, left: &CancellationToken) -> Result<Answer, ErrorData> {
-        let Answer { result, access } = self.run(tool, given, left).await?;
+    async fn call(&self, tool: AgentTool, given: JsonObject, caller: &Caller) -> Result<Answer, ErrorData> {
+        let Answer { result, access } = self.run(tool, given, caller).await?;
         // The user may have taken the right back while Dito was reading.
         let taken = tool.reads() && refusal(tool.right(), &self.deps.cfg.get().agents.rights).is_some();
         if taken && result.is_ok() {
@@ -74,7 +79,7 @@ impl AgentServer {
         Ok(Answer { result, access })
     }
 
-    async fn run(&self, tool: AgentTool, given: JsonObject, left: &CancellationToken) -> Result<Answer, ErrorData> {
+    async fn run(&self, tool: AgentTool, given: JsonObject, caller: &Caller) -> Result<Answer, ErrorData> {
         let cfg = self.deps.cfg.get();
         if let Some(reason) = refusal(tool.right(), &cfg.agents.rights) {
             let access = listed_as(tool).map(|action| (action, Outcome::NoRight));
@@ -84,7 +89,9 @@ impl AgentServer {
         Ok(match tool {
             AgentTool::Status => Answer { result: Ok(json!(status::current(&self.deps))), access: None },
             AgentTool::ReadSettings => Answer::listed(Ok(settings::listing(&cfg)), Action::ReadSettings, done),
-            AgentTool::ChangeSettings => self.change_settings(arguments::<ChangeSettings>(given)?.changes),
+            AgentTool::ChangeSettings => {
+                self.change_settings(arguments::<ChangeSettings>(given)?.changes, caller).await
+            }
             AgentTool::ReadPrompts => {
                 let ReadPrompts { language } = arguments(given)?;
                 Answer::listed(Ok(prompts::listing(&cfg.prompts, language)), Action::ReadPrompts, done)
@@ -110,7 +117,7 @@ impl AgentServer {
             AgentTool::AddWords => self.add_words(&arguments(given)?),
             AgentTool::GenerateText => {
                 let wanted: Prompt = arguments(given)?;
-                let (result, outcome) = generate::generate(&self.deps, wanted, left).await;
+                let (result, outcome) = generate::generate(&self.deps, wanted, &caller.left).await;
                 Answer::listed(result, Action::GenerateText, outcome)
             }
             AgentTool::ListLocalModels => {
@@ -139,14 +146,19 @@ impl AgentServer {
         }
     }
 
-    fn change_settings(&self, wanted: Vec<Wanted>) -> Answer {
+    async fn change_settings(&self, wanted: Vec<Wanted>, caller: &Caller) -> Answer {
         let mut reviewed = None;
+        let mut blocked = false;
         let saved = self.deps.cfg.update(|cfg| {
-            let review = settings::review(cfg, wanted);
+            let review = settings::review(cfg, wanted.clone());
             if let Ok(review) = &review
                 && !review.needs_click
             {
-                *cfg = review.config.clone();
+                // Also a change without a click, when the user refused it together with others.
+                blocked = self.deps.confirmations.is_blocked(&real(&review.changes));
+                if !blocked {
+                    *cfg = review.config.clone();
+                }
             }
             reviewed = Some(review);
         });
@@ -157,9 +169,12 @@ impl AgentServer {
             Err(refusal) => return refused(refusal.to_string(), Vec::new()),
         };
         if needs_click {
-            return refused(NEEDS_CLICK.to_owned(), changes);
-        }
-        if let Err(e) = saved {
+            if let Err(why) = self.ask_user(wanted, &changes, caller).await {
+                return Answer::listed(Err(why.to_string()), Action::ChangeSettings(changes), why.into());
+            }
+        } else if blocked {
+            return refused(NotChanged::Blocked.to_string(), changes);
+        } else if let Err(e) = saved {
             tracing::warn!("a change by an agent could not be saved: {e}");
             return refused("Dito could not save its settings, so nothing was changed.".to_owned(), changes);
         }
@@ -169,6 +184,42 @@ impl AgentServer {
             .collect();
         let done = Outcome::Done { count: None };
         Answer::listed(Ok(json!({ "changed": changed })), Action::ChangeSettings(changes), done)
+    }
+
+    async fn ask_user(
+        &self,
+        wanted: Vec<Wanted>,
+        changes: &[SettingChange],
+        caller: &Caller,
+    ) -> Result<(), NotChanged> {
+        let shown = real(changes);
+        let expected = shown.clone();
+        let apply = move |cfg: &Config| {
+            let reviewed = settings::review(cfg, wanted.clone()).ok()?;
+            (real(&reviewed.changes) == expected).then_some(reviewed.config)
+        };
+        let request = Request { agent: caller.agent.clone(), changes: shown, apply: Box::new(apply) };
+        self.deps.confirmations.ask(request, caller.left.clone()).await
+    }
+}
+
+/// Without the values that stay as they are.
+fn real(changes: &[SettingChange]) -> Vec<SettingChange> {
+    changes.iter().filter(|change| change.old != change.new).cloned().collect()
+}
+
+impl From<NotChanged> for Outcome {
+    fn from(why: NotChanged) -> Self {
+        match why {
+            NotChanged::Refused
+            | NotChanged::Blocked
+            | NotChanged::NotAllowed
+            | NotChanged::NoRoom
+            | NotChanged::NotSaved => Self::Refused,
+            NotChanged::NoAnswer => Self::TimedOut,
+            NotChanged::Cancelled | NotChanged::Outdated => Self::Cancelled,
+            NotChanged::Busy | NotChanged::AnotherWaits => Self::Busy,
+        }
     }
 }
 
@@ -207,7 +258,6 @@ pub(super) fn refusal(right: Option<Right>, rights: &Rights) -> Option<String> {
     Some(format!("The user has not allowed agents to {what}. Only the user can turn this on in Dito."))
 }
 
-/// The name is a claim of the agent, so it is only ever shown.
 fn claimed_name(context: &RequestContext<RoleServer>) -> String {
     context.client_info().map(|client| access::shown_name(&client.name)).unwrap_or_default()
 }
@@ -233,8 +283,9 @@ impl ServerHandler for AgentServer {
         let Some(tool) = AgentTool::named(&request.name) else {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
-        let agent = claimed_name(&context);
-        let called = self.call(tool, request.arguments.unwrap_or_default(), &context.ct).await;
+        let caller = Caller { agent: claimed_name(&context), left: context.ct.clone() };
+        let called = self.call(tool, request.arguments.unwrap_or_default(), &caller).await;
+        let agent = caller.agent;
         let Answer { result, access } = match called {
             Ok(answer) => answer,
             Err(wrong) => {

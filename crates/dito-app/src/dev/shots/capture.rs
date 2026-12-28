@@ -6,7 +6,7 @@ use gpui_kit::*;
 use image::{Rgba, RgbaImage};
 
 use super::input::redraw;
-use crate::hud::{HUD_SCALE, HudView, WIN_H, WIN_PAD, WIN_W};
+use crate::hud::{CARD_HEADROOM, HUD_SCALE, HudView, WIN_H, WIN_PAD, WIN_W};
 use crate::settings;
 use crate::tools;
 use crate::ui::{self, Root};
@@ -95,8 +95,25 @@ pub fn open_hud_window(
     cx: &mut AsyncApp,
     build: impl FnOnce(&mut Context<HudView>) -> HudView + 'static,
 ) -> Option<WindowHandle<Root>> {
+    open_hud_window_with(0., cx, build)
+}
+
+/// As the HUD opens it for a confirmation card.
+pub fn open_card_window(
+    cx: &mut AsyncApp,
+    build: impl FnOnce(&mut Context<HudView>) -> HudView + 'static,
+) -> Option<WindowHandle<Root>> {
+    open_hud_window_with(CARD_HEADROOM, cx, build)
+}
+
+fn open_hud_window_with(
+    headroom: f32,
+    cx: &mut AsyncApp,
+    build: impl FnOnce(&mut Context<HudView>) -> HudView + 'static,
+) -> Option<WindowHandle<Root>> {
     cx.update(|cx| {
-        let window_size = size(px((WIN_W + 2. * WIN_PAD) * HUD_SCALE), px((WIN_H + 2. * WIN_PAD) * HUD_SCALE));
+        let height = WIN_H + 2. * WIN_PAD + headroom;
+        let window_size = size(px((WIN_W + 2. * WIN_PAD) * HUD_SCALE), px(height * HUD_SCALE));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
             titlebar: None,

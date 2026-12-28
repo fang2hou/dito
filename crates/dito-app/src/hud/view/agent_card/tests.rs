@@ -1,0 +1,431 @@
+use std::time::Duration;
+
+use dito_core::agents::{NotChanged, Request, Setting, SettingChange};
+use dito_core::config::{Config, DisplayLanguage, InsertMethod, RecordMode, Source};
+use dito_core::controller::{Command, HudState};
+use dito_core::i18n::Lang;
+use gpui_kit::{
+    AnyWindowHandle, Bounds, Context, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
+};
+use serde_json::json;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use super::super::layout::CAPSULE_TOP;
+use super::{CARD_GAP, CARD_PAD, CLICKS_IGNORED, HudView, LEAST_IN_VIEW, LINE_H, TIME_LINE_H};
+use crate::dev::test_app::{TestApp, wait_until};
+use crate::hud::{self, CARD_HEADROOM, px};
+use crate::services;
+use crate::ui::{self, CONTROL_H, Root};
+
+type Call = JoinHandle<Result<(), NotChanged>>;
+
+fn paste_change() -> SettingChange {
+    SettingChange { setting: Setting::InsertMethod, old: json!("key_input"), new: json!("paste") }
+}
+
+/// The HUD of a running Dito, whose window opens and closes by itself.
+struct Rig {
+    app: TestApp,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let app = TestApp::new();
+        services::save_config(&app.st, |cfg| {
+            cfg.agents.enabled = true;
+            cfg.agents.rights.change_settings_and_prompts = true;
+        });
+        app.cx.update(|cx| hud::run(app.st.clone(), cx));
+        Self { app }
+    }
+
+    /// An agent asks for pasting instead of typing.
+    fn ask(&mut self) -> Call {
+        self.ask_for(vec![paste_change()])
+    }
+
+    fn ask_for(&mut self, changes: Vec<SettingChange>) -> Call {
+        let apply = |cfg: &Config| {
+            let mut next = cfg.clone();
+            next.general.insert_method = InsertMethod::Paste;
+            (cfg.general.insert_method == InsertMethod::KeyInput).then_some(next)
+        };
+        let request = Request { agent: "test-agent".into(), changes, apply: Box::new(apply) };
+        let call = self.request(request, CancellationToken::new());
+        self.until("the card is drawn", Self::card_is_drawn);
+        call
+    }
+
+    /// Lets the card find out, frame by frame, how much of it fits.
+    fn give_room(&mut self, room: f32) {
+        self.update_view(|view, cx| view.card_stands(Some(room), cx));
+        for _ in 0..4 {
+            if self.window().is_some() {
+                self.update_view(|_, cx| cx.notify());
+            }
+        }
+    }
+
+    fn card_is_drawn(&mut self) -> bool {
+        self.window().is_some() && {
+            self.update_view(|_, cx| cx.notify());
+            let view = self.view();
+            self.app.cx.update(|cx| view.read(cx).card.drawn)
+        }
+    }
+
+    fn request(&self, request: Request, cancelled: CancellationToken) -> Call {
+        let confirmations = self.app.st.confirmations.clone();
+        self.app.rt().spawn(async move { confirmations.ask(request, cancelled).await })
+    }
+
+    fn dictate(&mut self) {
+        self.app.st.dictation.send(Command::KeyDown);
+        self.until("the capsule is drawn", |rig| {
+            rig.window().is_some() && {
+                let view = rig.view();
+                rig.app.cx.update(|cx| view.read(cx).state != HudState::Hidden)
+            }
+        });
+    }
+
+    fn window_height(&self) -> Pixels {
+        self.window().unwrap().update(&mut self.app.cx.clone(), |_, window, _| window.bounds().size.height).unwrap()
+    }
+
+    fn update_view(&mut self, change: impl FnOnce(&mut HudView, &mut Context<HudView>)) {
+        let view = self.view();
+        self.app.cx.update(|cx| view.update(cx, change));
+        self.app.cx.run_until_parked();
+    }
+
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        wait_until(what, || {
+            self.app.cx.run_until_parked();
+            done(self)
+        });
+    }
+
+    fn window(&self) -> Option<AnyWindowHandle> {
+        self.app.cx.update(|cx| hud::live_window(cx))
+    }
+
+    fn view(&self) -> Entity<HudView> {
+        let window = self.window().unwrap().downcast::<Root>().unwrap();
+        self.app.cx.update(|cx| {
+            window.update(cx, |root, _, _| root.view().clone().downcast::<HudView>().ok().unwrap()).unwrap()
+        })
+    }
+
+    fn card_bounds(&self) -> Option<Bounds<Pixels>> {
+        let view = self.view();
+        self.app.cx.update(|cx| view.read(cx).card.regions.borrow().first().copied())
+    }
+
+    /// The middle of the left or the right button in the card's lowest row.
+    fn button(&self, allow: bool) -> Point<Pixels> {
+        let card = self.card_bounds().unwrap();
+        let quarter = if allow { 0.75 } else { 0.25 };
+        point(card.origin.x + card.size.width * quarter, card.bottom() - px(CARD_PAD + CONTROL_H / 2.))
+    }
+
+    fn present_a_frame(&mut self) {
+        self.window().unwrap().update(&mut self.app.cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap();
+        self.app.cx.run_until_parked();
+    }
+
+    fn pass(&mut self, time: Duration) {
+        self.app.cx.executor().advance_clock(time);
+        self.app.cx.run_until_parked();
+    }
+
+    fn send(&mut self, event: PlatformInput) {
+        let window = self.window().unwrap();
+        window.update(&mut self.app.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        self.app.cx.run_until_parked();
+    }
+
+    fn press(&mut self, position: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+        self.send(PlatformInput::MouseDown(MouseDownEvent { position, button, click_count: 1, ..Default::default() }));
+    }
+
+    fn release(&mut self, position: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.send(PlatformInput::MouseUp(MouseUpEvent { position, button, click_count: 1, ..Default::default() }));
+    }
+
+    fn click(&mut self, position: Point<Pixels>) {
+        self.press(position);
+        self.release(position);
+    }
+
+    /// Whether the mouse button that is down now will answer the card.
+    fn press_counts(&self) -> bool {
+        let view = self.view();
+        self.app.cx.update(|cx| view.read(cx).card.pressed)
+    }
+
+    fn type_key(&mut self, key: &'static str) {
+        let keystroke = Keystroke::parse(key).unwrap();
+        let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+        self.send(PlatformInput::KeyDown(down));
+        self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+    }
+
+    fn lights_up(&mut self, id: &'static str, position: Point<Pixels>) -> bool {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+        let view = self.view();
+        self.app.cx.update(|cx| ui::is_hovered_in(&view.read(cx).motion.handle(), &id.into()))
+    }
+
+    /// What the pointer poll tells the native window: whether a click at this point stays in the HUD.
+    fn catches(&mut self, position: Point<Pixels>) -> bool {
+        let view = self.view();
+        self.app.cx.update(|cx| {
+            view.update(cx, |view, cx| view.pointer_update(f32::from(position.x), f32::from(position.y), cx))
+        })
+    }
+
+    fn insert_method(&self) -> InsertMethod {
+        self.app.st.cfg.get().general.insert_method
+    }
+
+    fn answer(&self, call: Call) -> Result<(), NotChanged> {
+        self.app
+            .rt()
+            .block_on(async { tokio::time::timeout(Duration::from_secs(10), call).await })
+            .expect("the agent gets an answer")
+            .unwrap()
+    }
+}
+
+#[test]
+fn a_click_counts_only_when_the_card_was_visible_for_a_moment() {
+    let mut rig = Rig::new();
+    let call = rig.ask();
+    let allow = rig.button(true);
+    rig.pass(CLICKS_IGNORED);
+    rig.click(allow);
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED - Duration::from_millis(1));
+    rig.click(allow);
+    rig.press(allow);
+    rig.pass(Duration::from_millis(1));
+    rig.release(allow);
+    assert!(!call.is_finished());
+    assert_eq!(rig.insert_method(), InsertMethod::KeyInput);
+
+    rig.click(allow);
+    assert_eq!(rig.answer(call), Ok(()));
+    assert_eq!(rig.insert_method(), InsertMethod::Paste);
+}
+
+#[test]
+fn the_left_button_refuses_and_the_window_goes_with_the_card() {
+    let mut rig = Rig::new();
+    let call = rig.ask();
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let deny = rig.button(false);
+    rig.click(deny);
+    assert_eq!(rig.answer(call), Err(NotChanged::Refused));
+    assert_eq!(rig.insert_method(), InsertMethod::KeyInput);
+    rig.until("the window is closed", |rig| rig.window().is_none());
+}
+
+#[test]
+fn no_key_answers_the_card() {
+    let mut rig = Rig::new();
+    let call = rig.ask();
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let allow = rig.button(true);
+    rig.send(PlatformInput::MouseMove(MouseMoveEvent { position: allow, ..Default::default() }));
+    for key in ["enter", "space", "escape", "tab", "enter", "space"] {
+        rig.type_key(key);
+    }
+    assert!(!call.is_finished());
+    assert!(rig.card_bounds().is_some());
+    assert_eq!(rig.insert_method(), InsertMethod::KeyInput);
+}
+
+#[test]
+fn only_the_card_itself_catches_clicks_also_during_a_dictation() {
+    let mut rig = Rig::new();
+    let _call = rig.ask();
+    let card = rig.card_bounds().unwrap();
+    let above = point(card.center().x, card.top() - px(4.));
+    let below = point(card.center().x, card.bottom() + px(4.));
+    assert!(rig.catches(card.center()));
+    assert!(!rig.catches(above) && !rig.catches(below));
+
+    rig.dictate();
+    assert_eq!(rig.card_bounds(), Some(card), "a dictation moves the card");
+    assert!(rig.catches(card.center()));
+    assert!(!rig.catches(above));
+}
+
+#[test]
+fn the_buttons_stay_while_the_rest_scrolls_on_a_low_screen() {
+    const ROOM: f32 = 300.;
+    let mut rig = Rig::new();
+    let call = rig.ask_for(vec![paste_change(); 3]);
+    let full = rig.card_bounds().unwrap();
+    assert!(full.size.height > px(ROOM));
+    rig.give_room(ROOM);
+    let low = rig.card_bounds().unwrap();
+    assert!(low.size.height <= px(ROOM));
+    assert_eq!(low.bottom(), full.bottom());
+
+    let position = point(low.center().x, low.top() + px(120.));
+    let delta = ScrollDelta::Pixels(point(px(0.), px(-40.)));
+    rig.send(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }));
+    let view = rig.view();
+    assert_eq!(rig.app.cx.update(|cx| view.read(cx).card.scroll.offset().y), px(-40.));
+
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let allow = rig.button(true);
+    rig.click(allow);
+    assert_eq!(rig.answer(call), Ok(()), "the buttons stay where they were");
+}
+
+#[test]
+fn the_wait_starts_again_for_a_card_that_moved_or_changed_its_size_or_is_a_new_one() {
+    let mut rig = Rig::new();
+    let _call = rig.ask_for(vec![paste_change(); 3]);
+    let full = rig.card_bounds().unwrap();
+    type Event = fn(&mut Rig);
+    let changes: [(&str, Event); 2] =
+        [("moved", |rig| rig.update_view(|view, _| view.card_moved())), ("lower", |rig| rig.give_room(300.))];
+    for (what, change) in changes {
+        rig.present_a_frame();
+        rig.pass(CLICKS_IGNORED);
+        change(&mut rig);
+        rig.present_a_frame();
+        let allow = rig.button(true);
+        rig.press(allow);
+        assert!(!rig.press_counts(), "{what}: the user has not seen the card like this yet");
+        rig.release(allow);
+    }
+    assert!(rig.card_bounds().unwrap().size.height < full.size.height);
+    rig.pass(CLICKS_IGNORED);
+
+    rig.update_view(|view, cx| {
+        let next = view.card.card.clone().map(|card| super::Card { id: card.id + 1, ..card });
+        view.set_card(next, cx);
+        view.card_stands(None, cx);
+    });
+    (0..2).for_each(|_| rig.update_view(|_, cx| cx.notify()));
+    rig.present_a_frame();
+    assert_eq!(rig.card_bounds(), Some(full), "the room was that of the last card");
+    let allow = rig.button(true);
+    rig.press(allow);
+    assert!(!rig.press_counts(), "nor the card that took its place");
+}
+
+#[test]
+fn the_second_click_of_a_double_click_stays_in_the_card() {
+    let mut rig = Rig::new();
+    let call = rig.ask();
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let allow = rig.button(true);
+    rig.click(allow);
+    assert_eq!(rig.answer(call), Ok(()));
+    let view = rig.view();
+    let settled = |cx: &gpui_kit::App| {
+        let card = &view.read(cx).card;
+        card.card.as_ref().is_some_and(|card| !matches!(card.phase, super::Phase::Asking { .. })) && card.fade() >= 1.
+    };
+    rig.until("the outcome stands alone", |rig| {
+        rig.present_a_frame();
+        rig.app.cx.update(|cx| settled(cx))
+    });
+    assert!(rig.catches(allow));
+}
+
+/// The longest texts there are: everything polishing starts to send, with a long server name.
+#[test]
+fn the_change_the_server_and_the_buttons_fit_in_every_language_and_a_card_without_room_does_not_open() {
+    /// The least the centered position leaves above the capsule.
+    const LOWEST_ROOM: f32 = 328.;
+    const HOST: &str = "inference-gateway.ap-northeast-1.models.example.net";
+    let mut rig = Rig::new();
+    services::save_config(&rig.app.st, |cfg| {
+        cfg.text_model.source = Source::Provider;
+        let configurations = cfg.text_model.text_configurations_mut(Lang::Ja);
+        configurations.select("compat");
+        *configurations.active_mut().unwrap().target.address_mut() = format!("https://{HOST}/v1");
+        cfg.polish.enabled = false;
+        cfg.wordbook_for_polish = true;
+        cfg.general.cursor_text_to_cloud = true;
+    });
+    let change = SettingChange { setting: Setting::Polish, old: json!(false), new: json!(true) };
+    let apply = |cfg: &Config| {
+        let mut next = cfg.clone();
+        next.polish.enabled = true;
+        (!cfg.polish.enabled).then_some(next)
+    };
+    let request = Request { agent: "W".repeat(32), changes: vec![change], apply: Box::new(apply) };
+    let call = rig.request(request, CancellationToken::new());
+    rig.until("the card is drawn", Rig::card_is_drawn);
+    for language in [
+        DisplayLanguage::Ja,
+        DisplayLanguage::En,
+        DisplayLanguage::Zh,
+        DisplayLanguage::ZhHant,
+        DisplayLanguage::Ko,
+        DisplayLanguage::Mn,
+        DisplayLanguage::Fr,
+    ] {
+        services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
+        for room in [LOWEST_ROOM, 374., 452., 600.] {
+            rig.give_room(room);
+            let place = format!("{language:?} in {room} pt");
+            let card = rig.card_bounds().unwrap();
+            assert!(card.size.height <= px(room), "{place}: the card is {:?} high", card.size.height);
+            let view = rig.view();
+            let list = rig.app.cx.update(|cx| view.read(cx).card.scroll.bounds());
+            assert!(list.size.height >= px(LEAST_IN_VIEW), "{place}: the list has {:?}", list.size.height);
+            let row = card.bottom() - px(CARD_PAD + CONTROL_H);
+            let server = row - px(TIME_LINE_H + 2. * CARD_GAP) - list.bottom() - px(CARD_GAP);
+            assert!(server >= px(2. * LINE_H), "{place}: the line with the server has {server:?}");
+            for (y, lit) in [(row - px(4.), false), (row + px(3.), true), (row + px(CONTROL_H - 3.), true)] {
+                assert_eq!(rig.lights_up("agent-card-allow", point(rig.button(true).x, y)), lit, "{place}: the button");
+            }
+        }
+    }
+    rig.give_room(240.);
+    assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
+}
+
+#[test]
+fn the_window_is_taller_only_for_a_card_and_the_controls_stay_in_place() {
+    let mut rig = Rig::new();
+    let _call = rig.ask();
+    let tall = rig.window_height();
+    rig.dictate();
+    let listening = |view: &mut HudView, _: &mut Context<HudView>| {
+        view.state = HudState::Listening { mode: RecordMode::Toggle };
+        view.hover_zone = true;
+    };
+    rig.update_view(listening);
+    let center = rig.card_bounds().unwrap().center().x;
+    // In the gap between the card and the capsule, where the language row would be, and on the Finish button.
+    let row = point(center, px(CAPSULE_TOP + CARD_HEADROOM - 8.));
+    let finish = point(center + px(35.), px(CAPSULE_TOP + CARD_HEADROOM + 16.));
+    assert!(!rig.catches(row), "the language row is not there under a card");
+    assert!(rig.catches(finish));
+
+    let mut rig = Rig::new();
+    rig.dictate();
+    assert_eq!(tall - rig.window_height(), px(CARD_HEADROOM));
+    rig.update_view(listening);
+    assert!(rig.catches(point(row.x, row.y - px(CARD_HEADROOM))));
+    assert!(rig.catches(point(finish.x, finish.y - px(CARD_HEADROOM))));
+}
