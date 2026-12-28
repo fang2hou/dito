@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use dito_audio::{AutoOverrides, Capture, LiveCapture};
+use dito_core::agents;
 use dito_core::audio::AudioClip;
 use dito_core::config::{ConfigStore, default_data_dir};
 use dito_core::controller::{
@@ -36,7 +37,7 @@ use crate::dev::wav_recorder::WavRecorder;
 use crate::hotkeys::Hotkeys;
 use crate::logbook::LogBook;
 use crate::opts::Opts;
-use crate::services::{InstalledCatalog, UpdaterService};
+use crate::services::{InstalledCatalog, MacPermissions, UpdaterService};
 use dito_platform::{MacFocusWarmer, MacSelection};
 
 pub struct AppState {
@@ -142,6 +143,17 @@ impl AppState {
             detectors: Some(detectors),
             meeting: Some(transcription.subscribe()),
         });
+        agents::spawn(
+            agents::Deps {
+                cfg: cfg.clone(),
+                data_dir: data_dir.clone(),
+                hud: dictation.hud(),
+                transcription: transcription.subscribe(),
+                local: local.clone(),
+                permissions: Arc::new(MacPermissions),
+            },
+            rt,
+        );
         let updater = UpdaterService::new(data_dir.clone(), cfg.clone(), rt.clone());
         Ok(Arc::new(Self {
             opts,

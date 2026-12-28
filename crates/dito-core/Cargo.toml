@@ -13,12 +13,13 @@ workspace = true
 test-support = []
 
 [dependencies]
+dito-agent = { path = "../dito-agent" }
 base64.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tokio-util = { workspace = true, features = ["rt"] }
 futures-util.workspace = true
 axum = { version = "0.8", default-features = false, features = ["multipart", "json", "tokio", "http1"] }
@@ -27,7 +28,6 @@ reqwest.workspace = true
 rusqlite.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
-directories.workspace = true
 time.workspace = true
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "rustls", "rt-tokio", "credentials-process", "sso"] }
 aws-sdk-bedrockruntime = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }

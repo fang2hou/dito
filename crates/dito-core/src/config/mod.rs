@@ -1,9 +1,9 @@
 //! Persisted settings.
 
+mod agents;
 mod chat;
 mod cloud_asr;
 mod cloud_text;
-mod data_dir;
 mod engine;
 mod error;
 mod general;
@@ -18,12 +18,13 @@ mod settings;
 mod store;
 mod transcription;
 
+pub use agents::AgentSettings;
 pub use chat::{ChatLoading, ChatSettings};
 pub use cloud_asr::{CloudAsrConfiguration, CloudAsrConfigurations, CloudAsrTemplate};
 pub use cloud_text::{
     CloudTextConfiguration, CloudTextConfigurations, CloudTextParams, CloudTextTarget, CloudTextTemplate,
 };
-pub use data_dir::default_data_dir;
+pub use dito_agent::data_dir as default_data_dir;
 pub use engine::{
     DEFAULT_ASR_LOCAL, DEFAULT_TEXT_LOCAL, EngineConfig, EngineLabels, LocalTextParams, PolishConfig, ReasoningEffort,
     Source,

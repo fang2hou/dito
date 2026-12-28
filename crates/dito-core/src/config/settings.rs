@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ChatLoading, ChatSettings, CloudAsrConfigurations, DEFAULT_TEXT_LOCAL, EngineConfig, General, HfEndpoint,
-    LocalApiSettings, PolishConfig, ReasoningEffort, SCHEMA_VERSION, Source, TranscriptionSettings,
+    AgentSettings, ChatLoading, ChatSettings, CloudAsrConfigurations, DEFAULT_TEXT_LOCAL, EngineConfig, General,
+    HfEndpoint, LocalApiSettings, PolishConfig, ReasoningEffort, SCHEMA_VERSION, Source, TranscriptionSettings,
 };
 use crate::prompts::Prompts;
 
@@ -31,6 +31,7 @@ pub struct Config {
     pub transcription: TranscriptionSettings,
     pub local_api: LocalApiSettings,
     pub chat: ChatSettings,
+    pub agents: AgentSettings,
 }
 
 impl Default for Config {
@@ -50,6 +51,7 @@ impl Default for Config {
             transcription: TranscriptionSettings::default(),
             local_api: LocalApiSettings::default(),
             chat: ChatSettings::default(),
+            agents: AgentSettings::default(),
         }
     }
 }
