@@ -37,6 +37,11 @@ pub fn download_error(lang: dito_core::i18n::Lang, error: &DlError) -> String {
     }
 }
 
+/// The state of a model whose download or engine failed.
+pub fn model_failed(lang: dito_core::i18n::Lang, reason: &str) -> String {
+    dito_core::i18n::fmt::label_with_detail(lang, reason, lang.tr(Tr::ModelsFailed))
+}
+
 fn other_label(lang: dito_core::i18n::Lang) -> SharedString {
     SharedString::new_static(lang.tr(dito_core::i18n::Tr::PromptsOther))
 }
@@ -83,5 +88,18 @@ pub fn fmt_eta(lang: dito_core::i18n::Lang, secs: u64) -> String {
         dito_core::i18n::fmt::about_minutes_left(lang, &secs.div_ceil(60).to_string())
     } else {
         dito_core::i18n::fmt::about_seconds_left(lang, &secs.max(1).to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dito_core::i18n::Lang;
+
+    use super::*;
+
+    #[test]
+    fn a_failed_model_says_so_before_the_reason() {
+        let failed = Lang::En.tr(Tr::ModelsFailed);
+        assert_eq!(model_failed(Lang::En, "Connection lost"), format!("{failed}: Connection lost"));
     }
 }
