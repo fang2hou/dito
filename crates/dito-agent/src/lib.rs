@@ -9,4 +9,4 @@ mod tools;
 pub use paths::{data_dir, socket_dir, socket_path};
 pub use rights::{Right, Rights};
 pub use status::{Dictation, Meeting, Model, Permission, Permissions, Status};
-pub use tools::{AgentTool, INSTRUCTIONS};
+pub use tools::{AgentTool, server_config, tool_list};
