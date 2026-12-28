@@ -4,15 +4,17 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use dito_core::config::ConfigStore;
 use dito_core::i18n::{Lang, Tr, fmt};
-use dito_core::transcription::SessionState;
+use dito_core::transcription::{SessionState, TranscriptionStatus};
 use dito_platform::system::{NapGuard, use_equal_width_digits};
 use gpui_kit::*;
+use tokio::sync::watch;
 use tray_icon::TrayIcon;
 use tray_icon::menu::{IsMenuItem, Menu, MenuItem, PredefinedMenuItem};
 
-use super::Label;
-use crate::assets::{paused_glyph, recording_glyph, tray_glyph};
+use super::{Label, Rows};
+use crate::assets::TrayGlyph;
 use crate::state::AppState;
 use crate::timefmt::clock;
 
@@ -21,9 +23,9 @@ pub const ID_PAUSE: &str = "recording-pause";
 pub const ID_STOP: &str = "recording-stop";
 
 #[derive(Debug, Clone, PartialEq)]
-struct Meeting {
-    paused: bool,
-    time: String,
+pub(super) struct Meeting {
+    pub(super) paused: bool,
+    pub(super) time: String,
 }
 
 impl Meeting {
@@ -31,6 +33,14 @@ impl Meeting {
     fn of(state: &SessionState) -> Option<Self> {
         let SessionState::Recording { segment_start, .. } = state else { return None };
         Some(Self { paused: segment_start.is_none(), time: clock(state.elapsed_ms()) })
+    }
+
+    fn glyph(meeting: Option<&Self>) -> TrayGlyph {
+        match meeting {
+            None => TrayGlyph::Waveform,
+            Some(Self { paused: false, .. }) => TrayGlyph::Recording,
+            Some(Self { paused: true, .. }) => TrayGlyph::Paused,
+        }
     }
 
     /// What the rows of the group say, from the top.
@@ -46,15 +56,15 @@ impl Meeting {
     }
 }
 
-struct Group {
-    menu: Menu,
+pub(super) struct Group<M> {
+    menu: M,
     rows: [Label; 4],
     separator: PredefinedMenuItem,
     visible: bool,
 }
 
-impl Group {
-    fn new(menu: Menu) -> Self {
+impl<M: Rows> Group<M> {
+    pub(super) fn new(menu: M) -> Self {
         Self {
             menu,
             rows: [
@@ -69,7 +79,7 @@ impl Group {
         }
     }
 
-    fn show(&mut self, meeting: Option<&Meeting>, lang: Lang) {
+    pub(super) fn show(&mut self, meeting: Option<&Meeting>, lang: Lang) {
         if let Some(meeting) = meeting {
             for (row, text) in self.rows.iter_mut().zip(meeting.rows(lang)) {
                 row.set(text);
@@ -81,11 +91,11 @@ impl Group {
         self.visible = meeting.is_some();
         let [state, open, pause, stop] = &self.rows;
         let items: [&dyn IsMenuItem; 5] = [&state.item, &open.item, &pause.item, &stop.item, &self.separator];
-        if self.visible {
-            self.menu.insert_items(&items, 0).expect("menu");
-        } else {
-            for item in items {
-                self.menu.remove(item).expect("menu");
+        for (position, item) in items.into_iter().enumerate() {
+            if self.visible {
+                self.menu.insert(item, position);
+            } else {
+                self.menu.remove(item);
             }
         }
     }
@@ -111,15 +121,10 @@ impl Mark {
         if self.shown == meeting {
             return;
         }
-        let paused = |meeting: &Option<Meeting>| meeting.as_ref().map(|meeting| meeting.paused);
-        if paused(&self.shown) != paused(&meeting) {
-            let glyph = match paused(&meeting) {
-                None => tray_glyph(),
-                Some(false) => recording_glyph(),
-                Some(true) => paused_glyph(),
-            };
-            self.icon.set_icon_templated(Some(glyph)).expect("tray icon");
-            self.nap = (paused(&meeting) == Some(false)).then(|| NapGuard::new("menu-bar-recording"));
+        let glyph = Meeting::glyph(meeting.as_ref());
+        if glyph != Meeting::glyph(self.shown.as_ref()) {
+            self.icon.set_icon_templated(Some(glyph.icon())).expect("tray icon");
+            self.nap = (glyph == TrayGlyph::Recording).then(|| NapGuard::new("menu-bar-recording"));
         }
         self.icon.set_title(meeting.as_ref().map(|meeting| &meeting.time));
         self.shown = meeting;
@@ -141,31 +146,53 @@ async fn tick(meeting: Option<&Meeting>, cx: &AsyncApp) {
     }
 }
 
+/// Shows every state of the session as it comes, and each second while a time runs.
+async fn follow(
+    mut status: watch::Receiver<TranscriptionStatus>,
+    cfg: Arc<ConfigStore>,
+    cx: &AsyncApp,
+    mut show: impl FnMut(Option<Meeting>, Lang),
+) {
+    let mut config = cfg.subscribe();
+    loop {
+        let meeting = Meeting::of(&status.borrow_and_update().state);
+        show(meeting.clone(), cfg.get().general.lang());
+        tokio::select! {
+            Ok(()) = status.changed() => {}
+            Ok(()) = config.changed() => {}
+            () = tick(meeting.as_ref(), cx) => {}
+        }
+    }
+}
+
 pub fn run(st: Arc<AppState>, icon: TrayIcon, menu: Menu, cx: &mut App) {
     let mut mark = Mark::new(icon);
     let mut group = Group::new(menu);
-    let mut status = st.transcription.subscribe();
-    let mut config = st.cfg.subscribe();
+    let status = st.transcription.subscribe();
     cx.spawn(async move |cx| {
-        loop {
-            let meeting = Meeting::of(&status.borrow_and_update().state);
-            group.show(meeting.as_ref(), st.cfg.get().general.lang());
+        follow(status, st.cfg.clone(), cx, |meeting, lang| {
+            group.show(meeting.as_ref(), lang);
             mark.show(meeting);
-            tokio::select! {
-                Ok(()) = status.changed() => {}
-                Ok(()) = config.changed() => {}
-                () = tick(mark.shown.as_ref(), cx) => {}
-            }
-        }
+        })
+        .await;
     })
     .detach();
 }
 
 #[cfg(test)]
 mod tests {
-    use dito_core::store::Sources;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
 
-    use super::{Duration, Lang, Meeting, SessionState, UNIX_EPOCH, until_next_second};
+    use dito_core::config::ConfigStore;
+    use dito_core::store::Sources;
+    use dito_core::transcription::TranscriptionStatus;
+    use gpui_kit::TestAppContext;
+    use tokio::sync::watch;
+
+    use super::{Duration, Lang, Meeting, SessionState, UNIX_EPOCH, follow, until_next_second};
+    use crate::assets::TrayGlyph;
     use crate::timefmt::now;
 
     fn session(recorded_ms: u64, segment_start: Option<i64>) -> SessionState {
@@ -183,6 +210,48 @@ mod tests {
         for state in [SessionState::Idle, SessionState::Starting, SessionState::Finishing { id: 1 }] {
             assert_eq!(Meeting::of(&state), None);
         }
+    }
+
+    #[test]
+    fn a_pause_and_a_recording_have_marks_of_their_own() {
+        assert_eq!(Meeting::glyph(None), TrayGlyph::Waveform);
+        assert_eq!(Meeting::glyph(Some(&meeting(false, "0:01"))), TrayGlyph::Recording);
+        assert_eq!(Meeting::glyph(Some(&meeting(true, "0:01"))), TrayGlyph::Paused);
+    }
+
+    #[test]
+    fn only_a_running_time_wakes_the_menu_bar_each_second() {
+        let cx = TestAppContext::single();
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap());
+        let (status, seen) = watch::channel(TranscriptionStatus::default());
+        let shown = Rc::new(RefCell::new(Vec::new()));
+        let log = shown.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                follow(seen, cfg, cx, |meeting, _| log.borrow_mut().push(meeting.map(|meeting| meeting.paused))).await;
+            })
+            .detach();
+        });
+        let three_seconds = || {
+            cx.run_until_parked();
+            for _ in 0..3 {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+            }
+            shown.take()
+        };
+        let enter = |state| status.send_modify(|status| status.state = state);
+
+        assert_eq!(three_seconds(), [None]);
+        enter(session(0, Some(now())));
+        // The wait is measured on the system clock, which the test does not turn: it can be shorter than a second.
+        let running = three_seconds();
+        assert!(running.len() > 3 && running.iter().all(|paused| *paused == Some(false)), "{running:?}");
+        enter(session(1_000, None));
+        assert_eq!(three_seconds(), [Some(true)]);
+        enter(SessionState::Finishing { id: 1 });
+        assert_eq!(three_seconds(), [None]);
     }
 
     #[test]
