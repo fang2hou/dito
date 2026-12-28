@@ -6,8 +6,7 @@ use std::time::Instant;
 use async_trait::async_trait;
 
 use crate::config::{
-    CloudAsrConfigurations, CloudTextConfiguration, CloudTextParams, CloudTextTarget, Config, EngineConfig,
-    LocalTextParams, Source,
+    CloudTextConfiguration, CloudTextParams, CloudTextTarget, Config, EngineConfig, LocalTextParams, Source,
 };
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::health::EngineStatus;
@@ -232,15 +231,7 @@ impl EngineFactory {
         if let Some(config) = &self.speech_config {
             return Ok(SpeechInputs { account: None, config: config.clone() });
         }
-        // `cloud_asr` stays `None` until a configuration list is first saved; the bundled configurations stand in.
-        let bundled;
-        let configurations = match &e.cloud_asr {
-            Some(configurations) => configurations,
-            None => {
-                bundled = CloudAsrConfigurations::default();
-                &bundled
-            }
-        };
+        let configurations = e.speech_configurations();
         let active = configurations
             .active()
             .ok_or_else(|| ProviderError::new(ErrorKind::Unavailable, "no cloud speech configuration is selected"))?;
@@ -459,6 +450,7 @@ impl Engines for FixedEngines {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::CloudAsrConfigurations;
     use crate::secrets::{MemorySecrets, SecretError};
 
     fn factory() -> EngineFactory {

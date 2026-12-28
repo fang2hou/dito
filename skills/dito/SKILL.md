@@ -1,6 +1,6 @@
 ---
 name: dito
-description: Uses Dito, the dictation app on this Mac, through its `dito` command. Use when the user refers to something they just dictated, to a meeting Dito recorded or its notes, wants names or terms spelled right in dictations, or wants a setting of Dito changed.
+description: Uses Dito, the dictation app on this Mac, through its `dito` command. Use when the user refers to something they just dictated, to a meeting Dito recorded or its notes, wants names or terms spelled right in dictations, wants a meeting recorded with Dito, or wants a setting of Dito changed.
 license: MIT
 compatibility: macOS with Dito installed, agent access turned on and the dito command installed on the Agents page of Dito
 ---

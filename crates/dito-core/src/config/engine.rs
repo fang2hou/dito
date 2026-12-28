@@ -110,6 +110,11 @@ impl EngineConfig {
         }
     }
 
+    /// The bundled configurations stand in until a list is first saved.
+    pub fn speech_configurations(&self) -> Cow<'_, CloudAsrConfigurations> {
+        self.cloud_asr.as_ref().map_or_else(|| Cow::Owned(CloudAsrConfigurations::default()), Cow::Borrowed)
+    }
+
     pub fn local_params_for(&self, model: &str) -> LocalTextParams {
         self.local_params.get(model).copied().unwrap_or_default()
     }

@@ -146,6 +146,7 @@ fn every_right_has_its_own_switch() {
         ("agents-read", Rights { read_history_and_meetings: true, ..Rights::default() }),
         ("agents-words", Rights { add_words: true, ..Rights::default() }),
         ("agents-settings", Rights { change_settings_and_prompts: true, ..Rights::default() }),
+        ("agents-record", Rights { record_meetings: true, ..Rights::default() }),
         ("agents-models", Rights { use_models: true, ..Rights::default() }),
     ];
     let mut rig = Rig::turned_on(|_| {});
@@ -363,8 +364,14 @@ fn an_entry_says_what_was_done_and_only_names_what_was_not() {
     assert_eq!(shown(Action::ChangeSettings(Vec::new()), Outcome::Refused), "Changed a setting");
 
     let common_rules = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
-    for action in [Action::ChangePrompt, Action::UndoPromptChange] {
-        assert_eq!(shown(action(Some(common_rules.clone())), done), "Changed a setting: Common rules (Japanese)");
-        assert_eq!(shown(action(None), Outcome::Refused), "Changed a setting");
+    type OfPrompt = fn(Option<PromptName>) -> Action;
+    let actions: [(OfPrompt, &str); 2] =
+        [(Action::ChangePrompt, "Changed a setting"), (Action::UndoPromptChange, "Restored a prompt")];
+    for (action, label) in actions {
+        assert_eq!(shown(action(Some(common_rules.clone())), done), format!("{label}: Common rules (Japanese)"));
+        assert_eq!(shown(action(None), Outcome::Refused), label);
     }
+
+    assert_eq!(shown(Action::StartRecording, done), "Started recording a meeting");
+    assert_eq!(shown(Action::StopRecording, done), "Stopped recording a meeting");
 }

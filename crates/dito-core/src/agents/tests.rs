@@ -2,6 +2,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::Mutex;
 
 use dito_agent::{AgentTool, Permission, Permissions, Right, Rights, socket_dir, socket_path};
 use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
@@ -19,12 +20,13 @@ use crate::health::EngineStatus;
 use crate::i18n::Lang;
 use crate::local_api::InstalledModel;
 use crate::prompts::{AppRules, AppTarget, PromptId};
-use crate::provider::mock::MockTextModel;
+use crate::provider::mock::{MockTextModel, MockTranscriber};
 use crate::provider::{Router, TextModel, Transcriber};
 use crate::store::{
     HistoryKind, NewHistory, PersistedMeetingNotes, PersistedMemo, PersistedMemoLine, Sources, Speaker, StepMillis,
 };
-use crate::transcription::{LiveText, SessionState};
+use crate::transcription::silent_session::READY;
+use crate::transcription::{LiveText, SessionState, TranscriptionHandle, TranscriptionStatus};
 
 struct Stopped;
 
@@ -52,7 +54,7 @@ impl Backend for Models {
         Ok(self.0.clone())
     }
     async fn transcriber(&self, _: &Config) -> ProviderResult<Arc<dyn Transcriber>> {
-        unreachable!("agents transcribe nothing")
+        Ok(Arc::new(MockTranscriber::new("")))
     }
 }
 
@@ -96,12 +98,20 @@ pub(super) fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch:
     let (hud, _) = watch::channel(HudState::Hidden);
     let (transcription, _) = watch::channel(TranscriptionStatus::default());
     let (_, run_kind) = watch::channel(RunKind::Dictation);
+    let shown = TranscriptionHandle::showing(transcription.subscribe());
+    let recordings = Arc::new(RecordingGate::new(shown, Arc::new(Mutex::new(READY))));
     let deps = Deps {
-        confirmations: Confirmations::new(cfg.clone(), hud.subscribe(), run_kind, Arc::new(Unlocked)),
+        confirmations: Confirmations::new(
+            cfg.clone(),
+            hud.subscribe(),
+            run_kind,
+            Arc::new(Unlocked),
+            recordings.clone(),
+        ),
         cfg,
         data_dir: data_dir.to_owned(),
         hud: hud.subscribe(),
-        transcription: transcription.subscribe(),
+        recordings,
         local: Arc::new(Stopped),
         permissions: Arc::new(MicrophoneOnly),
         store: Arc::new(Store::open_in_memory().unwrap()),
@@ -331,7 +341,8 @@ async fn the_status_tool_follows_what_dito_does_and_what_the_user_allows() {
                 "read_history_and_meetings": false,
                 "add_words": false,
                 "use_models": false,
-                "change_settings_and_prompts": false
+                "change_settings_and_prompts": false,
+                "record_meetings": false
             }
         })
     );
@@ -364,6 +375,8 @@ async fn a_call_without_its_right_is_refused_and_listed() {
         ("read_history", json!({ "id": 1 }), "read history", Action::SearchHistory),
         ("list_meetings", json!({}), "read history and meetings", Action::ReadMeetings),
         ("read_meeting", json!({ "meeting": 1 }), "read history and meetings", Action::ReadMeetings),
+        ("start_recording", json!({ "title": "Weekly" }), "record meetings", Action::StartRecording),
+        ("stop_recording", json!({}), "record meetings", Action::StopRecording),
         ("add_words", words, "add words", Action::AddWords(Vec::new())),
         ("generate_text", json!({ "prompt": "Hi" }), "use models", Action::GenerateText),
         ("change_settings", change.clone(), "change settings and prompts", Action::ChangeSettings(Vec::new())),
@@ -716,6 +729,7 @@ async fn allowed_in(data_dir: &Path) -> (Fixture, Agent) {
         add_words: true,
         use_models: true,
         change_settings_and_prompts: true,
+        record_meetings: true,
     };
     dito.cfg.update(|cfg| cfg.agents.rights = all).unwrap();
     dito.turn_on().await;
@@ -788,6 +802,23 @@ async fn history_is_found_newest_first_without_the_text_a_command_worked_on() {
     assert_eq!(read["content"], json!({ "text": "Dear Sir", "instruction": "make it formal" }));
     assert!(agent.call("read_history", json!({ "id": 99 })).await.unwrap_err().contains("99"));
     assert_eq!(dito.accesses()[0], (Action::SearchHistory, Outcome::Done { count: Some(0) }));
+}
+
+#[tokio::test]
+async fn a_start_and_a_stop_are_listed_without_the_title() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    dito.transcription.send_modify(|status| status.state = SessionState::Finishing { id: 1 });
+    let refused = agent.call("start_recording", json!({ "title": "Weekly" })).await.unwrap_err();
+    assert!(refused.contains("last meeting"), "{refused}");
+    assert!(agent.call("start_recording", json!({ "sources": ["microphone"] })).await.is_err(), "not for agents");
+    agent.call("stop_recording", json!({})).await.unwrap_err();
+    let listed = [
+        (Action::StopRecording, Outcome::Refused),
+        (Action::StartRecording, Outcome::Refused),
+        (Action::StartRecording, Outcome::Busy),
+    ];
+    assert_eq!(dito.accesses(), listed);
 }
 
 #[tokio::test]

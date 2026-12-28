@@ -21,6 +21,7 @@ use super::generate::{self, Prompt};
 use super::history::{self, Entry, Search};
 use super::meetings::{self, Meeting};
 use super::prompts::{self, PromptLanguage, WantedPrompt};
+use super::recording;
 use super::settings::{self, Reviewed, SettingChange, Wanted};
 use super::words::{self, Words};
 use super::{Deps, Found, RIGHT_TAKEN, status};
@@ -129,13 +130,22 @@ impl AgentServer {
             }
             AgentTool::ListMeetings => {
                 let wanted: Search = arguments(given)?;
-                let status = self.deps.transcription.borrow().clone();
+                let status = self.deps.recordings.session().status();
                 self.read(Action::ReadMeetings, move |deps| meetings::list(&deps.store, &status, &wanted)).await
             }
             AgentTool::ReadMeeting => {
                 let wanted: Meeting = arguments(given)?;
-                let status = self.deps.transcription.borrow().clone();
+                let status = self.deps.recordings.session().status();
                 self.read(Action::ReadMeetings, move |deps| meetings::read(&deps.store, &status, &wanted)).await
+            }
+            AgentTool::StartRecording => {
+                let wanted: recording::Wanted = arguments(given)?;
+                let (result, outcome) = recording::start(&self.deps, wanted, &caller.agent, &caller.left).await;
+                Answer::listed(result, Action::StartRecording, outcome)
+            }
+            AgentTool::StopRecording => {
+                let (result, outcome) = recording::stop(&self.deps, &caller.agent).await;
+                Answer::listed(result, Action::StopRecording, outcome)
             }
             AgentTool::AddWords => self.add_words(&arguments(given)?),
             AgentTool::GenerateText => {
@@ -267,7 +277,7 @@ impl From<NotChanged> for Outcome {
             | NotChanged::NotSaved => Self::Refused,
             NotChanged::NoAnswer => Self::TimedOut,
             NotChanged::Cancelled | NotChanged::Outdated => Self::Cancelled,
-            NotChanged::Busy | NotChanged::AnotherWaits | NotChanged::UserEdits => Self::Busy,
+            NotChanged::Busy | NotChanged::AnotherWaits | NotChanged::UserEdits | NotChanged::MeetingRuns => Self::Busy,
         }
     }
 }
@@ -278,6 +288,8 @@ fn listed_as(tool: AgentTool) -> Option<Action> {
         AgentTool::Status | AgentTool::ListLocalModels => None,
         AgentTool::SearchHistory | AgentTool::ReadHistory => Some(Action::SearchHistory),
         AgentTool::ListMeetings | AgentTool::ReadMeeting => Some(Action::ReadMeetings),
+        AgentTool::StartRecording => Some(Action::StartRecording),
+        AgentTool::StopRecording => Some(Action::StopRecording),
         AgentTool::AddWords => Some(Action::AddWords(Vec::new())),
         AgentTool::GenerateText => Some(Action::GenerateText),
         AgentTool::ReadSettings => Some(Action::ReadSettings),
@@ -305,6 +317,7 @@ pub(super) fn refusal(right: Option<Right>, rights: &Rights) -> Option<String> {
         Right::AddWords => "add words",
         Right::UseModels => "use models",
         Right::ChangeSettingsAndPrompts => "change settings and prompts",
+        Right::RecordMeetings => "record meetings",
     };
     Some(format!("The user has not allowed agents to {what}. Only the user can turn this on in Dito."))
 }

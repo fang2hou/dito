@@ -57,7 +57,7 @@ pub struct AppState {
     pub dictation: DictationHandle,
     pub transcription: TranscriptionHandle,
     /// Every recording starts here, not on `transcription`.
-    pub recording: RecordingGate,
+    pub recording: Arc<RecordingGate>,
     pub local_api: LocalApi,
     pub agents: AgentAccess,
     pub command: CommandLink,
@@ -129,7 +129,8 @@ impl AppState {
             config: cfg.clone(),
             store: store.clone(),
         });
-        let recording = RecordingGate::new(transcription.clone(), Arc::new(MacRecordingNeeds(models.clone())));
+        let recording =
+            Arc::new(RecordingGate::new(transcription.clone(), Arc::new(MacRecordingNeeds(models.clone()))));
         let installed = Arc::new(InstalledCatalog(models.clone()));
         let local_api = LocalApi::spawn(
             local_api::Deps {
@@ -157,13 +158,19 @@ impl AppState {
             detectors: Some(detectors),
             meeting: Some(transcription.subscribe()),
         });
-        let confirmations = Confirmations::new(cfg.clone(), dictation.hud(), dictation.run_kinds(), pick_screen(&opts));
+        let confirmations = Confirmations::new(
+            cfg.clone(),
+            dictation.hud(),
+            dictation.run_kinds(),
+            pick_screen(&opts),
+            recording.clone(),
+        );
         let agents = agents::spawn(
             agents::Deps {
                 cfg: cfg.clone(),
                 data_dir: data_dir.clone(),
                 hud: dictation.hud(),
-                transcription: transcription.subscribe(),
+                recordings: recording.clone(),
                 local: local.clone(),
                 permissions: Arc::new(MacPermissions),
                 confirmations: confirmations.clone(),

@@ -27,7 +27,7 @@ struct RightRow {
     allowed: fn(&mut Rights) -> &mut bool,
 }
 
-const RIGHTS: [RightRow; 4] = [
+const RIGHTS: [RightRow; 5] = [
     RightRow {
         id: "agents-read",
         label: Tr::AgentsRightRead,
@@ -45,6 +45,12 @@ const RIGHTS: [RightRow; 4] = [
         label: Tr::AgentsRightSettings,
         hint: Tr::AgentsRightSettingsHint,
         allowed: |rights| &mut rights.change_settings_and_prompts,
+    },
+    RightRow {
+        id: "agents-record",
+        label: Tr::AgentsRightRecord,
+        hint: Tr::AgentsRightRecordHint,
+        allowed: |rights| &mut rights.record_meetings,
     },
     RightRow {
         id: "agents-models",

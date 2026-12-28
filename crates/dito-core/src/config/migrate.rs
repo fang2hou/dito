@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 29;
+pub const SCHEMA_VERSION: u32 = 30;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -48,6 +48,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     agent_access,
     kept_prompts,
     remove_mcp_any_token,
+    agent_recordings,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -527,6 +528,10 @@ fn remove_mcp_any_token(table: &mut Table) {
     }
 }
 
+/// 29 to 30: the right `agents.rights.record_meetings` (absent: off), so nothing is rewritten; the version bump lets an
+/// older build refuse the file instead of dropping what the user allowed.
+fn agent_recordings(_table: &mut Table) {}
+
 #[cfg(test)]
 mod tests {
     use dito_agent::Rights;
@@ -657,6 +662,24 @@ mod tests {
         store.update(|c| c.agents.rights.add_words = true).unwrap();
         let rights = Rights { add_words: true, ..Rights::default() };
         assert_eq!(ConfigStore::open(&path).unwrap().get().agents, AgentSettings { enabled: true, rights, ..off });
+    }
+
+    #[test]
+    fn a_file_from_version_twenty_nine_keeps_its_rights_and_does_not_let_agents_record() {
+        let mut older = parse(
+            "schema_version = 29\n[agents]\nenabled = true\n[agents.rights]\nread_history_and_meetings = true\n\
+             add_words = true\nuse_models = true\nchange_settings_and_prompts = true\n",
+        );
+        assert_eq!(upgrade(&mut older), Ok(29));
+        let rights = Rights {
+            read_history_and_meetings: true,
+            add_words: true,
+            use_models: true,
+            change_settings_and_prompts: true,
+            record_meetings: false,
+        };
+        let agents = AgentSettings { enabled: true, rights, kept_prompts: Vec::new() };
+        assert_eq!(older.try_into::<Config>().unwrap().agents, agents);
     }
 
     #[test]

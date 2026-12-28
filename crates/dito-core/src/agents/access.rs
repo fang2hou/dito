@@ -32,6 +32,8 @@ pub enum Action {
     /// `None` when the request named a prompt Dito does not have, or was turned away before Dito looked.
     ChangePrompt(Option<PromptName>),
     UndoPromptChange(Option<PromptName>),
+    StartRecording,
+    StopRecording,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

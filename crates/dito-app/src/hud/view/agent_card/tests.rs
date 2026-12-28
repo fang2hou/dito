@@ -1,15 +1,19 @@
 use std::time::Duration;
 
-use dito_core::agents::{Change, NotChanged, PromptChange, PromptName, Request, Setting, SettingChange};
-use dito_core::config::{Config, DisplayLanguage, InsertMethod, RecordMode, Source};
+use dito_core::agents::{
+    Change, NotChanged, PromptChange, PromptName, Recorded, Recording, Request, Setting, SettingChange,
+};
+use dito_core::config::{CloudAsrConfigurations, Config, DisplayLanguage, InsertMethod, RecordMode, Source};
 use dito_core::controller::{Command, HudState};
 use dito_core::i18n::Lang;
 use dito_core::prompts::{AppRules, PromptId};
+use dito_core::transcription::SessionState;
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
 };
 use serde_json::json;
+use tokio::sync::oneshot::Receiver;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -19,6 +23,16 @@ use crate::dev::test_app::{TestApp, wait_until};
 use crate::hud::{self, CARD_HEADROOM, px};
 use crate::services;
 use crate::ui::{self, CONTROL_H, Root};
+
+const LANGUAGES: [DisplayLanguage; 7] = [
+    DisplayLanguage::Ja,
+    DisplayLanguage::En,
+    DisplayLanguage::Zh,
+    DisplayLanguage::ZhHant,
+    DisplayLanguage::Ko,
+    DisplayLanguage::Mn,
+    DisplayLanguage::Fr,
+];
 
 /// The least the centered position leaves above the capsule.
 const LOWEST_ROOM: f32 = 328.;
@@ -40,6 +54,7 @@ impl Rig {
         services::save_config(&app.st, |cfg| {
             cfg.agents.enabled = true;
             cfg.agents.rights.change_settings_and_prompts = true;
+            cfg.agents.rights.record_meetings = true;
         });
         app.cx.update(|cx| hud::run(app.st.clone(), cx));
         Self { app }
@@ -60,6 +75,11 @@ impl Rig {
         let call = self.request(request, CancellationToken::new());
         self.until("the card is drawn", Self::card_is_drawn);
         call
+    }
+
+    fn scrolls(&self) -> bool {
+        let view = self.view();
+        self.app.cx.update(|cx| view.read(cx).card.scroll.max_offset().y > px(0.))
     }
 
     /// Lets the card find out, frame by frame, how much of it fits.
@@ -87,6 +107,18 @@ impl Rig {
     fn request(&self, request: Request, cancelled: CancellationToken) -> Call {
         let confirmations = self.app.st.confirmations.clone();
         self.app.rt().spawn(async move { confirmations.ask(request, cancelled).await })
+    }
+
+    /// An agent asks for a recording.
+    fn ask_to_record(&mut self, title: Option<&str>) -> JoinHandle<Result<Receiver<Recorded>, NotChanged>> {
+        let confirmations = self.app.st.confirmations.clone();
+        let recording = Recording::of(&self.app.st.cfg.get(), title.map(str::to_owned));
+        let call = self.app.rt().spawn(async move {
+            confirmations.ask_to_record("test-agent".into(), recording, CancellationToken::new()).await
+        });
+        self.until("the card is drawn", Self::card_is_drawn);
+        self.settle();
+        call
     }
 
     /// An agent asks for another text of the common rules.
@@ -236,7 +268,7 @@ impl Rig {
         self.app.st.cfg.get().general.insert_method
     }
 
-    fn answer(&self, call: Call) -> Result<(), NotChanged> {
+    fn answer<T>(&self, call: JoinHandle<Result<T, NotChanged>>) -> Result<T, NotChanged> {
         self.app
             .rt()
             .block_on(async { tokio::time::timeout(Duration::from_secs(10), call).await })
@@ -414,15 +446,7 @@ fn the_change_the_server_and_the_buttons_fit_in_every_language_and_a_card_withou
     let request = Request { agent: "W".repeat(32), change: Change::Settings(vec![change]), apply: Box::new(apply) };
     let call = rig.request(request, CancellationToken::new());
     rig.until("the card is drawn", Rig::card_is_drawn);
-    for language in [
-        DisplayLanguage::Ja,
-        DisplayLanguage::En,
-        DisplayLanguage::Zh,
-        DisplayLanguage::ZhHant,
-        DisplayLanguage::Ko,
-        DisplayLanguage::Mn,
-        DisplayLanguage::Fr,
-    ] {
+    for language in LANGUAGES {
         services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
         for room in [LOWEST_ROOM, 374., 452., 600.] {
             rig.give_room(room);
@@ -462,6 +486,21 @@ fn every_line_of_a_prompt_can_be_reached_and_the_card_counts_those_below() {
     rig.scroll(5000.);
     let (rows, below) = rig.rows_in_view();
     assert_eq!((rows.last(), below), (Some(&(LINES - 1)), 0));
+}
+
+#[test]
+fn a_hard_scroll_past_an_end_draws_the_rows_there_at_once() {
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..200).map(|line| format!("line {line}")).collect();
+    let _call = rig.ask_for_text(false, "", &text.join("\n"));
+    let view = rig.view();
+    rig.app.cx.update(|cx| {
+        let card = &view.read(cx).card;
+        for (offset, row) in [(px(5000.), 0), (-card.scroll.max_offset().y - px(5000.), 199)] {
+            card.scroll.set_offset(point(px(0.), offset));
+            assert!(card.is_near(&card.rows.borrow()[row]), "row {row}");
+        }
+    });
 }
 
 /// A frame with thousands of rows would come too late for the time line and a smooth scroll.
@@ -538,4 +577,83 @@ fn the_window_is_taller_only_for_a_card_and_the_controls_stay_in_place() {
     rig.update_view(listening);
     assert!(rig.catches(point(row.x, row.y - px(CARD_HEADROOM))));
     assert!(rig.catches(point(finish.x, finish.y - px(CARD_HEADROOM))));
+}
+
+#[test]
+fn a_recording_starts_with_the_click_on_its_card_and_a_refusal_starts_nothing() {
+    let mut rig = Rig::new();
+    let call = rig.ask_to_record(Some("Weekly planning"));
+    assert_eq!(rig.app.st.transcription.status().state, SessionState::Idle);
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let allow = rig.button(true);
+    rig.click(allow);
+    let started = rig.answer(call).unwrap();
+    let id = rig.app.rt().block_on(started).unwrap().unwrap().expect("it records");
+    let status = rig.app.st.transcription.status();
+    assert_eq!((status.state.transcript_id(), status.by_agent), (Some(id), true));
+    assert_eq!(rig.app.st.store.get_transcript(id).unwrap().unwrap().summary.title, "Weekly planning");
+    rig.app.st.transcription.stop();
+    rig.until("the card has left", |rig| rig.window().is_none());
+    rig.until("the meeting is over", |rig| rig.app.st.transcription.status().state == SessionState::Idle);
+
+    let call = rig.ask_to_record(None);
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let deny = rig.button(false);
+    rig.click(deny);
+    assert_eq!(rig.answer(call).unwrap_err(), NotChanged::Refused);
+    assert_eq!(rig.app.st.transcription.status().state, SessionState::Idle);
+}
+
+/// Both sources, a line for the audio and one for the text, the consent line and a title.
+#[test]
+fn a_recording_shows_its_servers_and_buttons_in_every_language() {
+    const LONG: &str = "inference-gateway.ap-northeast-1.models.example.net";
+    let two = ("speech.example.com", "eastus2-long-resource-name.openai.azure.com");
+    for ((speech_host, text_host), lines) in [((LONG, LONG), 2.), (two, 3.)] {
+        let mut rig = Rig::new();
+        services::save_config(&rig.app.st, |cfg| {
+            cfg.text_model.source = Source::Provider;
+            let configurations = cfg.text_model.text_configurations_mut(Lang::Ja);
+            configurations.select("compat");
+            *configurations.active_mut().unwrap().target.address_mut() = format!("https://{text_host}/v1");
+            cfg.polish.enabled = true;
+            let mut speech = CloudAsrConfigurations::default();
+            speech.active_mut().unwrap()["connection"]["base_url"] = format!("https://{speech_host}/v1").into();
+            cfg.asr.source = Source::Provider;
+            cfg.asr.cloud_asr = Some(speech);
+            cfg.transcription.system = true;
+            cfg.transcription.microphone = true;
+        });
+        let _call = rig.ask_to_record(Some(&"Weekly planning ".repeat(12)));
+        for language in LANGUAGES {
+            services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
+            for room in [LOWEST_ROOM, 374., 452., 600.] {
+                rig.give_room(room);
+                let place = format!("{language:?}, {speech_host} in {room} pt");
+                let card = rig.card_bounds().unwrap();
+                assert!(card.size.height <= px(room), "{place}: the card is {:?} high", card.size.height);
+                assert!(room < 600. || !rig.scrolls(), "{place}: not all of it is in view");
+                let view = rig.view();
+                let list = rig.app.cx.update(|cx| view.read(cx).card.scroll.bounds());
+                assert!(list.size.height >= px(LEAST_IN_VIEW), "{place}: the list has {:?}", list.size.height);
+                let row = card.bottom() - px(CARD_PAD + CONTROL_H);
+                let servers = row - px(TIME_LINE_H + 2. * CARD_GAP) - list.bottom() - px(CARD_GAP);
+                assert!(servers >= px(lines * LINE_H), "{place}: the lines with the servers have {servers:?}");
+                let allow = rig.button(true);
+                assert!(rig.lights_up("agent-card-allow", allow), "{place}: the button");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_message_about_a_stop_leaves_the_clicks_to_the_app_below() {
+    let mut rig = Rig::new();
+    rig.app.st.rt.block_on(async { rig.app.st.confirmations.show_stopped("test-agent".into()) });
+    rig.until("the message is drawn", Rig::card_is_drawn);
+    let place = rig.card_bounds().unwrap();
+    assert!(!rig.catches(place.center()));
+    rig.until("the message has left", |rig| rig.window().is_none());
 }

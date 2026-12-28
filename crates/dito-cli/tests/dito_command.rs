@@ -8,13 +8,16 @@ use std::time::Duration;
 use dito_agent::{Permission, Permissions, Rights, socket_dir, socket_path};
 use dito_core::agents::{Confirmations, Deps, PermissionStates, ScreenLock, ServiceStatus, spawn};
 use dito_core::config::ConfigStore;
-use dito_core::controller::{HudState, RunKind};
+use dito_core::controller::{HudState, RecorderError, RunKind};
 use dito_core::factory::EngineFactory;
 use dito_core::local_api::{InstalledModel, InstalledModels};
 use dito_core::provider::mock::MockLocal;
 use dito_core::secrets::MemorySecrets;
 use dito_core::store::Store;
-use dito_core::transcription::TranscriptionStatus;
+use dito_core::transcription::{
+    self, AudioSource, ChunkSink, EnergyDetectors, LiveAudio, LiveInput, Readiness, RecordingGate, RecordingNeeds,
+    TranscriptionDeps,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
@@ -39,6 +42,37 @@ impl ScreenLock for Unlocked {
     }
 }
 
+/// The user has given Dito no permission to record, so nothing ever opens the audio.
+struct NothingToRecord;
+
+impl RecordingNeeds for NothingToRecord {
+    fn current(&self) -> Readiness {
+        let denied = Permission::Denied;
+        Readiness { microphone: denied, system_audio: denied, voice_detector: true }
+    }
+
+    fn voice_detector(&self) -> bool {
+        true
+    }
+}
+
+impl LiveAudio for NothingToRecord {
+    fn open(&self, _: AudioSource, _: ChunkSink) -> Result<Box<dyn LiveInput>, RecorderError> {
+        unreachable!("the gate lets nothing through")
+    }
+}
+
+fn recordings(config: Arc<ConfigStore>) -> Arc<RecordingGate> {
+    let deps = TranscriptionDeps {
+        audio: Arc::new(NothingToRecord),
+        detectors: Arc::new(EnergyDetectors),
+        engines: Arc::new(EngineFactory::new(Arc::new(MemorySecrets::default()))),
+        config,
+        store: Arc::new(Store::open_in_memory().unwrap()),
+    };
+    Arc::new(RecordingGate::new(transcription::spawn(deps), Arc::new(NothingToRecord)))
+}
+
 struct NoneInstalled;
 
 impl InstalledModels for NoneInstalled {
@@ -59,19 +93,29 @@ impl Dito {
         let cfg = Arc::new(ConfigStore::open(data_dir.join("config.toml")).unwrap());
         let hud = watch::channel(HudState::Hidden).1;
         let run_kind = watch::channel(RunKind::Dictation).1;
+        let runtime = Runtime::new().unwrap();
+        let recordings = {
+            let _guard = runtime.enter();
+            recordings(cfg.clone())
+        };
         let deps = Deps {
             cfg: cfg.clone(),
             data_dir: data_dir.to_owned(),
-            confirmations: Confirmations::new(cfg.clone(), hud.clone(), run_kind, Arc::new(Unlocked)),
+            confirmations: Confirmations::new(
+                cfg.clone(),
+                hud.clone(),
+                run_kind,
+                Arc::new(Unlocked),
+                recordings.clone(),
+            ),
             hud,
-            transcription: watch::channel(TranscriptionStatus::default()).1,
+            recordings,
             local: Arc::new(MockLocal),
             permissions: Arc::new(Granted),
             store: Arc::new(Store::open_in_memory().unwrap()),
             models: Arc::new(EngineFactory::new(Arc::new(MemorySecrets::default())).with_local(Arc::new(MockLocal))),
             installed: Arc::new(NoneInstalled),
         };
-        let runtime = Runtime::new().unwrap();
         Self { cfg, status: spawn(deps, runtime.handle()).status, runtime }
     }
 
@@ -315,6 +359,7 @@ async fn the_status_command_answers_or_says_why_dito_is_out_of_reach() {
         add_words: true,
         use_models: true,
         change_settings_and_prompts: true,
+        record_meetings: true,
     };
     app.cfg.update(|cfg| cfg.agents.rights = all).unwrap();
     for (words, field) in [
@@ -332,6 +377,8 @@ async fn the_status_command_answers_or_says_why_dito_is_out_of_reach() {
         ("history read 7", "no history entry with the id 7"),
         ("meeting read 7 --page 2", "no meeting with the id 7"),
         ("meeting read current --notes", "No meeting is being recorded"),
+        ("meeting record --title Weekly", "macOS does not let Dito record"),
+        ("meeting stop", "No meeting is being recorded"),
     ] {
         let output = soon(dito(dir.path(), words).output()).await.unwrap();
         assert_eq!(output.status.code(), Some(6), "{words}: {output:?}");

@@ -31,7 +31,7 @@ Everything is off until the user turns it on. A right counts at once: a reading 
 | Add words | Adding words to the wordbook |
 | Use models | Listing the models Dito is set to and the other installed local models, and having the text model in use write a text |
 | Change settings and prompts | Reading the settings on the list below and the prompts, and changing them by the rules below |
-| Record (later) | Asking for a meeting to be recorded |
+| Record meetings | Asking for a meeting to be recorded, and stopping a recording that an agent asked for |
 
 The status needs no right beyond the main switch. It tells an agent whether the user is dictating and whether a meeting is being recorded at that moment. It also names the state of the two models and whether they are in the cloud, the macOS permissions, the rights and the version. It never holds text, a title or the name of a model.
 
@@ -41,7 +41,15 @@ One request adds at most 20 words of at most 50 characters each, all or none. Ch
 
 Using models is a right of its own because of the cloud: a cloud text model costs the user money and receives everything the agent sends.
 
-Every start of a recording needs a click by the user in Dito, with the right on. An agent asks; it never starts one ([ADR-0006](0006-minimal-permissions.md)).
+### Recordings
+
+- Every start of a recording needs a click by the user in Dito, with the right on. An agent asks; it never starts one ([ADR-0006](0006-minimal-permissions.md)). Until the click no audio is opened and no meeting exists.
+- The card names the sources, the speech model and whether it is in the cloud, each server that gets the audio or the text, and that the others need to agree when desktop audio is recorded. All of it comes from the user's settings. An agent can give only a title, which is cleaned as the text of a prompt is and holds at most 200 characters.
+- No card opens when the recording could not start: a macOS permission or a model is missing, or a meeting is being recorded or finished. The agent hears which, and Dito never asks macOS for a permission on its behalf.
+- The card closes, and nothing is recorded, when the sources, a model or a server change or the user starts a meeting. Every request to record counts as the same change for a refusal, whatever its title.
+- After the click the recording starts also when the agent has left, because the user allowed it. The agent gets its answer within the same 55 seconds. While a local model still loads, the answer says that the recording is starting.
+- Right before the audio opens, and once more before the meeting is made, Dito checks that what the user allowed still holds. When they have turned off the right or agent access meanwhile, or the sources, a model or a server is no longer the one on the card, nothing is recorded, and the agent hears the same as when this happens on the open card. A screen locked after the click changes nothing.
+- Any agent can stop a recording that an agent asked for, because a name is only a claim. This needs no click: the meeting is saved and can be continued, and a message tells the user who stopped it. A recording the user started or continued is theirs, and no agent can stop it. Agents cannot pause or resume.
 
 ### Settings and prompts
 
@@ -194,4 +202,4 @@ Agents can speak MCP over a Unix socket themselves, macOS gains a way to identif
 
 ## Code
 
-`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`, `history.rs`, `meetings.rs`, `words.rs`, `generate.rs`, `settings.rs` for the list of settings and what each change needs, `prompts.rs` and `difference.rs` for the change of a prompt, `access.rs` for the access log, `confirm.rs` for the rules of the confirmation card and `consequence.rs` for what it says follows from a change), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito), `crates/dito-app/src/hud/view/agent_card.rs` (the card), `crates/dito-app/src/settings/prompts/agent_change.rs` (the Prompts page while agents change prompts), `crates/dito-app/src/tools/agents/` (the page), `crates/dito-platform/src/command_link.rs` (the link to the command).
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`, `history.rs`, `meetings.rs`, `words.rs`, `generate.rs`, `settings.rs` for the list of settings and what each change needs, `prompts.rs` and `difference.rs` for the change of a prompt, `recording.rs` for recordings, `access.rs` for the access log, `confirm.rs` for the rules of the confirmation card and `consequence.rs` for what it says follows from a change), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito), `crates/dito-app/src/hud/view/agent_card.rs` (the card), `crates/dito-app/src/settings/prompts/agent_change.rs` (the Prompts page while agents change prompts), `crates/dito-app/src/tools/agents/` (the page), `crates/dito-platform/src/command_link.rs` (the link to the command).

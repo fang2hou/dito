@@ -35,6 +35,8 @@ pub enum AgentTool {
     ReadHistory,
     ListMeetings,
     ReadMeeting,
+    StartRecording,
+    StopRecording,
     AddWords,
     GenerateText,
     ListLocalModels,
@@ -50,12 +52,14 @@ struct Spec {
 }
 
 impl AgentTool {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Status,
         Self::SearchHistory,
         Self::ReadHistory,
         Self::ListMeetings,
         Self::ReadMeeting,
+        Self::StartRecording,
+        Self::StopRecording,
         Self::AddWords,
         Self::GenerateText,
         Self::ListLocalModels,
@@ -214,6 +218,33 @@ impl AgentTool {
                     },
                     "required": ["meeting"]
                 }),
+            },
+            Self::StartRecording => Spec {
+                name: "start_recording",
+                description: "Asks the user to let Dito record a meeting, and starts it once they click. The sources and \
+                              the speech model are the user's settings. The answer takes up to 55 seconds. Ask for a \
+                              recording only when the user wants one.",
+                right: Some(Right::RecordMeetings),
+                read_only: false,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "title": {
+                            "type": "string",
+                            "maxLength": 200,
+                            "description": "Leave it out unless the user named the meeting: Dito can write one from what \
+                                            is said."
+                        }
+                    }
+                }),
+            },
+            Self::StopRecording => Spec {
+                name: "stop_recording",
+                description: "Stops the meeting recording and saves the meeting. It stops only a recording that an agent \
+                              started, never one the user started or continued.",
+                right: Some(Right::RecordMeetings),
+                read_only: false,
+                input: json!({ "type": "object", "properties": {} }),
             },
             Self::AddWords => Spec {
                 name: "add_words",
