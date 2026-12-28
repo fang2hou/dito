@@ -36,6 +36,19 @@ pub enum Consequence {
 }
 
 impl Consequence {
+    /// The server that gets the user's content.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Self::SendsText { host }
+            | Self::SendsTextAndCursorText { host }
+            | Self::SendsCursorText { host }
+            | Self::SendsWords { host }
+            | Self::SendsMeetings { host }
+            | Self::SendsMeetingOpening { host } => Some(host),
+            Self::PassesClipboard | Self::ReadsBack | Self::DropsReplaceCheck | Self::DropsUpdateCheck => None,
+        }
+    }
+
     pub fn text(&self, lang: Lang) -> String {
         match self {
             Self::SendsText { host } => fmt::agent_confirm_sends_text(lang, host),

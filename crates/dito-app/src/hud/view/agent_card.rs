@@ -5,10 +5,11 @@
 //! allow anything.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dito_core::agents::{ANSWER_TIME, Card, Phase, SettingChange};
+use dito_core::agents::{ANSWER_TIME, Card, Consequence, Phase, SettingChange};
 use dito_core::i18n::{Lang, Tr, fmt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -23,10 +24,8 @@ use super::layout::CARD_BOTTOM;
 
 const CARD_W: f32 = 320.;
 const CARD_MAX_H: f32 = 600.;
-/// With less room, not even two lines of the change would show beside the title, the time and the buttons.
-const CARD_MIN_H: f32 = 280.;
-/// From here on the longest consequences leave the changes less than two lines, so both scroll together.
-const ROOM_FOR_ALL: f32 = 560.;
+/// Two lines of a change with the space above them. With less in view the user could not tell what they allow.
+const LEAST_IN_VIEW: f32 = 53.;
 const CARD_GAP: f32 = 12.;
 const CARD_PAD: f32 = 14.;
 const CARD_EDGE: f32 = 0.75;
@@ -51,8 +50,14 @@ pub(super) struct CardUi {
     asked: Option<Card>,
     outcome_since: Instant,
     drawn: bool,
-    /// The window is where the card belongs. Until then nothing of the card shows.
+    /// The window is where the card belongs.
     stands: bool,
+    /// Enough of the change is in view. Until then, or before the card stands, nothing of it shows.
+    fits: bool,
+    /// Only the servers stay beside the changes, and every other consequence scrolls with them.
+    compact: bool,
+    /// The room the last frame laid the card out in, and whether it was compact.
+    laid_out: Option<(f32, bool)>,
     /// Since when the card is on the screen as it is now.
     shown: Option<Instant>,
     /// Where the last frame had it in the window.
@@ -77,6 +82,9 @@ impl Default for CardUi {
             outcome_since: Instant::now(),
             drawn: false,
             stands: false,
+            fits: false,
+            compact: false,
+            laid_out: None,
             shown: None,
             place: None,
             pressed: false,
@@ -109,7 +117,7 @@ impl CardUi {
     }
 
     pub(super) fn over(&self, x: f32, y: f32) -> bool {
-        self.stands && self.regions.borrow().iter().any(|region| region.contains(&point(px(x), px(y))))
+        self.drawn && self.regions.borrow().iter().any(|region| region.contains(&point(px(x), px(y))))
     }
 
     /// The outcome over the question it answers, from 0 to 1.
@@ -117,9 +125,23 @@ impl CardUi {
         (self.outcome_since.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
     }
 
+    /// Follows what the last frame measured. `false` when the screen has no room for the card.
+    fn fit(&mut self) -> bool {
+        if self.laid_out == Some((self.room, self.compact)) {
+            let cut = self.scroll.max_offset().y > px(0.) && self.scroll.bounds().size.height < px(LEAST_IN_VIEW);
+            if cut && self.compact {
+                return false;
+            }
+            self.fits = !cut;
+            self.compact |= cut;
+        }
+        self.laid_out = Some((self.room, self.compact));
+        true
+    }
+
     /// Whether the card looks different than in the last frame.
     pub(super) fn advance(&mut self) -> bool {
-        if self.asked.is_some() {
+        if self.asked.is_some() || self.stands && !self.fits {
             return true;
         }
         let tick = self.card.as_ref().and_then(|card| match card.phase {
@@ -169,13 +191,12 @@ impl HudView {
 
     /// The window is in its place, with this much room for the card if the screen is known.
     pub(in crate::hud) fn card_stands(&mut self, room: Option<f32>, cx: &mut Context<Self>) {
-        let Some(card) = &self.card.card else { return };
+        if !self.card.is_open() {
+            return;
+        }
         let room = room.unwrap_or(self.card.room).min(CARD_MAX_H);
-        if room < CARD_MIN_H {
-            self.st.confirmations.cannot_show(card.id);
-        } else if !self.card.stands || self.card.room != room {
-            self.card.stands = true;
-            self.card.room = room;
+        if !self.card.stands || self.card.room != room {
+            self.card = CardUi { stands: true, fits: false, compact: false, room, ..std::mem::take(&mut self.card) };
             cx.notify();
         }
     }
@@ -195,9 +216,12 @@ impl HudView {
     pub(super) fn card_layer(&mut self, p: &Palette, lang: Lang, cx: &mut Context<Self>) -> Vec<Div> {
         self.card.regions.borrow_mut().clear();
         let Some(card) = self.card.card.clone() else { return Vec::new() };
-        self.card.drawn = self.card.stands;
         if matches!(card.phase, Phase::Asking { .. }) {
-            return vec![placed(self.question(p, lang, &card, cx)).opacity(f32::from(self.card.stands))];
+            if self.card.stands && !self.card.fit() {
+                self.st.confirmations.cannot_show(card.id);
+            }
+            self.card.drawn = self.card.stands && self.card.fits;
+            return vec![placed(self.question(p, lang, &card, cx)).opacity(f32::from(self.card.drawn))];
         }
         let fade = self.card.fade();
         if fade >= 1. {
@@ -226,25 +250,32 @@ impl HudView {
             .child(self.answers(p, lang, card, cx))
     }
 
-    /// The only part that gives way when the card would get too high.
+    /// The changes are the part that gives way when the card would get too high. The user is asked because of the servers
+    /// their content goes to, so these never scroll out of view.
     fn content(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
         let column = || div().w_full().min_h(px(0.)).flex().flex_col();
         let changes = card.changes.iter().map(|change| change_rows(p, lang, change).flex_none());
         let changes = column().gap(px(CHANGES_PAD)).py(px(CHANGES_PAD - CHANGES_INSET)).children(changes);
         let boxed =
             |changes: Div| column().px(px(CHANGES_PAD)).py(px(CHANGES_INSET)).rounded(px(10.)).bg(p.seg).child(changes);
-        let consequences = (!card.consequences.is_empty()).then(|| {
-            let lines = card.consequences.iter().map(|consequence| {
+        let lines = |consequences: Vec<&Consequence>| {
+            let lines = consequences.iter().map(|consequence| {
                 text(consequence.text(lang), tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H))
             });
-            div().flex_none().w_full().flex().flex_col().gap(px(4.)).children(lines)
-        });
-        let content = column().gap(px(CARD_GAP));
-        if self.card.room < ROOM_FOR_ALL {
-            self.scrolling(p, content.child(boxed(changes).flex_none()).children(consequences), cx)
+            (!consequences.is_empty()).then(|| column().flex_none().gap(px(4.)).children(lines))
+        };
+        let mut servers = HashSet::new();
+        let (stay, scroll): (Vec<_>, Vec<_>) = card
+            .consequences
+            .iter()
+            .partition(|consequence| !self.card.compact || consequence.host().is_some_and(|host| servers.insert(host)));
+        let list = if self.card.compact {
+            let list = column().gap(px(CARD_GAP)).child(boxed(changes).flex_none()).children(lines(scroll));
+            self.scrolling(p, list, cx)
         } else {
-            content.child(boxed(self.scrolling(p, changes, cx))).children(consequences)
-        }
+            boxed(self.scrolling(p, changes, cx))
+        };
+        column().gap(px(CARD_GAP)).child(list).children(lines(stay))
     }
 
     fn scrolling(&self, p: &Palette, list: Div, cx: &mut Context<Self>) -> Div {

@@ -91,7 +91,7 @@ The choice of the speech and text models joins the list after the card exists.
 
 - One request holds at most three changes and shows them on one card. There is one card at a time.
 - Only a mouse click answers it, and clicks in its first 600 ms are ignored, so that typing or a click meant for another app never agrees to anything. The 600 ms start again whenever the card moves or changes its size. The card never takes the focus ([ADR-0004](0004-hud-out-of-the-way.md)).
-- The title, the time left and both buttons are always visible, and so are at least two lines of the change. On a low screen the changes scroll, and what follows from them with them. When even that does not fit, no card opens and the agent hears that the screen has no room.
+- The title, the time left and both buttons are always visible, and so are at least two lines of the change. On a low screen the changes scroll, and what follows from them with them, except one line for each server that gets the user's content: it always stays in view, because it is the reason for the card. When even that does not fit, no card opens and the agent hears that the screen has no room.
 - The card names every kind of content that starts to go to a cloud model. Turning polishing on sends the text of meetings too, because Dito polishes them while they run.
 - The user has 45 seconds. Without an answer, that call is refused.
 - During a dictation or a command the card waits, for at most 10 seconds. If it cannot open by then, the agent gets "busy, try again" at once. The whole call thus stays within 55 seconds. Codex documents a limit of 60 seconds for a tool call (version 0.180.0 waits 300), Claude Code waits far longer, and progress notifications extend a set limit in neither.
