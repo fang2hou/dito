@@ -18,7 +18,7 @@ mod settings;
 mod store;
 mod transcription;
 
-pub use agents::AgentSettings;
+pub use agents::{AgentSettings, KeptPrompt};
 pub use chat::{ChatLoading, ChatSettings};
 pub use cloud_asr::{CloudAsrConfiguration, CloudAsrConfigurations, CloudAsrTemplate};
 pub use cloud_text::{

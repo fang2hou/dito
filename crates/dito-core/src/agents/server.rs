@@ -14,12 +14,14 @@ use tokio::net::UnixStream;
 use tokio_util::sync::CancellationToken;
 
 use super::access::{self, AccessList, Action, Outcome};
-use super::confirm::{NotChanged, Request};
+use super::confirm::{Change, NotChanged, Request};
 use super::connection::Connection;
-use super::prompts::{self, PromptLanguage};
+use super::difference::PromptChange;
+use super::prompts::{self, PromptLanguage, WantedPrompt};
 use super::settings::{self, Reviewed, SettingChange, Wanted};
 use super::{Deps, status};
 use crate::config::Config;
+use crate::prompts::AppRules;
 
 #[derive(Clone)]
 pub(super) struct AgentServer {
@@ -58,6 +60,13 @@ struct ReadPrompts {
     language: PromptLanguage,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndoPromptChange {
+    language: PromptLanguage,
+    target: String,
+}
+
 fn arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ErrorData> {
     serde_json::from_value(Value::Object(arguments)).map_err(|e| ErrorData::invalid_params(e.to_string(), None))
 }
@@ -79,6 +88,20 @@ impl AgentServer {
             AgentTool::ReadPrompts => {
                 let ReadPrompts { language } = arguments(given)?;
                 Answer::listed(Ok(prompts::listing(&cfg.prompts, language)), Action::ReadPrompts, done)
+            }
+            AgentTool::ChangePrompt => {
+                let wanted: WantedPrompt = arguments(given)?;
+                let named = prompts::named(&cfg.prompts, wanted.language, &wanted.target);
+                let action = Action::ChangePrompt(named.as_ref().ok().cloned());
+                let change = named.and_then(|prompt| prompts::change(&cfg.prompts, prompt, wanted));
+                self.change_prompt(change, action, caller).await
+            }
+            AgentTool::UndoPromptChange => {
+                let UndoPromptChange { language, target } = arguments(given)?;
+                let named = prompts::named(&cfg.prompts, language, &target);
+                let action = Action::UndoPromptChange(named.as_ref().ok().cloned());
+                let change = named.and_then(|prompt| prompts::undo(&cfg, prompt));
+                self.change_prompt(change, action, caller).await
             }
         })
     }
@@ -131,8 +154,34 @@ impl AgentServer {
             let reviewed = settings::review(cfg, wanted.clone()).ok()?;
             (real(&reviewed.changes) == expected).then_some(reviewed.config)
         };
-        let request = Request { agent: caller.agent.clone(), changes: shown, apply: Box::new(apply) };
+        let request = Request { agent: caller.agent.clone(), change: Change::Settings(shown), apply: Box::new(apply) };
         self.deps.confirmations.ask(request, caller.left.clone()).await
+    }
+
+    async fn change_prompt(
+        &self,
+        change: Result<PromptChange, prompts::Refusal>,
+        action: Action,
+        caller: &Caller,
+    ) -> Answer {
+        let change = match change {
+            Ok(change) => change,
+            Err(refusal) => return Answer::listed(Err(refusal.to_string()), action, Outcome::Refused),
+        };
+        if change.old != change.new {
+            let shown = change.clone();
+            let request = Request {
+                agent: caller.agent.clone(),
+                change: Change::Prompt(change.clone()),
+                apply: Box::new(move |cfg| prompts::apply(cfg, &shown)),
+            };
+            if let Err(why) = self.deps.confirmations.ask(request, caller.left.clone()).await {
+                return Answer::listed(Err(why.to_string()), action, why.into());
+            }
+        }
+        let text = |rules: &AppRules| json!({ "instruction": rules.instruction, "examples": rules.samples });
+        let answer = json!({ "old": text(&change.old), "new": text(&change.new) });
+        Answer::listed(Ok(answer), action, Outcome::Done { count: None })
     }
 }
 
@@ -142,7 +191,7 @@ impl From<NotChanged> for Outcome {
             NotChanged::Refused | NotChanged::Blocked | NotChanged::NotAllowed | NotChanged::NotSaved => Self::Refused,
             NotChanged::NoAnswer => Self::TimedOut,
             NotChanged::Cancelled | NotChanged::Outdated => Self::Cancelled,
-            NotChanged::Busy | NotChanged::AnotherWaits => Self::Busy,
+            NotChanged::Busy | NotChanged::AnotherWaits | NotChanged::UserEdits => Self::Busy,
         }
     }
 }
@@ -154,6 +203,8 @@ fn listed_as(tool: AgentTool) -> Option<Action> {
         AgentTool::ReadSettings => Some(Action::ReadSettings),
         AgentTool::ChangeSettings => Some(Action::ChangeSettings(Vec::new())),
         AgentTool::ReadPrompts => Some(Action::ReadPrompts),
+        AgentTool::ChangePrompt => Some(Action::ChangePrompt(None)),
+        AgentTool::UndoPromptChange => Some(Action::UndoPromptChange(None)),
     }
 }
 

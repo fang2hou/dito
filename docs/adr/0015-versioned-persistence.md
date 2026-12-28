@@ -46,6 +46,7 @@ The `config.toml` shapes so far, one migration each (`MIGRATIONS` in `migrate.rs
 | 25 | `general` gains `cursor_text_to_cloud` (off: a cloud text model gets no text from around the cursor or the selection). Nothing is rewritten; the version bump lets older builds, which always send that text, report `NewerSchema` instead of dropping the choice |
 | 26 | `wordbook_suggestions` at the top level (on, also for a file from before it: an inserted dictation is read back once to suggest the words the user corrected). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping the choice of a user who switched it off |
 | 27 | Agent access gains its `agents` table: `enabled` (off) and `agents.rights` with `read_history_and_meetings`, `add_words`, `use_models` and `change_settings_and_prompts` (all off). Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping what the user allowed |
+| 28 | `agents` gains `kept_prompts`: the user's own text of each prompt an agent changed (`prompt.language`, `prompt.target`, absent for the common rules, and `text`), until the user undoes, keeps or edits the change. Nothing is rewritten; the version bump lets older builds report `NewerSchema` instead of dropping these texts |
 
 Version 3 keeps the Keychain accounts `polish.azure` and `polish.compat` working by giving the migrated configurations the ids `azure`, `bedrock` and `compat`; every later configuration has a random id suffix, so the key of a removed one is never picked up by a new one.
 

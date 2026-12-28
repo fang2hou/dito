@@ -16,7 +16,8 @@ use crate::config::{Config, InsertMethod, LocalTextParams, RecordMode};
 use crate::controller::RunKind;
 use crate::error::ProviderResult;
 use crate::health::EngineStatus;
-use crate::prompts::AppTarget;
+use crate::i18n::Lang;
+use crate::prompts::{AppRules, AppTarget, PromptId};
 use crate::provider::{Router, TextModel, Transcriber};
 use crate::transcription::SessionState;
 
@@ -415,7 +416,8 @@ async fn a_change_with_a_click_waits_for_the_user_and_the_agent_hears_the_answer
         let user = async {
             let card = cards.wait_for(Option::is_some).await.unwrap().clone().unwrap();
             assert_eq!(card.agent, "test-agent");
-            let named: Vec<_> = card.changes.iter().map(|change| change.setting).collect();
+            let Change::Settings(changes) = card.change else { panic!("the card asks about settings") };
+            let named: Vec<_> = changes.iter().map(|change| change.setting).collect();
             assert_eq!(named, [Setting::RecordMode, Setting::InsertMethod], "a value that stays is not shown");
             assert_eq!(dito.cfg.get(), before);
             dito.confirmations.answer(card.id, allow);
@@ -434,6 +436,52 @@ async fn a_change_with_a_click_waits_for_the_user_and_the_agent_hears_the_answer
         }
         cards.wait_for(Option::is_none).await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn an_agent_changes_a_prompt_and_the_undo_brings_back_what_the_user_had() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dito = dito_in(dir.path());
+    dito.cfg.update(|cfg| cfg.agents.rights.change_settings_and_prompts = true).unwrap();
+    dito.turn_on().await;
+    let mut agent = Agent::connect(dir.path()).await;
+    let slack = PromptId { language: Lang::Ja, target: AppTarget::builtin("slack") };
+    let users = dito.cfg.get().prompts.text(&slack);
+    let name = PromptName { id: slack.clone(), app: Some("Slack".into()) };
+    let prompt = json!({ "language": "ja", "target": "slack" });
+    let with = |instruction: &str| json!({ "language": "ja", "target": "slack", "instruction": instruction });
+
+    let nothing = agent.call("undo_prompt_change", prompt.clone()).await.unwrap_err();
+    assert!(nothing.contains("nothing to undo"), "{nothing}");
+    assert_eq!(dito.accesses()[0], (Action::UndoPromptChange(Some(name.clone())), Outcome::Refused));
+
+    for (tool, arguments, undo, expected) in [
+        ("change_prompt", with("first try"), false, AppRules { instruction: "first try".into(), ..users.clone() }),
+        ("change_prompt", with("second try"), false, AppRules { instruction: "second try".into(), ..users.clone() }),
+        ("undo_prompt_change", prompt.clone(), true, users.clone()),
+    ] {
+        let mut cards = dito.confirmations.card();
+        cards.wait_for(Option::is_none).await.unwrap();
+        let before = dito.cfg.get().prompts.text(&slack);
+        let user = async {
+            let card = cards.wait_for(Option::is_some).await.unwrap().clone().unwrap();
+            let shown = PromptChange { prompt: name.clone(), undo, old: before.clone(), new: expected.clone() };
+            assert_eq!(card.change, Change::Prompt(shown));
+            assert_eq!(dito.cfg.get().prompts.text(&slack), before);
+            dito.confirmations.answer(card.id, true);
+        };
+        let (answer, ()) = tokio::join!(agent.call(tool, arguments), user);
+        assert_eq!(answer.unwrap()["new"]["instruction"], expected.instruction);
+        assert_eq!(dito.cfg.get().prompts.text(&slack), expected);
+    }
+    assert_eq!(dito.accesses()[0], (Action::UndoPromptChange(Some(name)), Outcome::Done { count: None }));
+    assert!(dito.cfg.get().agents.kept_prompts.is_empty());
+
+    let unknown = json!({ "language": "ja", "target": "teapot", "instruction": "x" });
+    assert!(agent.call("change_prompt", unknown).await.unwrap_err().contains("teapot"));
+    assert_eq!(dito.accesses()[0], (Action::ChangePrompt(None), Outcome::Refused));
+    let common = json!({ "language": "ja", "target": "common", "instruction": "x", "examples": [] });
+    assert!(agent.call("change_prompt", common).await.unwrap_err().contains("no examples"));
 }
 
 #[tokio::test]

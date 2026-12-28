@@ -1,6 +1,7 @@
 //! The rules of the confirmation card (`design:hud/agent-confirm`, ADR-0017): which request may ask the user, for how
 //! long, and what ends it. The HUD draws [`Card`] and sends the user's click back.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,9 +12,11 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::consequence::{Consequence, consequences};
+use super::difference::PromptChange;
 use super::settings::{Setting, SettingChange};
 use crate::config::{Config, ConfigStore};
 use crate::controller::{HudState, RunKind};
+use crate::prompts::{AppRules, PromptId};
 
 /// With the wait for a dictation this stays within the 60 seconds an agent waits for a tool.
 pub const ANSWER_TIME: Duration = Duration::from_secs(45);
@@ -26,12 +29,19 @@ pub trait ScreenLock: Send + Sync {
     fn locked(&self) -> bool;
 }
 
+/// What one card asks about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    Settings(Vec<SettingChange>),
+    Prompt(PromptChange),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     /// A click answers the card it was made on, never the one after it.
     pub id: u64,
     pub agent: String,
-    pub changes: Vec<SettingChange>,
+    pub change: Change,
     pub consequences: Vec<Consequence>,
     pub phase: Phase,
 }
@@ -46,12 +56,12 @@ pub enum Phase {
     NotSaved,
 }
 
-/// The configuration with all changes, or `None` once an old value is no longer the one the card shows.
+/// The configuration with the change, or `None` once an old value is no longer the one the card shows.
 pub type Apply = Box<dyn Fn(&Config) -> Option<Config> + Send + Sync>;
 
 pub struct Request {
     pub agent: String,
-    pub changes: Vec<SettingChange>,
+    pub change: Change,
     pub apply: Apply,
 }
 
@@ -75,8 +85,10 @@ pub enum NotChanged {
     AnotherWaits,
     #[error("The request was cancelled. Nothing was changed.")]
     Cancelled,
-    #[error("A setting changed while the user was asked. Nothing was changed; read the settings again.")]
+    #[error("The old value changed while the user was asked. Nothing was changed; read it again.")]
     Outdated,
+    #[error("The user is editing this prompt in Dito. Nothing was changed; try again later.")]
+    UserEdits,
     #[error("Dito could not save its settings. Nothing was changed.")]
     NotSaved,
 }
@@ -91,12 +103,19 @@ pub struct Confirmations {
     turn: tokio::sync::Mutex<u64>,
     answer: Mutex<Option<(u64, oneshot::Sender<bool>)>>,
     unwanted: Mutex<Vec<Unwanted>>,
+    edited: watch::Sender<HashSet<PromptId>>,
+}
+
+/// One new value or text, whatever it replaces.
+#[derive(Debug, Clone, PartialEq)]
+enum Wish {
+    Setting(Setting, Value),
+    Prompt(PromptId, AppRules),
 }
 
 /// A change the user did not allow.
 struct Unwanted {
-    setting: Setting,
-    new: Value,
+    wish: Wish,
     at: Instant,
     /// Refused by a click, or left without an answer twice.
     blocked: bool,
@@ -118,11 +137,21 @@ impl Confirmations {
             turn: tokio::sync::Mutex::new(0),
             answer: Mutex::default(),
             unwanted: Mutex::default(),
+            edited: watch::Sender::default(),
         })
     }
 
     pub fn card(&self) -> watch::Receiver<Option<Card>> {
         self.card.subscribe()
+    }
+
+    /// The prompts with text the user has typed and Dito has not saved. No agent changes them meanwhile.
+    pub fn set_edited_prompts(&self, prompts: HashSet<PromptId>) {
+        self.edited.send_if_modified(|edited| {
+            let changed = *edited != prompts;
+            *edited = prompts;
+            changed
+        });
     }
 
     pub fn answer(&self, id: u64, allow: bool) {
@@ -134,10 +163,11 @@ impl Confirmations {
         }
     }
 
-    /// Shows the card and makes all changes of `request` once the user allows them. `cancelled` says that the agent
+    /// Shows the card and makes the change of `request` once the user allows it. `cancelled` says that the agent
     /// no longer waits.
     pub async fn ask(self: &Arc<Self>, request: Request, cancelled: CancellationToken) -> Result<(), NotChanged> {
-        if self.is_blocked(&request.changes) {
+        let wishes = request.change.wishes();
+        if self.is_blocked(&wishes) {
             return Err(NotChanged::Blocked);
         }
         let Ok(mut last_id) = self.turn.try_lock() else { return Err(NotChanged::AnotherWaits) };
@@ -152,13 +182,12 @@ impl Confirmations {
         let id = *last_id;
         let (answer, answered) = oneshot::channel();
         *lock(&self.answer) = Some((id, answer));
-        let mut open =
-            OpenCard { owner: self, id, changes: &request.changes, opened: Instant::now(), unanswered: true };
+        let mut open = OpenCard { owner: self, id, wishes: &wishes, opened: Instant::now(), unanswered: true };
         let until = open.opened + ANSWER_TIME;
         self.card.send_replace(Some(Card {
             id,
             agent: request.agent.clone(),
-            changes: request.changes.clone(),
+            change: request.change.clone(),
             consequences: consequences.clone(),
             phase: Phase::Asking { until: until.into_std() },
         }));
@@ -175,7 +204,7 @@ impl Confirmations {
         };
         open.unanswered = false;
         if !allowed {
-            self.block(&request.changes);
+            self.block(wishes.clone());
             return Err(NotChanged::Refused);
         }
         let made = self.make(&request, &consequences);
@@ -192,6 +221,11 @@ impl Confirmations {
         let allowed = cfg.agents.enabled && cfg.agents.rights.allow(Right::ChangeSettingsAndPrompts);
         if !allowed || self.screen.locked() {
             return Err(NotChanged::NotAllowed);
+        }
+        if let Change::Prompt(change) = &request.change
+            && self.edited.borrow().contains(&change.prompt.id)
+        {
+            return Err(NotChanged::UserEdits);
         }
         let changed = (request.apply)(cfg).ok_or(NotChanged::Outdated)?;
         let consequences = consequences(cfg, &changed);
@@ -220,15 +254,20 @@ impl Confirmations {
 
     /// Returns when something other than an answer closes the card.
     async fn overtaken(&self, request: &Request, shown: &[Consequence]) -> NotChanged {
-        let mut config = self.cfg.subscribe();
+        let (mut config, mut edited) = (self.cfg.subscribe(), self.edited.subscribe());
         let settings = async {
             loop {
                 let cfg = config.borrow_and_update().clone();
+                edited.mark_unchanged();
                 if let Err(why) = self.judge_again(request, &cfg, shown) {
                     return why;
                 }
                 // Also after a while without a change, because macOS does not say when the screen gets locked.
-                let _ = timeout(LOCK_POLL, changed(&mut config)).await;
+                tokio::select! {
+                    () = changed(&mut config) => {}
+                    () = changed(&mut edited) => {}
+                    () = sleep(LOCK_POLL) => {}
+                }
             }
         };
         tokio::select! {
@@ -284,38 +323,37 @@ impl Confirmations {
         });
     }
 
-    fn is_blocked(&self, changes: &[SettingChange]) -> bool {
+    fn is_blocked(&self, wishes: &[Wish]) -> bool {
         let mut unwanted = lock(&self.unwanted);
         forget_old(&mut unwanted, Instant::now());
-        unwanted.iter().any(|known| known.blocked && known.is_one_of(changes))
+        unwanted.iter().any(|known| known.blocked && wishes.contains(&known.wish))
     }
 
-    fn block(&self, changes: &[SettingChange]) {
+    fn block(&self, wishes: Vec<Wish>) {
         let mut unwanted = lock(&self.unwanted);
-        unwanted.retain(|known| !known.is_one_of(changes));
-        unwanted.extend(changes.iter().map(|change| Unwanted::new(change, true)));
+        unwanted.retain(|known| !wishes.contains(&known.wish));
+        unwanted.extend(wishes.into_iter().map(|wish| Unwanted { wish, at: Instant::now(), blocked: true }));
     }
 
     /// The user may have been away, so only the second time in a row blocks a change.
-    fn left_unanswered(&self, changes: &[SettingChange], asked: Instant) {
+    fn left_unanswered(&self, wishes: &[Wish], asked: Instant) {
         let mut unwanted = lock(&self.unwanted);
         forget_old(&mut unwanted, asked);
-        for change in changes {
-            let one = std::slice::from_ref(change);
-            let second = unwanted.iter().any(|known| known.is_one_of(one));
-            unwanted.retain(|known| !known.is_one_of(one));
-            unwanted.push(Unwanted::new(change, second));
+        for wish in wishes {
+            let known = unwanted.iter().position(|known| known.wish == *wish).map(|known| unwanted.remove(known));
+            unwanted.push(Unwanted { wish: wish.clone(), at: Instant::now(), blocked: known.is_some() });
         }
     }
 }
 
-impl Unwanted {
-    fn new(change: &SettingChange, blocked: bool) -> Self {
-        Self { setting: change.setting, new: change.new.clone(), at: Instant::now(), blocked }
-    }
-
-    fn is_one_of(&self, changes: &[SettingChange]) -> bool {
-        changes.iter().any(|change| change.setting == self.setting && change.new == self.new)
+impl Change {
+    fn wishes(&self) -> Vec<Wish> {
+        match self {
+            Self::Settings(changes) => {
+                changes.iter().map(|change| Wish::Setting(change.setting, change.new.clone())).collect()
+            }
+            Self::Prompt(change) => vec![Wish::Prompt(change.prompt.id.clone(), change.new.clone())],
+        }
     }
 }
 
@@ -327,7 +365,7 @@ fn forget_old(unwanted: &mut Vec<Unwanted>, now: Instant) {
 struct OpenCard<'a> {
     owner: &'a Confirmations,
     id: u64,
-    changes: &'a [SettingChange],
+    wishes: &'a [Wish],
     opened: Instant,
     /// Neither the user nor Dito ended it: the time ran out, or the agent cancelled or left.
     unanswered: bool,
@@ -344,7 +382,7 @@ impl Drop for OpenCard<'_> {
             asks
         });
         if self.unanswered {
-            self.owner.left_unanswered(self.changes, self.opened);
+            self.owner.left_unanswered(self.wishes, self.opened);
         }
     }
 }
@@ -368,7 +406,9 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
+    use crate::agents::PromptName;
     use crate::config::{InsertMethod, RecordMode};
+    use crate::i18n::Lang;
 
     #[derive(Default)]
     struct Screen(AtomicBool);
@@ -418,7 +458,7 @@ mod tests {
             }
             Some(next)
         };
-        Request { agent: "test-agent".into(), changes, apply: Box::new(apply) }
+        Request { agent: "test-agent".into(), change: Change::Settings(changes), apply: Box::new(apply) }
     }
 
     impl Dito {
@@ -439,9 +479,13 @@ mod tests {
         }
 
         fn ask(&self, changes: Vec<SettingChange>) -> (Call, CancellationToken) {
+            self.ask_for(request(changes))
+        }
+
+        fn ask_for(&self, request: Request) -> (Call, CancellationToken) {
             let cancel = CancellationToken::new();
             let (confirmations, cancelled) = (self.confirmations.clone(), cancel.clone());
-            let call = tokio::spawn(async move { confirmations.ask(request(changes), cancelled).await });
+            let call = tokio::spawn(async move { confirmations.ask(request, cancelled).await });
             (call, cancel)
         }
 
@@ -644,6 +688,47 @@ mod tests {
         left.abort();
         dito.card_gone().await;
         assert_eq!(dito.ask(vec![paste_change()]).0.await.unwrap(), Err(NotChanged::Blocked));
+    }
+
+    fn new_common_rules(dito: &Dito, language: Lang) -> Request {
+        let id = PromptId { language, target: None };
+        let old = dito.cfg.get().prompts.text(&id);
+        let new = AppRules { instruction: "written by an agent".into(), samples: Vec::new() };
+        let change = PromptChange { prompt: PromptName { id, app: None }, undo: false, old, new };
+        let wanted = change.clone();
+        let apply = move |cfg: &Config| {
+            let mut next = cfg.clone();
+            next.change_prompt_for_agent(&wanted.prompt.id, wanted.new.clone());
+            Some(next)
+        };
+        Request { agent: "test-agent".into(), change: Change::Prompt(change), apply: Box::new(apply) }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prompt_the_user_edits_is_left_alone_until_it_is_saved() {
+        let mut dito = Dito::new();
+        let japanese = HashSet::from([PromptId { language: Lang::Ja, target: None }]);
+        let before = dito.cfg.get();
+        let (call, _) = dito.ask_for(new_common_rules(&dito, Lang::Ja));
+        dito.card().await;
+        let edited = Instant::now();
+        dito.confirmations.set_edited_prompts(japanese);
+        assert_eq!(call.await.unwrap(), Err(NotChanged::UserEdits));
+        assert_eq!(edited.elapsed(), Duration::ZERO, "the card goes with the first letter");
+        assert!(dito.no_card());
+        assert_eq!(dito.ask_for(new_common_rules(&dito, Lang::Ja)).0.await.unwrap(), Err(NotChanged::UserEdits));
+        assert_eq!(dito.cfg.get(), before);
+
+        let (other, cancel) = dito.ask_for(new_common_rules(&dito, Lang::En));
+        dito.card().await;
+        cancel.cancel();
+        assert_eq!(other.await.unwrap(), Err(NotChanged::Cancelled), "another prompt may be asked about");
+
+        dito.confirmations.set_edited_prompts(HashSet::new());
+        let (call, _) = dito.ask_for(new_common_rules(&dito, Lang::Ja));
+        let card = dito.card().await;
+        dito.confirmations.answer(card.id, true);
+        assert_eq!(call.await.unwrap(), Ok(()));
     }
 
     #[tokio::test(start_paused = true)]

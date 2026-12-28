@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use tokio::sync::watch;
 
 use super::settings::SettingChange;
+use crate::prompts::PromptId;
 
 const MAX_ENTRIES: usize = 50;
 const MAX_NAME: usize = 32;
@@ -28,6 +29,16 @@ pub enum Action {
     ReadPrompts,
     /// Empty when the request named a setting that agents cannot change.
     ChangeSettings(Vec<SettingChange>),
+    /// `None` when the request named a prompt Dito does not have, or was turned away before Dito looked.
+    ChangePrompt(Option<PromptName>),
+    UndoPromptChange(Option<PromptName>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptName {
+    pub id: PromptId,
+    /// `None` for the common rules and for the rules of all other apps, which the app calls by their own names.
+    pub app: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +50,7 @@ pub enum Outcome {
     /// By the user or by Dito.
     Refused,
     TimedOut,
-    /// By the agent, or because a setting changed meanwhile.
+    /// By the agent, or because the old value changed meanwhile.
     Cancelled,
     Busy,
 }
@@ -71,15 +82,22 @@ pub(super) fn shown_name(claimed: &str) -> String {
 /// Text an agent chose, as one line that looks like what it is. Characters that hide or reorder text could make the
 /// user agree to something else than they read, so each becomes a space.
 pub fn shown_text(text: &str) -> String {
-    let visible: String = text.chars().map(|c| if c.is_control() || is_format(c) { ' ' } else { c }).collect();
+    let visible: String = text.chars().map(visible).collect();
     visible.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The Unicode category Cf where it is used outside single scripts; `char::is_control` knows only Cc.
-fn is_format(c: char) -> bool {
+pub(super) fn visible(c: char) -> char {
+    if c.is_control() || draws_nothing(c) { ' ' } else { c }
+}
+
+/// What Unicode calls format characters and default ignorable ones, where they are used outside single scripts;
+/// `char::is_control` knows only the category Cc. The emoji selector U+FE0F stays, because emoji need it.
+fn draws_nothing(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0e}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
+        | '\u{e0000}'..='\u{e0fff}')
 }
 
 #[cfg(test)]
