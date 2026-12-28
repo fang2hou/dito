@@ -537,6 +537,7 @@ menubar.view_status = { ja = "ステータスを見る", en = "View status", zh 
 menubar.add_word = { ja = "単語帳に単語を追加…", en = "Add Word to Wordbook…", zh = "向单词本添加单词…", zh_hant = "將單字加入單字本…", ko = "단어장에 단어 추가…", mn = "Үгийн санд үг нэмэх…", fr = "Ajouter un mot au lexique…" }
 menubar.settings = { ja = "設定…", en = "Settings…", zh = "设置…", zh_hant = "設定…", ko = "설정…", mn = "Тохиргоо…", fr = "Réglages…" }
 menubar.open_tools = { ja = "ツールを開く", en = "Open Tools", zh = "打开工具", zh_hant = "開啟工具", ko = "도구 열기", mn = "Хэрэгслүүдийг нээх", fr = "Ouvrir les outils" }
+menubar.open_recording = { ja = "録音中の会議を開く", en = "Open the Meeting Being Recorded", zh = "打开正在录制的会议", zh_hant = "開啟正在錄製的會議", ko = "녹음 중인 회의 열기", mn = "Бичиж буй хурлыг нээх", fr = "Ouvrir la réunion en cours" }
 menubar.quit = { ja = "Dito を終了", en = "Quit Dito", zh = "退出 Dito", zh_hant = "結束 Dito", ko = "Dito 종료", mn = "Dito-г хаах", fr = "Quitter Dito" }
 menubar.what_you_said = { ja = "話した内容", en = "What you said", zh = "口述内容", zh_hant = "你說的內容", ko = "말한 내용", mn = "Таны хэлсэн үг", fr = "Ce que vous avez dit" }
 menubar.polished = { ja = "整形後", en = "Polished", zh = "润色后", zh_hant = "潤飾後", ko = "다듬은 내용", mn = "Найруулсны дараа", fr = "Après polissage" }
@@ -1061,3 +1062,21 @@ zh_hant = "有可用更新（v{version}）…"
 ko = "업데이트 있음 (v{version})…"
 mn = "Шинэчлэл байна (v{version})…"
 fr = "Mise à jour disponible (v{version})…"
+
+[fmt.menubar_meeting_recording]
+ja = "会議を録音中 {time}"
+en = "Recording a meeting {time}"
+zh = "正在录制会议 {time}"
+zh_hant = "正在錄製會議 {time}"
+ko = "회의 녹음 중 {time}"
+mn = "Хурлыг бичиж байна {time}"
+fr = "Enregistrement de la réunion {time}"
+
+[fmt.menubar_meeting_paused]
+ja = "一時停止中 {time}"
+en = "Paused {time}"
+zh = "已暂停 {time}"
+zh_hant = "已暫停 {time}"
+ko = "일시정지됨 {time}"
+mn = "Түр зогсоосон {time}"
+fr = "En pause {time}"
