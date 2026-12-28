@@ -73,6 +73,40 @@ pub fn tray_glyph() -> Icon {
     Icon::from_rgba(rgba, size as u32, size as u32).expect("tray icon")
 }
 
+const MARK_CENTER: f32 = TRAY_GLYPH_SIZE as f32 / 2.;
+const MARK_RING_RADIUS: f32 = 16.;
+const MARK_RING_STROKE: f32 = 3.;
+const MARK_DOT_RADIUS: f32 = 7.;
+/// Half the size of each pause bar, and how far its center lies from the middle.
+const MARK_BAR_HALF: (f32, f32) = (2., 6.);
+const MARK_BAR_OFFSET: f32 = 4.;
+const MARK_BAR_ROUNDING: f32 = 1.;
+
+/// The menu bar mark of a meeting being recorded, a template image like the waveform.
+pub fn recording_glyph() -> Icon {
+    ring_with(|x, y| x.hypot(y) - MARK_DOT_RADIUS)
+}
+
+pub fn paused_glyph() -> Icon {
+    ring_with(|x, y| {
+        let dx = (x.abs() - MARK_BAR_OFFSET).abs() - (MARK_BAR_HALF.0 - MARK_BAR_ROUNDING);
+        let dy = y.abs() - (MARK_BAR_HALF.1 - MARK_BAR_ROUNDING);
+        dx.max(0.).hypot(dy.max(0.)) + dx.max(dy).min(0.) - MARK_BAR_ROUNDING
+    })
+}
+
+/// `inner` is the signed distance from a point, measured from the middle, to the shape inside the ring.
+fn ring_with(inner: impl Fn(f32, f32) -> f32) -> Icon {
+    let size = TRAY_GLYPH_SIZE;
+    let mut rgba = vec![0u8; size * size * 4];
+    for (i, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % size) as f32 + 0.5 - MARK_CENTER, (i / size) as f32 + 0.5 - MARK_CENTER);
+        let ring = (x.hypot(y) - (MARK_RING_RADIUS - MARK_RING_STROKE / 2.)).abs() - MARK_RING_STROKE / 2.;
+        pixel[3] = ((0.5 - ring.min(inner(x, y))).clamp(0., 1.) * 255.).round() as u8;
+    }
+    Icon::from_rgba(rgba, size as u32, size as u32).expect("tray icon")
+}
+
 /// How far into the rounded cap row `y` lies: zero in the straight part of the bar.
 fn bar_end_inset(y: usize, top: usize, bottom: usize) -> usize {
     if y < top + TRAY_GLYPH_ROUNDING {

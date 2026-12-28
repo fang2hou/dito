@@ -109,6 +109,8 @@ The Wordbook can find candidate terms in pasted text or in a Markdown, plain tex
 
 A waveform icon showing the engine status and today's character count, with shortcuts to the Tools window, History, Wordbook, Status, Settings and Quit. When a newer release is available, a conditional item appears above Settings (`design:hud/menu-bar/update-available`) and opens the standalone updater window without adding a badge dot to the menu bar icon. It never changes settings.
 
+While a meeting is recorded, whoever started it, the icon becomes a ring with a dot and the time runs beside it; while the recording is paused, the ring holds two bars and the time stands still (`design:hud/menu-bar/meeting-recording`). A group at the top of the menu then says the same and opens the meeting in the Tools window, pauses or resumes the recording, or stops it at once. The stopped meeting is saved and can be continued. A dictation does not change the mark.
+
 ## Updates
 
 - Dito checks the release manifest on GitHub Pages silently at launch when auto-check is enabled, without opening any window or sending usage data. Preferences (auto-check on launch and the update channel: Stable, Beta or Alpha, each also taking every more stable channel, never downgrading) and manual checks live on the Dito について page under アップデート (`design:settings/about`), its only home.
@@ -118,7 +120,7 @@ A waveform icon showing the engine status and today's character count, with shor
 ## Dock
 
 - **Dock icon (General, off by default).** Off, Dito runs from the menu bar alone and has no Dock tile. While a window is open the tile comes back, so the window can be found with the Dock and Cmd-Tab, and it leaves again when the last window closes.
-- **Dock menu.** Right-clicking the tile lists ツールを開く, then Settings and the History, Wordbook and Status rows of the menu bar menu, with no status line. Like the menu bar, it only opens windows and pages.
+- **Dock menu.** Right-clicking the tile lists ツールを開く, then Settings and the History, Wordbook and Status rows of the menu bar menu, with no status line. It only opens windows and pages.
 - **Reopen.** Clicking the tile, or opening Dito again from Finder or Spotlight, while it runs with no window opens Settings on General.
 
 ## Onboarding

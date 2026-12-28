@@ -13,7 +13,7 @@ pub use shell::Tools;
 #[cfg(feature = "screenshots")]
 pub(crate) use shell::ToolsPage;
 pub use window::handle;
-pub use window::{is_open, open};
+pub use window::{is_open, open, open_recording};
 #[cfg(feature = "screenshots")]
 pub use window::{page_motion, shell_motion};
 
