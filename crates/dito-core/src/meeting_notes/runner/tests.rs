@@ -775,8 +775,9 @@ async fn a_saved_memo_shows_at_once_and_only_later_speech_is_written_on() {
         assert!(user.contains("新しい議題") && user.contains("保存した決定"), "{user}");
         assert!(!user.contains("保存済みの発言") && !user.contains("これも保存済み"), "{user}");
     }
+    rig.until("the new memo saved", |r| r.saved().is_some_and(|saved| saved.covered_ms == 402_000)).await;
     let saved = rig.saved().unwrap();
-    assert_eq!((saved.covered_ms, saved.span_ms), (402_000, Some((0, 402_000))));
+    assert_eq!(saved.span_ms, Some((0, 402_000)));
     assert_eq!(saved.memo.decided[0].text, "金曜に決めた");
 }
 
