@@ -108,8 +108,8 @@ mod tests {
     fn every_saved_value_has_words_and_only_the_height_is_a_number() {
         for setting in Setting::ALL {
             let value = setting.value(&Config::default());
-            let is_raw = setting_value(Lang::En, setting, &value) == value.to_string();
-            assert_eq!(is_raw, setting == Setting::HudHeightLevel, "{}", setting.name());
+            let (words, saved) = (setting_value(Lang::En, setting, &value), value.to_string());
+            assert_eq!(words == saved, setting == Setting::HudHeightLevel, "{}", setting.name());
         }
     }
 }
