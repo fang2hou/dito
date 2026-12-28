@@ -820,6 +820,7 @@ mod recording_tests {
     use super::View;
     use crate::app_shell::NavHost as _;
     use crate::dev::test_app::TestApp;
+    use crate::menubar;
     use crate::tools::{self, ToolsPage};
 
     #[test]
@@ -847,7 +848,7 @@ mod recording_tests {
             })
             .unwrap();
 
-        app.cx.update(|cx| tools::open_recording(st, cx));
+        app.cx.update(|cx| menubar::choose(menubar::recording::ID_OPEN, &st, cx));
 
         app.cx.update(|cx| {
             let tools = view.read(cx);

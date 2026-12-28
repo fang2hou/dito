@@ -11,6 +11,7 @@ const COMMON: &str = "common";
 /// The user reads all of it on the card.
 const MAX_CHARS: usize = 10_000;
 const MAX_LINES: usize = 500;
+const MAX_INDENT: usize = 12;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(super) enum Refusal {
@@ -140,10 +141,25 @@ pub(super) fn apply(cfg: &Config, change: &PromptChange) -> Option<Config> {
     })
 }
 
-/// What the card shows is what gets saved, so nothing in it may hide or reorder text.
+/// What the card shows is what gets saved, so nothing in it may hide or reorder text, and no run of blank lines or spaces
+/// may push the rest out of sight.
 fn readable_lines(text: &str) -> String {
-    let text = text.replace("\r\n", "\n");
-    text.trim_end().split('\n').map(readable).collect::<Vec<_>>().join("\n")
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.replace("\r\n", "\n").split('\n') {
+        let line = readable(line);
+        let content = line.trim_start();
+        if content.is_empty() && lines.last().is_none_or(String::is_empty) {
+            continue;
+        }
+        let mut kept: String = line[..line.len() - content.len()].chars().take(MAX_INDENT).collect();
+        let mut after_space = false;
+        kept.extend(content.trim_end().chars().filter(|c| {
+            let second = std::mem::replace(&mut after_space, c.is_whitespace()) && after_space;
+            !second
+        }));
+        lines.push(if content.is_empty() { String::new() } else { kept });
+    }
+    lines.join("\n").trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -160,8 +176,8 @@ mod tests {
         let slack = named(&prompts, PromptLanguage::Ja, "slack").unwrap();
         let text = "a\r\n- b\u{202e}c\u{200b}d\te\u{e0041}\u{fe0f}\n\n";
         let change = change(&prompts, slack, wanted(text.into(), Some(vec!["x\u{2066}\ny".into()]))).unwrap();
-        assert_eq!(change.new.instruction, "a\n- b c d e \u{fe0f}");
-        assert_eq!(change.new.samples, ["x \ny"]);
+        assert_eq!(change.new.instruction, "a\n- b c d e");
+        assert_eq!(change.new.samples, ["x\ny"]);
     }
 
     #[test]
@@ -173,7 +189,40 @@ mod tests {
         };
         let text = "\u{845b}\u{e0100}\u{57ce}\n\u{2764}\u{fe0f}\u{200d}\u{1f525}\n\u{645}\u{6cc}\u{200c}\u{62e}\n\u{1820}\u{180b}\u{1821}";
         assert_eq!(stored(text), text);
-        assert_eq!(stored("a\u{e0101}\u{e0102}\u{e0103}b\u{200c}\u{200c}\u{200d}c"), "a\u{e0101}  b\u{200c} \u{200d}c");
+        assert_eq!(stored("a\u{e0101}\u{e0102}\u{e0103}b\u{200c}\u{fe00}\u{200d}c\u{e0041}\u{e0042}d"), "abc d");
+    }
+
+    #[test]
+    fn a_change_or_an_undo_is_made_only_while_it_does_what_the_card_shows() {
+        let mut cfg = Config::default();
+        let own = PromptId { language: Lang::Ja, target: Some(AppTarget::Application("com.example.app".into())) };
+        cfg.prompts.applications.insert("com.example.app".into(), "Example".into());
+        let name = || named(&cfg.prompts, PromptLanguage::Ja, "application:com.example.app").unwrap();
+        let first = change(&cfg.prompts, name(), wanted("first".into(), None)).unwrap();
+        let changed = apply(&cfg, &first).unwrap();
+        assert_eq!(changed.prompts.text(&own).instruction, "first");
+        assert_eq!(apply(&changed, &first), None, "the old text is another one now");
+
+        let undone = undo(&changed, name()).unwrap();
+        assert_eq!(apply(&changed, &undone).unwrap().prompts.text(&own), cfg.prompts.text(&own));
+        let mut kept = changed.clone();
+        kept.agents.forget_kept_prompt(&own);
+        assert_eq!(apply(&kept, &undone), None, "the user has decided to keep the change");
+
+        cfg.prompts.applications.clear();
+        assert_eq!(apply(&cfg, &first), None, "the user has removed the app");
+    }
+
+    #[test]
+    fn no_run_of_blank_lines_or_spaces_pushes_a_text_out_of_sight() {
+        let prompts = Prompts::default();
+        let slack = named(&prompts, PromptLanguage::Ja, "slack").unwrap();
+        let list = "Rules:\n\n- one\n    - nested\n\u{3000}indented";
+        let blank =
+            format!("\n{list}{}end{}end\n{}end", "\n \t\n".repeat(200), " \u{3000}\u{a0}".repeat(500), " ".repeat(900));
+        let change = change(&prompts, slack, wanted(blank.clone(), Some(vec![blank]))).unwrap();
+        let expected = format!("{list}\n\nend end\n{}end", " ".repeat(MAX_INDENT));
+        assert_eq!((&change.new.instruction, &change.new.samples), (&expected, &vec![expected.clone()]));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The menu bar item (`design:hud/menu-bar`). It reports status, opens pages, and pauses and stops a meeting recording.
 //! It never changes settings.
 
-mod recording;
+pub mod recording;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,10 +13,10 @@ use dito_platform::hotkey::{Mods, Shortcut, tools_shortcut};
 use gpui_kit::*;
 use tokio::sync::mpsc;
 use tray_icon::menu::accelerator::Accelerator;
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem};
 use tray_icon::{MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::assets::tray_glyph;
+use crate::assets::TrayGlyph;
 use crate::services;
 use crate::settings::{self, Page};
 use crate::state::AppState;
@@ -65,8 +65,29 @@ struct Items {
     quit: Label,
 }
 
-struct Tray {
-    menu: Menu,
+/// What Dito asks of the menu. AppKit's needs the main thread, which tests do not run on.
+trait Rows {
+    fn items(&self) -> Vec<MenuItemKind>;
+    fn insert(&self, item: &dyn IsMenuItem, position: usize);
+    fn remove(&self, item: &dyn IsMenuItem);
+}
+
+impl Rows for Menu {
+    fn items(&self) -> Vec<MenuItemKind> {
+        self.items()
+    }
+
+    fn insert(&self, item: &dyn IsMenuItem, position: usize) {
+        self.insert(item, position).expect("menu");
+    }
+
+    fn remove(&self, item: &dyn IsMenuItem) {
+        self.remove(item).expect("menu");
+    }
+}
+
+struct Tray<M> {
+    menu: M,
     items: Items,
     update_visible: bool,
     tools_accelerator: Option<Accelerator>,
@@ -93,8 +114,7 @@ fn tools_accelerator(id: &str) -> Option<Accelerator> {
     accel(&shortcut.id())
 }
 
-fn build_menu() -> Tray {
-    let menu = Menu::new();
+fn fill<M: Rows>(menu: M) -> Tray<M> {
     let status = MenuItem::new("…", false, None);
     let today = MenuItem::new("…", false, None);
     // Placeholder text: refresh() sets the localized text right after build, so the user never sees these.
@@ -108,20 +128,11 @@ fn build_menu() -> Tray {
     let settings = MenuItem::with_id(ID_SETTINGS, "…", true, accel("cmd+,"));
     let quit = MenuItem::with_id(ID_QUIT, "…", true, accel("cmd+q"));
     let sep = || PredefinedMenuItem::separator();
-    menu.append_items(&[
-        &status,
-        &today,
-        &sep(),
-        &tools,
-        &history,
-        &wordbook,
-        &status_page,
-        &sep(),
-        &settings,
-        &sep(),
-        &quit,
-    ])
-    .expect("menu");
+    let rows: [&dyn IsMenuItem; 11] =
+        [&status, &today, &sep(), &tools, &history, &wordbook, &status_page, &sep(), &settings, &sep(), &quit];
+    for (position, row) in rows.into_iter().enumerate() {
+        menu.insert(row, position);
+    }
     let items = Items {
         status: Label::new(status),
         today: Label::new(today),
@@ -139,19 +150,25 @@ fn build_menu() -> Tray {
 fn build_icon(menu: &Menu) -> TrayIcon {
     TrayIconBuilder::new()
         .with_menu(Box::new(menu.clone()))
-        .with_icon_templated(tray_glyph())
+        .with_icon_templated(TrayGlyph::Waveform.icon())
         .with_tooltip("Dito")
         .build()
         .expect("tray icon")
 }
 
 /// The update item stands directly above Settings, wherever the recording group has moved that.
-fn update_position(menu: &Menu) -> usize {
+fn update_position(menu: &impl Rows) -> usize {
     menu.items().iter().position(|item| item.id() == ID_SETTINGS).expect("menu")
 }
 
 /// `chars` is the count of the day, `None` until the store has answered once.
-fn refresh(tray: &mut Tray, cfg: &Config, health: &Health, chars: Option<u64>, available_version: Option<&str>) {
+fn refresh<M: Rows>(
+    tray: &mut Tray<M>,
+    cfg: &Config,
+    health: &Health,
+    chars: Option<u64>,
+    available_version: Option<&str>,
+) {
     let lang = cfg.general.lang();
     let line = if !health.is_ok() {
         format!("● {}", lang.tr(Tr::StatusLocalStopped))
@@ -178,12 +195,14 @@ fn refresh(tray: &mut Tray, cfg: &Config, health: &Health, chars: Option<u64>, a
     match available_version {
         Some(version) => {
             tray.items.update.set(fmt::menubar_update_available(lang, version));
-            if !tray.update_visible && tray.menu.insert(&tray.items.update.item, update_position(&tray.menu)).is_ok() {
+            if !tray.update_visible {
+                tray.menu.insert(&tray.items.update.item, update_position(&tray.menu));
                 tray.update_visible = true;
             }
         }
         None => {
-            if tray.update_visible && tray.menu.remove(&tray.items.update.item).is_ok() {
+            if tray.update_visible {
+                tray.menu.remove(&tray.items.update.item);
                 tray.update_visible = false;
             }
         }
@@ -203,6 +222,23 @@ fn forward_tray_events(tx: mpsc::UnboundedSender<Input>) {
             let _ = tx.send(Input::Recount);
         }
     }));
+}
+
+pub fn choose(id: &str, st: &Arc<AppState>, cx: &mut App) {
+    let st = st.clone();
+    match id {
+        ID_TOOLS => crate::tools::open(st, cx),
+        ID_HISTORY => settings::open(st, Page::History, cx),
+        ID_WORDBOOK => settings::open(st, Page::Wordbook, cx),
+        ID_STATUS => settings::open(st, Page::Status, cx),
+        ID_UPDATE => st.updater.open_updater(),
+        ID_SETTINGS => settings::open(st, Page::General, cx),
+        ID_QUIT => cx.quit(),
+        recording::ID_OPEN => crate::tools::open_recording(st, cx),
+        recording::ID_PAUSE => st.transcription.toggle_pause(),
+        recording::ID_STOP => st.transcription.stop(),
+        _ => {}
+    }
 }
 
 fn today_start() -> i64 {
@@ -238,7 +274,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
     // The toolkit settles on its own channel at the first event it sends without a handler, so the handlers go in
     // before the icon exists.
     forward_tray_events(tx.clone());
-    let mut tray = build_menu();
+    let mut tray = fill(Menu::new());
     recording::run(st.clone(), build_icon(&tray.menu), tray.menu.clone(), cx);
     announce_new_days(tx, cx);
     let mut config = st.cfg.subscribe();
@@ -266,22 +302,7 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
                 biased;
                 Some(input) = inputs.recv() => match input {
                     Input::Recount => recount = true,
-                    Input::Chosen(id) => {
-                        let st2 = st.clone();
-                        cx.update(|cx| match id.as_str() {
-                            ID_TOOLS => crate::tools::open(st2, cx),
-                            ID_HISTORY => settings::open(st2, Page::History, cx),
-                            ID_WORDBOOK => settings::open(st2, Page::Wordbook, cx),
-                            ID_STATUS => settings::open(st2, Page::Status, cx),
-                            ID_UPDATE => st2.updater.open_updater(),
-                            ID_SETTINGS => settings::open(st2, Page::General, cx),
-                            ID_QUIT => cx.quit(),
-                            recording::ID_OPEN => crate::tools::open_recording(st2, cx),
-                            recording::ID_PAUSE => st2.transcription.toggle_pause(),
-                            recording::ID_STOP => st2.transcription.stop(),
-                            _ => {}
-                        });
-                    }
+                    Input::Chosen(id) => cx.update(|cx| choose(&id, &st, cx)),
                 },
                 Ok(()) = config.changed() => {}
                 Ok(()) = updater.changed() => {}
@@ -293,3 +314,6 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
     })
     .detach();
 }
+
+#[cfg(test)]
+mod tests;
