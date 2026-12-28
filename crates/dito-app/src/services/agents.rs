@@ -1,20 +1,17 @@
-use dito_agent::{Permission as Answer, Permissions};
+use dito_agent::Permissions;
 use dito_core::agents::PermissionStates;
-use dito_platform::{Permission, Status, permissions};
+use dito_platform::Permission;
+
+use super::permission_answer;
 
 pub struct MacPermissions;
 
 impl PermissionStates for MacPermissions {
     fn current(&self) -> Permissions {
-        let answer = |permission| match permissions::status(permission) {
-            Status::Granted => Answer::Granted,
-            Status::Denied => Answer::Denied,
-            Status::NotDetermined => Answer::NotDetermined,
-        };
         Permissions {
-            microphone: answer(Permission::Microphone),
-            accessibility: answer(Permission::Accessibility),
-            system_audio: answer(Permission::SystemAudio),
+            microphone: permission_answer(Permission::Microphone),
+            accessibility: permission_answer(Permission::Accessibility),
+            system_audio: permission_answer(Permission::SystemAudio),
         }
     }
 }
