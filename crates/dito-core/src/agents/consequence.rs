@@ -9,11 +9,26 @@ use crate::i18n::{Lang, Tr, fmt};
 /// A place the user's content goes to, or a check that is dropped. One line on the card each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Consequence {
-    SendsText { host: String },
-    SendsTextAndCursorText { host: String },
-    SendsCursorText { host: String },
-    SendsWords { host: String },
-    SendsMeeting { host: String },
+    SendsText {
+        host: String,
+    },
+    SendsTextAndCursorText {
+        host: String,
+    },
+    SendsCursorText {
+        host: String,
+    },
+    SendsWords {
+        host: String,
+    },
+    /// What is said in meetings, while they run.
+    SendsMeetings {
+        host: String,
+    },
+    /// Their opening text, for a title.
+    SendsMeetingOpening {
+        host: String,
+    },
     PassesClipboard,
     ReadsBack,
     DropsReplaceCheck,
@@ -27,7 +42,8 @@ impl Consequence {
             Self::SendsTextAndCursorText { host } => fmt::agent_confirm_sends_text_and_cursor_text(lang, host),
             Self::SendsCursorText { host } => fmt::agent_confirm_sends_cursor_text(lang, host),
             Self::SendsWords { host } => fmt::agent_confirm_sends_words(lang, host),
-            Self::SendsMeeting { host } => fmt::agent_confirm_sends_meeting(lang, host),
+            Self::SendsMeetings { host } => fmt::agent_confirm_sends_meeting_text(lang, host),
+            Self::SendsMeetingOpening { host } => fmt::agent_confirm_sends_meeting(lang, host),
             Self::PassesClipboard => lang.tr(Tr::AgentConfirmPassesClipboard).to_owned(),
             Self::ReadsBack => lang.tr(Tr::AgentConfirmReadsBack).to_owned(),
             Self::DropsReplaceCheck => lang.tr(Tr::AgentConfirmDropsReplaceCheck).to_owned(),
@@ -37,7 +53,7 @@ impl Consequence {
 }
 
 /// Compares whole configurations, so a switch that starts others names them too: polishing sends the text near the
-/// cursor, the wordbook's words and the text for meeting titles, each when its own switch is on.
+/// cursor and the wordbook's words, each when its own switch is on, and the text of meetings.
 pub(super) fn consequences(before: &Config, after: &Config) -> Vec<Consequence> {
     let turned_on = |on: fn(&Config) -> bool| on(after) && !on(before);
     let turned_off = |on: fn(&Config) -> bool| on(before) && !on(after);
@@ -56,8 +72,10 @@ pub(super) fn consequences(before: &Config, after: &Config) -> Vec<Consequence> 
         if starts(|cfg| cfg.wordbook_for_polish) {
             found.push(Consequence::SendsWords { host: host() });
         }
-        if starts(|cfg| cfg.transcription.auto_title) {
-            found.push(Consequence::SendsMeeting { host: host() });
+        if polish {
+            found.push(Consequence::SendsMeetings { host: host() });
+        } else if turned_on(|cfg| cfg.transcription.auto_title) {
+            found.push(Consequence::SendsMeetingOpening { host: host() });
         }
     }
     if turned_on(|cfg| cfg.general.insert_method == InsertMethod::Paste) {
@@ -75,7 +93,8 @@ pub(super) fn consequences(before: &Config, after: &Config) -> Vec<Consequence> 
     found
 }
 
-/// The name of a configuration without a usable address stands in for its server.
+/// The name of a configuration without a usable address stands in for its server, and the word for the cloud when the
+/// selected configuration is gone.
 fn text_model_host(cfg: &Config) -> String {
     let host = cfg.text_model.active_text().and_then(|active| match &active.target {
         CloudTextTarget::Bedrock { region, .. } => {
@@ -86,8 +105,9 @@ fn text_model_host(cfg: &Config) -> String {
         }
     });
     host.unwrap_or_else(|| {
-        let configurations = cfg.text_model.text_configurations(cfg.general.lang());
-        configurations.active().map(|active| active.name.clone()).unwrap_or_default()
+        let lang = cfg.general.lang();
+        let name = cfg.text_model.text_configurations(lang).active().map(|active| active.name.trim().to_owned());
+        name.filter(|name| !name.is_empty()).unwrap_or_else(|| lang.tr(Tr::ModelsProvider).to_owned())
     })
 }
 
@@ -120,7 +140,8 @@ mod tests {
     fn turning_polishing_on_names_everything_it_starts_to_send_and_the_whole_host() {
         let host = || HOST.to_owned();
         let mut cfg = cloud();
-        assert_eq!(after(&cfg, |c| c.polish.enabled = true), [Consequence::SendsText { host: host() }]);
+        let text = [Consequence::SendsText { host: host() }, Consequence::SendsMeetings { host: host() }];
+        assert_eq!(after(&cfg, |c| c.polish.enabled = true), text);
 
         cfg.wordbook_for_polish = true;
         cfg.transcription.auto_title = true;
@@ -130,8 +151,9 @@ mod tests {
             [
                 Consequence::SendsTextAndCursorText { host: host() },
                 Consequence::SendsWords { host: host() },
-                Consequence::SendsMeeting { host: host() },
-            ]
+                Consequence::SendsMeetings { host: host() },
+            ],
+            "the titles send nothing that the meetings do not send"
         );
         cfg.text_model.source = Source::Local;
         assert!(after(&cfg, |c| c.polish.enabled = true).is_empty(), "a local model sends nothing");
@@ -144,7 +166,10 @@ mod tests {
         let sends_cursor_text = [Consequence::SendsCursorText { host: host() }];
         assert_eq!(after(&cfg, |c| c.general.cursor_text_to_cloud = true), sends_cursor_text);
         assert_eq!(after(&cfg, |c| c.wordbook_for_polish = true), [Consequence::SendsWords { host: host() }]);
-        assert_eq!(after(&cfg, |c| c.transcription.auto_title = true), [Consequence::SendsMeeting { host: host() }]);
+        assert_eq!(
+            after(&cfg, |c| c.transcription.auto_title = true),
+            [Consequence::SendsMeetingOpening { host: host() }]
+        );
         assert_eq!(after(&cfg, |c| c.general.insert_method = InsertMethod::Paste), [Consequence::PassesClipboard]);
         assert_eq!(after(&cfg, |c| c.general.auto_check_updates = false), [Consequence::DropsUpdateCheck]);
 
@@ -163,5 +188,7 @@ mod tests {
         cfg.text_model.text_configurations_mut(Lang::Ja).select("compat");
         let name = cfg.text_model.text_configurations(Lang::Ja).active().unwrap().name.clone();
         assert_eq!(text_model_host(&cfg), name, "no address was entered yet");
+        cfg.text_model.text_configurations_mut(Lang::Ja).selected = "removed".into();
+        assert!(!text_model_host(&cfg).is_empty());
     }
 }

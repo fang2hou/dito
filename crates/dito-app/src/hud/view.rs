@@ -106,6 +106,8 @@ pub struct HudView {
     /// The command windows' fields and hit regions, created with the first one.
     command: Option<command::CommandUi>,
     card: agent_card::CardUi,
+    /// How much taller the window is than what a dictation or a command needs, for the card.
+    headroom: f32,
     #[cfg(feature = "screenshots")]
     preview_kind: Option<RunKind>,
     #[cfg(feature = "screenshots")]
@@ -116,7 +118,7 @@ pub struct HudView {
 }
 
 impl HudView {
-    pub fn new(st: Arc<AppState>, cx: &mut Context<Self>) -> Self {
+    pub fn new(st: Arc<AppState>, headroom: f32, cx: &mut Context<Self>) -> Self {
         services::watch_config(&st, cx);
         let mut rx = st.dictation.hud();
         let initial = rx.borrow_and_update().clone();
@@ -127,7 +129,7 @@ impl HudView {
         let mut card = st.confirmations.card();
         let open_card = card.borrow_and_update().clone();
         ui::observe(card, cx, Self::set_card);
-        let mut view = Self { recording_started, ..Self::idle(st, initial) };
+        let mut view = Self { recording_started, headroom, ..Self::idle(st, initial) };
         view.start_processing(Fill::default());
         view.set_card(open_card, cx);
         view
@@ -167,6 +169,7 @@ impl HudView {
             countdown_tick: None,
             command: None,
             card: agent_card::CardUi::default(),
+            headroom: 0.,
             #[cfg(feature = "screenshots")]
             preview_kind: None,
             #[cfg(feature = "screenshots")]
@@ -229,6 +232,7 @@ impl HudView {
             frame_clock_armed: self.frame_clock_armed,
             command: self.command.take(),
             card: std::mem::take(&mut self.card),
+            headroom: self.headroom,
             ..Self::idle(self.st.clone(), state)
         };
         self.start_processing(Fill::default());
@@ -293,6 +297,7 @@ impl HudView {
             return self.card.over(x, y);
         }
         let width = self.width();
+        let from_top = y - self.headroom;
         let cfg = self.st.cfg.get();
         let under_card = self.card.is_open();
         let beside = hit::Beside {
@@ -300,7 +305,7 @@ impl HudView {
             stop_width: buttons::stop_width(cfg.general.lang()),
             under_card,
         };
-        let in_zone = hit::pointer_hit(&self.state, width, beside, self.hover_zone, x, y).in_zone;
+        let in_zone = hit::pointer_hit(&self.state, width, beside, self.hover_zone, x, from_top).in_zone;
         if in_zone != self.pointer_in_zone {
             self.pointer_in_zone = in_zone;
             if matches!(self.state, HudState::Error { .. } | HudState::NotRecognized) {
@@ -308,7 +313,7 @@ impl HudView {
             }
             self.zone_hover(in_zone, cx);
         }
-        let pointer = hit::pointer_hit(&self.state, width, beside, self.hover_zone, x, y);
+        let pointer = hit::pointer_hit(&self.state, width, beside, self.hover_zone, x, from_top);
         if self.hover_btn != pointer.button {
             self.hover_btn = pointer.button;
             cx.notify();
@@ -411,8 +416,11 @@ impl HudView {
             .map(|s| (s, true))
             .or_else(|| (self.elapsed() < LABEL_FADE_S).then_some(self.countdown_exit).flatten().map(|s| (s, false)));
         let mut root = div()
-            .size_full()
-            .relative()
+            .absolute()
+            .bottom_0()
+            .left_0()
+            .w_full()
+            .h(px(layout::CONTENT_H))
             .flex()
             .flex_col()
             .justify_end()
@@ -420,9 +428,7 @@ impl HudView {
             .pb(px(layout::BOTTOM_INSET + WIN_PAD))
             .pl(px(WIN_PAD))
             .pr(px(WIN_PAD))
-            .gap(px(layout::ZONE_GAP))
-            .text_color(p.text)
-            .font_family(ui::ui_fonts().primary);
+            .gap(px(layout::ZONE_GAP));
         // The notice has no buttons, so its reason stays above the capsule (the reason spring only moves in an error).
         let reason = match self.state {
             HudState::NotRecognized => Some(lang.tr(Tr::HudNotRecognizedReason)),
@@ -445,7 +451,12 @@ impl HudView {
         if let Some((seconds, active)) = countdown {
             root = root.child(self.countdown(&p, seconds, active));
         }
-        root = root.children(self.card_layer(&p, lang, cx));
-        root
+        div()
+            .size_full()
+            .relative()
+            .text_color(p.text)
+            .font_family(ui::ui_fonts().primary)
+            .child(root)
+            .children(self.card_layer(&p, lang, cx))
     }
 }

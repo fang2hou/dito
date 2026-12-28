@@ -19,8 +19,8 @@ use super::hud_follow::{
 /// Moves smaller than this are not worth a window server round trip.
 const MIN_MOVE: f64 = 0.001;
 
-/// The command windows above the capsule need this much of the window, from its bottom edge, on the screen. The rest of
-/// the window is for the confirmation card, which is only as tall as the screen allows.
+/// The command windows above the capsule need this much of the window, from its bottom edge, on the screen. A window
+/// with a confirmation card is taller, but the card is only as tall as the screen allows.
 const COMMAND_ROOM: f64 = 428.;
 
 /// The pointer in the HUD view's coordinates (origin top left), even while the window ignores mouse events.
@@ -283,6 +283,11 @@ impl<'a> HudNativeWindow<'a> {
         let y = target.y.clamp(visible.origin.y, visible.origin.y + (visible.size.height - 33.).max(0.)) - 45.;
         ((frame.origin.x - x).abs() > MIN_MOVE || (frame.origin.y - y).abs() > MIN_MOVE)
             .then(|| HudWindowMove(window, NSPoint::new(x, y)))
+    }
+
+    /// The window's lower left corner in AppKit's global coordinates.
+    pub fn origin(&self) -> Option<(f64, f64)> {
+        self.window().map(|window| window.frame().origin).map(|origin| (origin.x, origin.y))
     }
 
     /// From `bottom` points above the window's bottom edge to the menu bar.

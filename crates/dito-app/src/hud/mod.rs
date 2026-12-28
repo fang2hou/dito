@@ -33,6 +33,8 @@ pub(crate) use view::POP_MS;
 #[cfg(feature = "screenshots")]
 pub use view::{HudView, PreviewHover};
 #[cfg(feature = "screenshots")]
+pub use window::CARD_HEADROOM;
+#[cfg(feature = "screenshots")]
 pub(crate) use window::live_window;
 pub(crate) use window::native_window;
 #[cfg(feature = "screenshots")]

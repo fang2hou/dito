@@ -1,21 +1,24 @@
 use std::time::Duration;
 
-use dito_core::agents::{Change, NotChanged, Request, Setting, SettingChange};
-use dito_core::config::{Config, InsertMethod};
+use dito_core::agents::{Change, NotChanged, PromptChange, PromptName, Request, Setting, SettingChange};
+use dito_core::config::{Config, DisplayLanguage, InsertMethod, RecordMode, Source};
 use dito_core::controller::{Command, HudState};
+use dito_core::i18n::Lang;
+use dito_core::prompts::{AppRules, PromptId};
 use gpui_kit::{
-    AnyWindowHandle, Bounds, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
+    AnyWindowHandle, Bounds, Context, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
 };
 use serde_json::json;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{CARD_PAD, CLICKS_IGNORED, HudView};
+use super::super::layout::CAPSULE_TOP;
+use super::{CARD_MIN_H, CARD_PAD, CLICKS_IGNORED, HudView, PROMPT_MIN_H, ROOM_FOR_ALL};
 use crate::dev::test_app::{TestApp, wait_until};
-use crate::hud::{self, px};
+use crate::hud::{self, CARD_HEADROOM, px};
 use crate::services;
-use crate::ui::{CONTROL_H, Root};
+use crate::ui::{self, CONTROL_H, Root};
 
 type Call = JoinHandle<Result<(), NotChanged>>;
 
@@ -51,10 +54,77 @@ impl Rig {
             (cfg.general.insert_method == InsertMethod::KeyInput).then_some(next)
         };
         let request = Request { agent: "test-agent".into(), change: Change::Settings(changes), apply: Box::new(apply) };
-        let confirmations = self.app.st.confirmations.clone();
-        let call = self.app.rt().spawn(async move { confirmations.ask(request, CancellationToken::new()).await });
+        let call = self.request(request, CancellationToken::new());
         self.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());
         call
+    }
+
+    fn request(&self, request: Request, cancelled: CancellationToken) -> Call {
+        let confirmations = self.app.st.confirmations.clone();
+        self.app.rt().spawn(async move { confirmations.ask(request, cancelled).await })
+    }
+
+    /// An agent asks for another text of the common rules.
+    fn ask_for_text(&mut self, undo: bool, old: &str, new: &str) -> Call {
+        let rules = |text: &str| AppRules { instruction: text.to_owned(), samples: Vec::new() };
+        let prompt = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
+        let change = PromptChange { prompt, undo, old: rules(old), new: rules(new) };
+        let apply = |cfg: &Config| Some(cfg.clone());
+        let request = Request { agent: "test-agent".into(), change: Change::Prompt(change), apply: Box::new(apply) };
+        let call = self.request(request, CancellationToken::new());
+        self.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());
+        self.settle();
+        call
+    }
+
+    /// Draws the frames a card needs to measure its lines and to bring the first change into view.
+    fn settle(&mut self) {
+        for _ in 0..3 {
+            self.update_view(|_, cx| cx.notify());
+        }
+    }
+
+    /// The rows of the text that are fully in view, and how many lines the card says are below.
+    fn rows_in_view(&self) -> (Vec<usize>, usize) {
+        let view = self.view();
+        self.app.cx.update(|cx| {
+            let card = &view.read(cx).card;
+            let (scroll, moved) = (&card.scroll, card.scroll.offset().y);
+            let seen = scroll.bounds();
+            let shown = |ix: &usize| {
+                let row = scroll.bounds_for_item(*ix).unwrap();
+                row.top() + moved >= seen.top() - px(0.5) && row.bottom() + moved <= seen.bottom() + px(0.5)
+            };
+            ((0..scroll.children_count()).filter(shown).collect(), card.lines_below())
+        })
+    }
+
+    fn scroll(&mut self, by: f32) {
+        let card = self.card_bounds().unwrap();
+        let position = point(card.center().x, card.bottom() - px(120.));
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-by)));
+        self.send(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }));
+        self.settle();
+    }
+
+    fn dictate(&mut self) {
+        self.app.st.dictation.send(Command::KeyDown);
+        self.until("the capsule is drawn", |rig| {
+            rig.window().is_some() && {
+                let view = rig.view();
+                rig.app.cx.update(|cx| view.read(cx).state != HudState::Hidden)
+            }
+        });
+    }
+
+    fn window_height(&self) -> Pixels {
+        self.window().unwrap().update(&mut self.app.cx.clone(), |_, window, _| window.bounds().size.height).unwrap()
+    }
+
+    fn update_view(&mut self, change: impl FnOnce(&mut HudView, &mut Context<HudView>)) {
+        let view = self.view();
+        self.app.cx.update(|cx| view.update(cx, change));
+        self.app.cx.run_until_parked();
     }
 
     fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
@@ -124,6 +194,12 @@ impl Rig {
         let down = KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
         self.send(PlatformInput::KeyDown(down));
         self.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }));
+    }
+
+    fn lights_up(&mut self, id: &'static str, position: Point<Pixels>) -> bool {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+        let view = self.view();
+        self.app.cx.update(|cx| ui::is_hovered_in(&view.read(cx).motion.handle(), &id.into()))
     }
 
     /// What the pointer poll tells the native window: whether a click at this point stays in the HUD.
@@ -207,26 +283,20 @@ fn only_the_card_itself_catches_clicks_also_during_a_dictation() {
     assert!(rig.catches(card.center()));
     assert!(!rig.catches(above) && !rig.catches(below));
 
-    rig.app.st.dictation.send(Command::KeyDown);
-    rig.until("the capsule is drawn", |rig| {
-        let view = rig.view();
-        rig.app.cx.update(|cx| view.read(cx).state != HudState::Hidden)
-    });
+    rig.dictate();
     assert_eq!(rig.card_bounds(), Some(card), "a dictation moves the card");
     assert!(rig.catches(card.center()));
     assert!(!rig.catches(above));
 }
 
 #[test]
-fn only_the_changes_scroll_when_the_screen_is_too_low() {
-    const ROOM: f32 = 280.;
+fn the_buttons_stay_while_the_rest_scrolls_on_a_low_screen() {
+    const ROOM: f32 = 300.;
     let mut rig = Rig::new();
     let call = rig.ask_for(vec![paste_change(); 3]);
     let full = rig.card_bounds().unwrap();
     assert!(full.size.height > px(ROOM));
-    let view = rig.view();
-    rig.app.cx.update(|cx| view.update(cx, |view, cx| view.set_card_room(ROOM, cx)));
-    rig.app.cx.run_until_parked();
+    rig.update_view(|view, cx| view.card_stands(Some(ROOM), cx));
     let low = rig.card_bounds().unwrap();
     assert!(low.size.height <= px(ROOM));
     assert_eq!(low.bottom(), full.bottom());
@@ -234,6 +304,7 @@ fn only_the_changes_scroll_when_the_screen_is_too_low() {
     let position = point(low.center().x, low.top() + px(120.));
     let delta = ScrollDelta::Pixels(point(px(0.), px(-40.)));
     rig.send(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }));
+    let view = rig.view();
     assert_eq!(rig.app.cx.update(|cx| view.read(cx).card.scroll.offset().y), px(-40.));
 
     rig.present_a_frame();
@@ -241,4 +312,181 @@ fn only_the_changes_scroll_when_the_screen_is_too_low() {
     let allow = rig.button(true);
     rig.click(allow);
     assert_eq!(rig.answer(call), Ok(()), "the buttons stay where they were");
+}
+
+#[test]
+fn the_wait_starts_again_for_a_card_that_moved_or_is_a_new_one() {
+    let mut rig = Rig::new();
+    let first = rig.ask();
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    rig.update_view(|view, _| view.card_moved());
+    let allow = rig.button(true);
+    rig.click(allow);
+    rig.present_a_frame();
+    rig.click(allow);
+    assert!(!first.is_finished(), "the user has not seen the card here yet");
+    rig.pass(CLICKS_IGNORED);
+
+    rig.update_view(|view, cx| {
+        let next = view.card.card.clone().map(|card| super::Card { id: card.id + 1, ..card });
+        view.set_card(next, cx);
+        view.card_stands(None, cx);
+    });
+    rig.present_a_frame();
+    rig.press(allow);
+    let view = rig.view();
+    assert!(!rig.app.cx.update(|cx| view.read(cx).card.pressed), "nor the card that took its place");
+}
+
+#[test]
+fn the_second_click_of_a_double_click_stays_in_the_card() {
+    let mut rig = Rig::new();
+    let call = rig.ask();
+    rig.present_a_frame();
+    rig.pass(CLICKS_IGNORED);
+    let allow = rig.button(true);
+    rig.click(allow);
+    assert_eq!(rig.answer(call), Ok(()));
+    let view = rig.view();
+    let settled = |cx: &gpui_kit::App| {
+        let card = &view.read(cx).card;
+        card.card.as_ref().is_some_and(|card| !matches!(card.phase, super::Phase::Asking { .. })) && card.fade() >= 1.
+    };
+    rig.until("the outcome stands alone", |rig| {
+        rig.present_a_frame();
+        rig.app.cx.update(|cx| settled(cx))
+    });
+    assert!(rig.catches(allow));
+}
+
+/// The longest texts there are: everything polishing starts to send, with a long server name.
+#[test]
+fn the_change_and_the_buttons_fit_in_every_language_and_a_card_without_room_does_not_open() {
+    const HOST: &str = "inference-gateway.ap-northeast-1.models.example.net";
+    const TWO_LINES: f32 = 42.;
+    let mut rig = Rig::new();
+    services::save_config(&rig.app.st, |cfg| {
+        cfg.text_model.source = Source::Provider;
+        let configurations = cfg.text_model.text_configurations_mut(Lang::Ja);
+        configurations.select("compat");
+        *configurations.active_mut().unwrap().target.address_mut() = format!("https://{HOST}/v1");
+        cfg.polish.enabled = false;
+        cfg.wordbook_for_polish = true;
+        cfg.general.cursor_text_to_cloud = true;
+    });
+    let change = SettingChange { setting: Setting::Polish, old: json!(false), new: json!(true) };
+    let apply = |cfg: &Config| {
+        let mut next = cfg.clone();
+        next.polish.enabled = true;
+        (!cfg.polish.enabled).then_some(next)
+    };
+    let request = Request { agent: "W".repeat(32), change: Change::Settings(vec![change]), apply: Box::new(apply) };
+    let call = rig.request(request, CancellationToken::new());
+    rig.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());
+    for language in [
+        DisplayLanguage::Ja,
+        DisplayLanguage::En,
+        DisplayLanguage::Zh,
+        DisplayLanguage::ZhHant,
+        DisplayLanguage::Ko,
+        DisplayLanguage::Mn,
+        DisplayLanguage::Fr,
+    ] {
+        services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
+        for room in [CARD_MIN_H, 328., ROOM_FOR_ALL - 1., ROOM_FOR_ALL] {
+            rig.update_view(|view, cx| view.card_stands(Some(room), cx));
+            rig.update_view(|_, cx| cx.notify());
+            let place = format!("{language:?} in {room} pt");
+            let card = rig.card_bounds().unwrap();
+            assert!(card.size.height <= px(room), "{place}: the card is {:?} high", card.size.height);
+            let view = rig.view();
+            let list = rig.app.cx.update(|cx| view.read(cx).card.scroll.bounds().size.height);
+            assert!(list >= px(TWO_LINES), "{place}: the list has {list:?}");
+            let row = card.bottom() - px(CARD_PAD + CONTROL_H);
+            for (y, lit) in [(row - px(4.), false), (row + px(3.), true), (row + px(CONTROL_H - 3.), true)] {
+                assert_eq!(rig.lights_up("agent-card-allow", point(rig.button(true).x, y)), lit, "{place}: the button");
+            }
+        }
+    }
+    rig.update_view(|view, cx| view.card_stands(Some(CARD_MIN_H - 1.), cx));
+    assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
+}
+
+#[test]
+fn every_line_of_a_prompt_can_be_reached_and_the_card_counts_those_below() {
+    const LINES: usize = 60;
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..LINES).map(|line| format!("line {line}")).collect();
+    let _call = rig.ask_for_text(false, "", &text.join("\n"));
+    let (rows, below) = rig.rows_in_view();
+    assert_eq!(rows.first(), Some(&0));
+    assert!(rows.len() > 10);
+    assert_eq!(rows.len() + below, LINES);
+
+    rig.scroll(200.);
+    let (rows, below) = rig.rows_in_view();
+    assert_eq!(rows.last().unwrap() + 1 + below, LINES);
+
+    rig.scroll(5000.);
+    let (rows, below) = rig.rows_in_view();
+    assert_eq!((rows.last(), below), (Some(&(LINES - 1)), 0));
+}
+
+#[test]
+fn a_prompt_opens_at_its_first_change() {
+    let mut rig = Rig::new();
+    let long = "This line stays as it is. ".repeat(80);
+    let _call = rig.ask_for_text(false, &long, &format!("{long}\nadded by the agent\nand this"));
+    let view = rig.view();
+    let (moved, drawn) = rig.app.cx.update(|cx| {
+        let card = &view.read(cx).card;
+        (card.scroll.offset().y, card.drawn)
+    });
+    assert!(moved < px(0.) && drawn);
+    assert_eq!(rig.rows_in_view(), (vec![1, 2], 0));
+}
+
+#[test]
+fn two_lines_of_a_prompt_show_in_the_least_room_and_with_less_no_card_opens() {
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..9).map(|line| format!("line {line}")).collect();
+    let call = rig.ask_for_text(true, &text.join("\n"), "the user's own text");
+    for language in [DisplayLanguage::Ja, DisplayLanguage::Mn, DisplayLanguage::Fr] {
+        services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
+        rig.update_view(|view, cx| view.card_stands(Some(PROMPT_MIN_H), cx));
+        rig.settle();
+        assert!(rig.card_bounds().unwrap().size.height <= px(PROMPT_MIN_H));
+        let (rows, below) = rig.rows_in_view();
+        assert!(rows.len() >= 2, "{language:?}: only {rows:?} of the lines show");
+        assert_eq!(rows.len() + below, 10);
+    }
+    rig.update_view(|view, cx| view.card_stands(Some(PROMPT_MIN_H - 1.), cx));
+    assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
+}
+
+#[test]
+fn the_window_is_taller_only_for_a_card_and_the_controls_stay_in_place() {
+    let mut rig = Rig::new();
+    let _call = rig.ask();
+    let tall = rig.window_height();
+    rig.dictate();
+    let listening = |view: &mut HudView, _: &mut Context<HudView>| {
+        view.state = HudState::Listening { mode: RecordMode::Toggle };
+        view.hover_zone = true;
+    };
+    rig.update_view(listening);
+    let center = rig.card_bounds().unwrap().center().x;
+    // In the gap between the card and the capsule, where the language row would be, and on the Finish button.
+    let row = point(center, px(CAPSULE_TOP + CARD_HEADROOM - 8.));
+    let finish = point(center + px(35.), px(CAPSULE_TOP + CARD_HEADROOM + 16.));
+    assert!(!rig.catches(row), "the language row is not there under a card");
+    assert!(rig.catches(finish));
+
+    let mut rig = Rig::new();
+    rig.dictate();
+    assert_eq!(tall - rig.window_height(), px(CARD_HEADROOM));
+    rig.update_view(listening);
+    assert!(rig.catches(point(row.x, row.y - px(CARD_HEADROOM))));
+    assert!(rig.catches(point(finish.x, finish.y - px(CARD_HEADROOM))));
 }

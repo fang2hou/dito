@@ -119,6 +119,7 @@ mod tests {
     fn a_name_is_one_short_line_without_characters_that_hide_or_reorder_text() {
         assert_eq!(shown_name("claude-code"), "claude-code");
         assert_eq!(shown_name("a\nb\u{202e}c\u{200b}d\u{2028}e\u{7}"), "a b c d e");
+        assert_eq!(shown_name("\u{3164}\u{200b} \u{e0100}"), "", "a name nobody can see is no name");
         assert_eq!(shown_name(&"名".repeat(40)).chars().count(), 32);
     }
 }

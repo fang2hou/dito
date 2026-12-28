@@ -19,12 +19,15 @@ use super::px;
 use super::view::{CARD_BOTTOM, HudView, KeyStep};
 
 /// The window is fixed in size. It is bottom anchored, so the capsule keeps its screen position; the room above it
-/// (630 pt from the window's top to the capsule) holds the tallest confirmation card (600 pt), and the width holds the
-/// widest window (320 pt) with its shadow.
+/// (350 pt from the window's top to the capsule) holds the command windows, their action buttons and a tooltip, and
+/// the width holds the widest window (320 pt) with its shadow.
 pub const WIN_W: f32 = 340.0;
-pub const WIN_H: f32 = 688.0;
+pub const WIN_H: f32 = 408.0;
 pub const WIN_PAD: f32 = 10.0;
 
+/// A window that opens for a confirmation card is this much taller, which holds the tallest one (600 pt). Every other
+/// window stays low, because macOS treats it as one block: on a screen above it, and while something is dragged over it.
+pub const CARD_HEADROOM: f32 = 280.;
 /// The confirmation card ends this far below the menu bar.
 const MENU_BAR_GAP: f32 = 12.;
 
@@ -34,6 +37,7 @@ const FRONT_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
 struct HudWindow {
     window: AnyWindowHandle,
+    headroom: f32,
     /// Held while the HUD is on screen (dropped when the window closes): keeps macOS from App-Napping this background
     /// app mid-dictation, which throttled the HUD's frame commits.
     _nap: NapGuard,
@@ -43,7 +47,7 @@ struct HudWindow {
 
 impl Global for HudWindow {}
 
-fn window_options(st: &AppState, cx: &mut App) -> Option<WindowOptions> {
+fn window_options(st: &AppState, headroom: f32, cx: &mut App) -> Option<WindowOptions> {
     let anchor = crate::onboarding::try_anchor(cx);
     tracing::debug!(?anchor, "opening HUD at its active target");
     let display = anchor
@@ -56,7 +60,7 @@ fn window_options(st: &AppState, cx: &mut App) -> Option<WindowOptions> {
     // WIN_PAD reserves space around the content, so the controls are not clipped at the window edge. The extra 30 pt
     // below the capsule reserves the countdown; shifting the window down by the same amount keeps the capsule at its
     // existing screen position.
-    let (ww, wh) = (WIN_W + 2. * WIN_PAD, WIN_H + 2. * WIN_PAD);
+    let (ww, wh) = (WIN_W + 2. * WIN_PAD, WIN_H + 2. * WIN_PAD + headroom);
     let origin = anchor.map(|p| point(p.x - px(ww / 2.), p.y - px(wh - 45.))).unwrap_or_else(|| {
         point(
             screen.origin.x + (screen.size.width - px(ww)) / 2.,
@@ -80,18 +84,20 @@ fn window_options(st: &AppState, cx: &mut App) -> Option<WindowOptions> {
     })
 }
 
-fn open_window(st: Arc<AppState>, cx: &mut App) {
-    if cx.has_global::<HudWindow>() {
+fn open_window(st: Arc<AppState>, headroom: f32, cx: &mut App) {
+    if cx.try_global::<HudWindow>().is_some_and(|open| open.headroom >= headroom) {
         return;
     }
-    let Some(opts) = window_options(&st, cx) else { return };
+    // A card only comes up without a dictation, so a window without room for it shows nothing.
+    close_window(cx);
+    let Some(opts) = window_options(&st, headroom, cx) else { return };
     let settings = st.clone();
     let mut view_slot = None;
     // Its text fields need a `Root`, like every window with inputs; transparent so only the HUD's own surfaces show.
     match cx.open_window(opts, |window, cx| {
         configure_native_window(window);
         crate::theme::repaint_with_system(window);
-        let view = cx.new(|cx| HudView::new(st, cx));
+        let view = cx.new(|cx| HudView::new(st, headroom, cx));
         view_slot = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx).bg(ui::transparent()))
     }) {
@@ -100,6 +106,7 @@ fn open_window(st: Arc<AppState>, cx: &mut App) {
             let placement = spawn_placement_loop(handle, view, settings, cx);
             cx.set_global(HudWindow {
                 window: handle.into(),
+                headroom,
                 _nap: NapGuard::new("dictation-hud"),
                 _placement: placement,
             });
@@ -152,6 +159,7 @@ fn spawn_placement_loop(
 struct Placement {
     applied: Option<(HudPosition, i32)>,
     follow: HudFollowState,
+    origin: Option<(f64, f64)>,
     /// What the hotkey tap was last told about composing text in a field.
     composing: bool,
 }
@@ -171,7 +179,10 @@ impl Placement {
             self.composing = composing;
             settings.hotkeys.set_escape_to_ime(composing);
         }
-        let Some(native) = native_window(window) else { return (None, None, fallback) };
+        let Some(native) = native_window(window) else {
+            view.card_stands(None, cx);
+            return (None, None, fallback);
+        };
         let cfg = settings.cfg.get();
         let clearance = cfg.general.hud_clearance();
         let current = (cfg.general.hud_position, clearance);
@@ -189,7 +200,7 @@ impl Placement {
         if !pointer.button_down {
             native.set_click_through(!interactive);
         }
-        let anchor = crate::onboarding::try_anchor(cx);
+        let anchor = crate::onboarding::try_anchor(cx).filter(|_| !view.card_is_open());
         let movement = if let Some(anchor) = anchor {
             self.follow = HudFollowState::default();
             native.anchor_capsule(f32::from(anchor.x), f32::from(anchor.y))
@@ -199,20 +210,22 @@ impl Placement {
                 HudPosition::Centered if pointer.button_down => None,
                 HudPosition::Centered => native.center_above_dock(clearance),
                 HudPosition::Pointer => {
-                    let card_top = view.card_top();
                     // The user has to reach the card's buttons, so it stays where it came up.
-                    let card_stands = card_top.is_some() && self.follow.placed();
+                    let card_stands = view.card_is_open() && self.follow.placed();
                     let contact = if interactive || pointer.button_down || card_stands {
                         PointerContact::OnControls
                     } else {
                         PointerContact::Away
                     };
-                    native.follow_pointer(&mut self.follow, contact, card_top.map(|top| top + MENU_BAR_GAP))
+                    native.follow_pointer(&mut self.follow, contact, view.card_top().map(|top| top + MENU_BAR_GAP))
                 }
             }
         };
-        if let Some(room) = native.room_above(CARD_BOTTOM) {
-            view.set_card_room(room - MENU_BAR_GAP, cx);
+        let origin = native.origin();
+        if movement.is_some() || std::mem::replace(&mut self.origin, origin) != origin {
+            view.card_moved();
+        } else {
+            view.card_stands(native.room_above(CARD_BOTTOM).map(|room| room - MENU_BAR_GAP), cx);
         }
         (movement, key, interval)
     }
@@ -280,8 +293,10 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
 
 /// The window is there for a dictation, a command or a confirmation card, and gone without any of them.
 fn follow_content(st: &Arc<AppState>, cx: &mut App) {
-    if *st.dictation.hud().borrow() != HudState::Hidden || st.confirmations.card().borrow().is_some() {
-        open_window(st.clone(), cx);
+    if st.confirmations.card().borrow().is_some() {
+        open_window(st.clone(), CARD_HEADROOM, cx);
+    } else if *st.dictation.hud().borrow() != HudState::Hidden {
+        open_window(st.clone(), 0., cx);
     } else {
         close_window(cx);
     }

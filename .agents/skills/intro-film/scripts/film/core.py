@@ -89,7 +89,7 @@ def load(path): return Image.open(path).convert("RGBA")
 
 def hud_seq(scene): return Seq(f"{REAL}/hud_{LANG}/{scene}-??????.png")
 def ed_seq(scene): return Seq(f"{REAL}/hud_{LANG}/{scene}-??????-ed.png")
-CROP = tuple(v * (HUDCAP // 4) for v in (488, 2480, 952, 2685))
+CROP = tuple(v * (HUDCAP // 4) for v in (488, 1360, 952, 1565))
 @functools.lru_cache(maxsize=512)
 def hud_crop(path): return Image.open(path).convert("RGBA").crop(CROP)
 
