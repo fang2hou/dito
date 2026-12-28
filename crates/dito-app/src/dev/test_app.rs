@@ -14,7 +14,7 @@ pub struct TestApp {
     pub cx: TestAppContext,
     pub st: Arc<AppState>,
     // Dropped last: the services run on the one and write to the other.
-    _rt: tokio::runtime::Runtime,
+    rt: tokio::runtime::Runtime,
     _dir: tempfile::TempDir,
 }
 
@@ -35,7 +35,11 @@ impl TestApp {
             ui::init(cx, ui::startup_options());
             cx.set_global(AppGlobal(st.clone()));
         });
-        Self { cx, st, _rt: rt, _dir: dir }
+        Self { cx, st, rt, _dir: dir }
+    }
+
+    pub fn rt(&self) -> &tokio::runtime::Runtime {
+        &self.rt
     }
 }
 

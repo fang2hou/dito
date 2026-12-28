@@ -51,7 +51,7 @@ pub enum Refusal {
 }
 
 /// One entry of the `changes` of the tool.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Wanted {
     name: String,

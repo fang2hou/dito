@@ -1,4 +1,4 @@
-use dito_core::i18n::Tr;
+use dito_core::i18n::{Lang, Tr};
 use dito_local::download::DlError;
 use gpui_kit::SharedString;
 
@@ -75,6 +75,11 @@ pub fn history_target_label(
             configured_name(prompts, app).map(|name| name.clone().into()).unwrap_or_else(|| other_label(lang))
         }
     }
+}
+
+/// `items` as one list, with the comma of the language.
+pub fn joined(lang: Lang, items: &[String]) -> String {
+    items.join(if matches!(lang, Lang::Ja | Lang::Zh | Lang::ZhHant) { "、" } else { ", " })
 }
 
 pub fn fmt_bytes(n: u64) -> String {

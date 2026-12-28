@@ -1,3 +1,4 @@
+mod agent_confirm;
 mod capture;
 mod chat;
 mod cloud_speech_tiles;
