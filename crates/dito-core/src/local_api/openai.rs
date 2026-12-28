@@ -47,6 +47,20 @@ impl ApiError {
         }
     }
 
+    /// For agents that were set up with the MCP endpoint this service had until agents got their own way in (ADR-0017).
+    /// They show the message to the user or act on it.
+    pub(super) fn mcp_moved() -> Self {
+        Self {
+            status: StatusCode::GONE,
+            kind: "invalid_request_error",
+            code: "mcp_moved",
+            message:
+                "MCP is no longer served here. In Dito, open Tools, then Agents, turn agents on, and connect this \
+                      agent again with the command shown there. Remove this address from the agent."
+                    .into(),
+        }
+    }
+
     pub(super) fn body(&self) -> serde_json::Value {
         json!({ "error": { "message": self.message, "type": self.kind, "code": self.code } })
     }

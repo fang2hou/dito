@@ -1,12 +1,11 @@
-//! The Local API service (`design:tools/local-api`, `design:tools/mcp`): an opt-in HTTP server on the loopback address
-//! that lends Dito's own text and speech models to other apps, through an OpenAI-compatible API and MCP.
+//! The Local API service (`design:tools/local-api`): an opt-in HTTP server on the loopback address that lends Dito's own
+//! text and speech models to other apps, through an OpenAI-compatible API.
 //!
 //! The service follows `ConfigStore`: it starts when `local_api.enabled` turns on, stops when it turns off and
 //! restarts on another port, so the page only writes settings.
 
 mod auth;
 mod check;
-mod mcp;
 mod models;
 mod openai;
 mod server;
@@ -21,8 +20,7 @@ use async_trait::async_trait;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-pub use check::{CheckFailure, Surface, check_connection};
-pub use mcp::{GENERATE_TEXT, LIST_LOCAL_MODELS, MODELS_RESOURCE, tool_schemas};
+pub use check::{CheckFailure, check_connection};
 pub use models::{
     InstalledModel, InstalledModels, ModelRole, SPEECH_MODEL_ID, ServedModel, TEXT_MODEL_ID, served_models,
 };
@@ -133,7 +131,7 @@ impl Listener {
 async fn start(shared: &Arc<Shared>, port: u16) -> Result<Listener, std::io::Error> {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let cancel = CancellationToken::new();
-    let app = server::router(shared.clone(), port, cancel.clone());
+    let app = server::router(shared.clone(), port);
     let stop = cancel.clone();
     let task = tokio::spawn(async move {
         let served = axum::serve(listener, app).with_graceful_shutdown(async move { stop.cancelled_owned().await });

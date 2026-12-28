@@ -7,6 +7,7 @@ use dito_core::i18n::Tr;
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
+use super::agents::AgentsPage;
 use super::chat::{ChatEvent, ChatPage};
 use super::local_api::LocalApiPage;
 use super::transcription::{TranscriptionEvent, TranscriptionPage};
@@ -22,6 +23,7 @@ pub(crate) enum ToolsPage {
     Transcription,
     Chat,
     LocalApi,
+    Agents,
 }
 
 impl ToolsPage {
@@ -30,6 +32,7 @@ impl ToolsPage {
             Self::Transcription => "Transcription",
             Self::Chat => "Chat",
             Self::LocalApi => "Local API",
+            Self::Agents => "Agents",
         }
     }
 }
@@ -40,6 +43,7 @@ impl NavPage for ToolsPage {
             Self::Transcription => Tr::NavTranscription,
             Self::Chat => Tr::NavChat,
             Self::LocalApi => Tr::NavLocalApi,
+            Self::Agents => Tr::NavAgents,
         }
     }
 
@@ -48,6 +52,7 @@ impl NavPage for ToolsPage {
             Self::Transcription => Ic::AudioLines,
             Self::Chat => Ic::MessageCircleMore,
             Self::LocalApi => Ic::Cable,
+            Self::Agents => Ic::Bot,
         }
     }
 
@@ -61,7 +66,7 @@ impl NavPage for ToolsPage {
 }
 
 static SECTIONS: [(Tr, &[ToolsPage]); 1] =
-    [(Tr::NavTools, &[ToolsPage::Transcription, ToolsPage::Chat, ToolsPage::LocalApi])];
+    [(Tr::NavTools, &[ToolsPage::Transcription, ToolsPage::Chat, ToolsPage::LocalApi, ToolsPage::Agents])];
 
 pub struct Tools {
     chrome: Chrome,
@@ -69,6 +74,7 @@ pub struct Tools {
     transcription: Entity<TranscriptionPage>,
     chat: Entity<ChatPage>,
     local_api: Entity<LocalApiPage>,
+    agents: Entity<AgentsPage>,
     /// The session state the sidebar dot shows; cached so the row renders without reading the page.
     recording: bool,
     /// A paused session keeps its dot, in muted instead of danger.
@@ -76,9 +82,9 @@ pub struct Tools {
 }
 
 #[cfg(feature = "screenshots")]
-mod local_api_probe;
-#[cfg(feature = "screenshots")]
 mod probe;
+#[cfg(feature = "screenshots")]
+mod service_probe;
 
 impl Tools {
     pub fn new(st: Arc<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -113,12 +119,14 @@ impl Tools {
         })
         .detach();
         let local_api = cx.new(|cx| LocalApiPage::new(st.clone(), window, cx));
+        let agents = cx.new(|cx| AgentsPage::new(st.clone(), cx));
         Self {
             chrome: Chrome::new(st),
             page: ToolsPage::Transcription,
             transcription,
             chat,
             local_api,
+            agents,
             recording,
             paused,
         }
@@ -139,6 +147,7 @@ impl Tools {
         self.transcription.update(cx, |page, cx| page.set_active(shown == Some(ToolsPage::Transcription), cx));
         self.chat.update(cx, |page, cx| page.set_active(shown == Some(ToolsPage::Chat), cx));
         self.local_api.update(cx, |page, cx| page.set_active(shown == Some(ToolsPage::LocalApi), cx));
+        self.agents.update(cx, |page, cx| page.set_active(shown == Some(ToolsPage::Agents), cx));
     }
 }
 
@@ -200,6 +209,7 @@ impl Tools {
             ToolsPage::Transcription => self.transcription.clone().into(),
             ToolsPage::Chat => self.chat.clone().into(),
             ToolsPage::LocalApi => self.local_api.clone().into(),
+            ToolsPage::Agents => self.agents.clone().into(),
         };
         // The chat page lays out its own edges: the sidebar is flush right and the composer reaches 28 pt from the
         // sides, so the page gutters and the wordmark would sit on its controls.

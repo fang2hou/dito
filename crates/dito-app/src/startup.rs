@@ -45,7 +45,11 @@ pub fn launch(st: Arc<AppState>, cx: &mut App) {
     }
     if !st.opts.mock {
         let cfg = st.cfg.clone();
+        let command = st.command.clone();
         st.rt.spawn_blocking(move || {
+            if let Err(error) = command.follow_app() {
+                tracing::warn!("the dito command could not follow the app: {error}");
+            }
             if let Err(error) = dito_platform::system::migrate_legacy_launch_agent(|| cfg.get().general.launch_at_login)
             {
                 tracing::warn!("legacy login item migration failed: {error}");

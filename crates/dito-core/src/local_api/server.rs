@@ -1,4 +1,4 @@
-//! The router: the Host and Origin guard around everything, token checks per surface, and the `/v1` handlers.
+//! The router: the Host and Origin guard around everything, the token check, and the `/v1` handlers.
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -10,19 +10,18 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use futures_util::stream;
 use serde_json::json;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
+use super::Backend;
 use super::auth::{bearer, has_browser_origin, host_allowed, token_matches};
 use super::models::{InstalledModels, served_models, thinking_for};
 use super::openai::{self, ApiError, ChatCompletionRequest, Chunk};
 use super::token::Token;
 use super::wav::{self, WavError};
-use super::{Backend, mcp};
-use crate::config::{Config, ConfigStore};
+use crate::config::ConfigStore;
 use crate::error::ErrorKind;
 use crate::provider::{AsrRequest, ChatCancel, ChatRequest};
 
@@ -43,28 +42,21 @@ struct ServerState {
     port: u16,
 }
 
-pub(super) fn router(shared: Arc<Shared>, port: u16, cancel: CancellationToken) -> Router {
-    let state = ServerState { shared: shared.clone(), port };
+pub(super) fn router(shared: Arc<Shared>, port: u16) -> Router {
+    let state = ServerState { shared, port };
     let api = Router::new()
         .route("/models", get(models))
         .route("/chat/completions", post(chat_completions).layer(DefaultBodyLimit::max(JSON_LIMIT)))
         .route("/audio/transcriptions", post(transcriptions).layer(DefaultBodyLimit::max(UPLOAD_LIMIT)))
-        .layer(middleware::from_fn_with_state(state.clone(), |s, r, n| {
-            authorize(s, r, n, |c| c.local_api.api_any_token)
-        }));
-    let mcp = Router::new()
-        .nest_service("/mcp", mcp::service(shared, cancel))
-        .layer(middleware::from_fn_with_state(state.clone(), |s, r, n| {
-            authorize(s, r, n, |c| c.local_api.mcp_any_token)
-        }));
+        .layer(middleware::from_fn_with_state(state.clone(), authorize));
     Router::new()
         .nest("/v1", api)
-        .merge(mcp)
+        .route("/mcp", any(async || ApiError::mcp_moved()))
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state)
 }
 
-/// Runs before everything else, so a page on another site cannot reach any route, `/mcp` included.
+/// Runs before everything else, so a page on another site cannot reach any route.
 async fn guard(State(state): State<ServerState>, request: Request, next: Next) -> Response {
     let host = request.headers().get(header::HOST).and_then(|v| v.to_str().ok());
     if !host_allowed(host, state.port) || has_browser_origin(request.headers()) {
@@ -73,13 +65,8 @@ async fn guard(State(state): State<ServerState>, request: Request, next: Next) -
     next.run(request).await
 }
 
-async fn authorize(
-    State(state): State<ServerState>,
-    request: Request,
-    next: Next,
-    any_token: fn(&Config) -> bool,
-) -> Response {
-    if !any_token(&state.shared.cfg.get()) {
+async fn authorize(State(state): State<ServerState>, request: Request, next: Next) -> Response {
+    if !state.shared.cfg.get().local_api.api_any_token {
         let presented = bearer(request.headers()).unwrap_or_default();
         if !token_matches(&state.shared.token.get(), presented) {
             return ApiError::unauthorized().into_response();
@@ -97,7 +84,7 @@ async fn models(State(state): State<ServerState>) -> impl IntoResponse {
 }
 
 /// One reply from the text model Dito is set to, whatever the polish switch says.
-pub(super) async fn generate(shared: &Shared, request: &ChatRequest, cancel: &ChatCancel) -> Result<String, ApiError> {
+async fn generate(shared: &Shared, request: &ChatRequest, cancel: &ChatCancel) -> Result<String, ApiError> {
     let model = shared.backend.text_model(&shared.cfg.get()).await.map_err(|e| ApiError::from(&e))?;
     model.chat(request, &mut |_: &str| {}, cancel).await.map_err(|e| ApiError::from(&e))
 }

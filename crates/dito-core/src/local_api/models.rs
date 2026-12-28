@@ -84,7 +84,7 @@ pub fn thinking_for(
     }
 }
 
-/// One entry of `GET /v1/models` and of the MCP model list.
+/// One entry of `GET /v1/models` and of the list agents get.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ServedModel {
     pub id: String,
@@ -110,7 +110,7 @@ pub fn served_models(cfg: &Config) -> [ServedModel; 2] {
     ]
 }
 
-/// What `list_local_models` and the `dito://models` resource report: the models Dito is set to, then the other
+/// What an agent gets as the list of models: the models Dito is set to, then the other
 /// installed local models.
 pub fn model_listing(cfg: &Config, installed: &dyn InstalledModels) -> serde_json::Value {
     let served = served_models(cfg);

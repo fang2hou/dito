@@ -4,7 +4,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::TestAppContext;
+use gpui_kit::{
+    AnyWindowHandle, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    TestAppContext,
+};
 
 use crate::opts::Opts;
 use crate::state::{AppGlobal, AppState};
@@ -36,6 +39,34 @@ impl TestApp {
             cx.set_global(AppGlobal(st.clone()));
         });
         Self { cx, st, _rt: rt, _dir: dir }
+    }
+
+    /// One pointer event as macOS sends it. The window draws what it changed before the next one.
+    pub fn send(&mut self, window: AnyWindowHandle, event: PlatformInput) {
+        window.update(&mut self.cx, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    pub fn point_at(&mut self, window: AnyWindowHandle, position: Point<Pixels>) {
+        self.send(window, PlatformInput::MouseMove(MouseMoveEvent { position, ..Default::default() }));
+    }
+
+    pub fn mouse_down(&mut self, window: AnyWindowHandle, position: Point<Pixels>) {
+        let button = MouseButton::Left;
+        let event = MouseDownEvent { position, button, click_count: 1, ..Default::default() };
+        self.send(window, PlatformInput::MouseDown(event));
+    }
+
+    pub fn mouse_up(&mut self, window: AnyWindowHandle, position: Point<Pixels>) {
+        let button = MouseButton::Left;
+        let event = MouseUpEvent { position, button, click_count: 1, ..Default::default() };
+        self.send(window, PlatformInput::MouseUp(event));
+    }
+
+    pub fn click(&mut self, window: AnyWindowHandle, position: Point<Pixels>) {
+        self.point_at(window, position);
+        self.mouse_down(window, position);
+        self.mouse_up(window, position);
     }
 }
 

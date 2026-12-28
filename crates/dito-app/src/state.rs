@@ -1,11 +1,11 @@
 //! Shared services, wired once at startup and handed to every window.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Result;
 use dito_audio::{AutoOverrides, Capture, LiveCapture};
-use dito_core::agents;
+use dito_core::agents::{self, AgentAccess};
 use dito_core::audio::AudioClip;
 use dito_core::config::{ConfigStore, default_data_dir};
 use dito_core::controller::{
@@ -21,10 +21,14 @@ use dito_core::transcription::{self, TranscriptionDeps, TranscriptionHandle, Voi
 use dito_local::NoRuntime;
 use dito_local::{LocalEngines, ModelManager, RuntimeLoader};
 use dito_platform::insert::MacCorrections;
-use dito_platform::{KeychainSecrets, MacFrontmost, MacMusicMute, MacSink, Permission, Player, Status, permissions};
+use dito_platform::{
+    CommandLink, KeychainSecrets, MacFrontmost, MacMusicMute, MacSink, Permission, Player, Status, permissions,
+};
 use gpui_kit::Global;
 
 use crate::dev::log_sink::{LogSink, NoCorrections};
+#[cfg(feature = "mock")]
+use crate::dev::mock_command;
 #[cfg(feature = "mock")]
 use crate::dev::mock_router::KeywordRouter;
 #[cfg(feature = "mock")]
@@ -51,6 +55,8 @@ pub struct AppState {
     pub dictation: DictationHandle,
     pub transcription: TranscriptionHandle,
     pub local_api: LocalApi,
+    pub agents: AgentAccess,
+    pub command: CommandLink,
     /// Dictation aimed at one of Dito's own text fields, answered on the UI thread.
     pub own_inserts: crate::services::OwnWindowInserts,
     pub recorder: Arc<dyn Recorder>,
@@ -143,7 +149,7 @@ impl AppState {
             detectors: Some(detectors),
             meeting: Some(transcription.subscribe()),
         });
-        agents::spawn(
+        let agents = agents::spawn(
             agents::Deps {
                 cfg: cfg.clone(),
                 data_dir: data_dir.clone(),
@@ -154,6 +160,7 @@ impl AppState {
             },
             rt,
         );
+        let command = command_link(&opts, &data_dir)?;
         let updater = UpdaterService::new(data_dir.clone(), cfg.clone(), rt.clone());
         Ok(Arc::new(Self {
             opts,
@@ -166,6 +173,8 @@ impl AppState {
             dictation,
             transcription,
             local_api,
+            agents,
+            command,
             own_inserts,
             recorder,
             capture,
@@ -180,6 +189,18 @@ impl AppState {
             _mock_server: mock_server,
         }))
     }
+}
+
+/// Only a run the user started may touch their home folder.
+fn command_link(opts: &Opts, data_dir: &Path) -> Result<CommandLink> {
+    #[cfg(feature = "mock")]
+    if opts.mock || opts.is_headless() {
+        return Ok(mock_command::link(data_dir)?);
+    }
+    if opts.is_headless() {
+        return Ok(CommandLink::new(data_dir, None));
+    }
+    Ok(CommandLink::of_this_app())
 }
 
 const CONFIG_FILE: &str = "config.toml";
@@ -232,7 +253,7 @@ fn mock_local_chat() -> bool {
     std::env::var_os("DITO_MOCK_LOCAL_CHAT").is_some_and(|value| value != "0")
 }
 
-fn open_store(opts: &Opts, data_dir: &std::path::Path) -> Result<Arc<Store>> {
+fn open_store(opts: &Opts, data_dir: &Path) -> Result<Arc<Store>> {
     let store = Arc::new(Store::open(data_dir.join(DB_FILE), dito_platform::local_utc_offset_secs)?);
     #[cfg(feature = "mock")]
     if opts.mock {
