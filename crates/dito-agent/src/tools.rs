@@ -29,6 +29,8 @@ pub enum AgentTool {
     ReadSettings,
     ChangeSettings,
     ReadPrompts,
+    ChangePrompt,
+    UndoPromptChange,
     SearchHistory,
     ReadHistory,
     ListMeetings,
@@ -48,7 +50,7 @@ struct Spec {
 }
 
 impl AgentTool {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Status,
         Self::SearchHistory,
         Self::ReadHistory,
@@ -60,6 +62,8 @@ impl AgentTool {
         Self::ReadSettings,
         Self::ChangeSettings,
         Self::ReadPrompts,
+        Self::ChangePrompt,
+        Self::UndoPromptChange,
     ];
 
     fn spec(self) -> Spec {
@@ -121,6 +125,46 @@ impl AgentTool {
                     "type": "object",
                     "properties": { "language": { "type": "string", "enum": ["ja", "en", "zh"] } },
                     "required": ["language"]
+                }),
+            },
+            Self::ChangePrompt => Spec {
+                name: "change_prompt",
+                description: "Replaces one prompt of Dito, and its examples if you give them. Every text the user \
+                              dictates later goes through it, so change only what the user asked for and send the \
+                              rest of the text as read_prompts gave it. The user sees the difference line by line and \
+                              has to allow it, which takes up to 55 seconds. Dito keeps the user's own text for \
+                              undo_prompt_change.",
+                right: Some(Right::ChangeSettingsAndPrompts),
+                read_only: false,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "language": { "type": "string", "enum": ["ja", "en", "zh"] },
+                        "target": prompt_target(),
+                        "instruction": { "type": "string", "description": "The whole new text, one rule per line." },
+                        "examples": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "All examples of the app. Leave this out to keep them as they are."
+                        }
+                    },
+                    "required": ["language", "target", "instruction"]
+                }),
+            },
+            Self::UndoPromptChange => Spec {
+                name: "undo_prompt_change",
+                description: "Brings back the prompt the user had before agents changed it, with its examples. The \
+                              user has to allow it, which takes up to 55 seconds. It is refused when the user has \
+                              edited the prompt since.",
+                right: Some(Right::ChangeSettingsAndPrompts),
+                read_only: false,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "language": { "type": "string", "enum": ["ja", "en", "zh"] },
+                        "target": prompt_target()
+                    },
+                    "required": ["language", "target"]
                 }),
             },
             Self::SearchHistory => Spec {
@@ -246,6 +290,10 @@ impl AgentTool {
         Tool::new(name, description, object(input))
             .with_annotations(ToolAnnotations::new().read_only(read_only).destructive(self == Self::ChangeSettings))
     }
+}
+
+fn prompt_target() -> Value {
+    json!({ "type": "string", "description": "common for the common rules, or the id of an app from read_prompts." })
 }
 
 fn search() -> Value {

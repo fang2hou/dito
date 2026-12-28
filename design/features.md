@@ -81,7 +81,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 - Errors explain the reason and offer Retry or Open Settings; they close after 3 seconds, and hovering keeps them open.
 - Hovering shows the speech language selector, button tooltips and the Stop button.
 - Its appearance (system, light or dark; dark by default) is set separately from the settings window.
-- When an AI agent asks for a change that needs the user's consent, a card above the place of the capsule names the agent, the old and new values and where content would go. Only the mouse answers it, the app in front keeps the keyboard, and after 45 seconds without an answer nothing changes (`design:hud/agent-confirm`).
+- When an AI agent asks for a change that needs the user's consent, a card above the place of the capsule names the agent, the old and new values and where content would go. Only the mouse answers it, the app in front keeps the keyboard, and after 45 seconds without an answer nothing changes (`design:hud/agent-confirm`). For a prompt the card shows the changed lines. The Prompts page then says エージェントが変更しました, with 元に戻す for the user's own text and × to keep the change (`design:settings/prompts/agent-change`).
 
 ## Settings
 

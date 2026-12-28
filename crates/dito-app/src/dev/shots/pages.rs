@@ -202,9 +202,34 @@ pub async fn prompt_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
             }
         }
     }
+    for (tag, language) in [
+        ("ja", DisplayLanguage::Ja),
+        ("en", DisplayLanguage::En),
+        ("zh", DisplayLanguage::Zh),
+        ("zh-hant", DisplayLanguage::ZhHant),
+        ("ko", DisplayLanguage::Ko),
+        ("mn", DisplayLanguage::Mn),
+        ("fr", DisplayLanguage::Fr),
+    ] {
+        for appearance in [Appearance::Light, Appearance::Dark] {
+            services::save_config(st, |c| {
+                c.general.appearance = appearance;
+                c.general.display_language = language;
+            });
+            open_page_sized(st, Page::Prompts, 900., 980., cx);
+            on_settings_window(cx, |w, cx, _| {
+                if let Some((_, view)) = settings::handle(cx) {
+                    view.update(cx, |s, cx| s.preview_prompts("agent-change", w, cx));
+                }
+            });
+            page_shot(cx, dir, &format!("prompts-agent-change-{tag}-{}.png", theme_tag(appearance))).await;
+        }
+    }
     services::save_config(st, |c| {
         c.general.appearance = original.general.appearance;
         c.general.display_language = original.general.display_language;
+        c.prompts = original.prompts.clone();
+        c.agents = original.agents.clone();
     });
 }
 

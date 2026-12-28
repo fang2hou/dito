@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 28;
+pub const SCHEMA_VERSION: u32 = 29;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -46,6 +46,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     cursor_text_to_cloud,
     wordbook_suggestions,
     agent_access,
+    kept_prompts,
     remove_mcp_any_token,
 ];
 
@@ -517,7 +518,9 @@ fn wordbook_suggestions(_table: &mut Table) {}
 /// lets an older build refuse the file instead of dropping what the user allowed.
 fn agent_access(_table: &mut Table) {}
 
-/// 27 to 28: the Local API no longer serves MCP (ADR-0017), so whether MCP took any token says nothing any more.
+fn kept_prompts(_table: &mut Table) {}
+
+/// 28 to 29: the Local API no longer serves MCP (ADR-0017), so whether MCP took any token says nothing any more.
 fn remove_mcp_any_token(table: &mut Table) {
     if let Some(settings) = table.get_mut("local_api").and_then(Value::as_table_mut) {
         settings.remove("mcp_any_token");
@@ -532,6 +535,7 @@ mod tests {
     use crate::config::{
         AgentSettings, CloudAsrConfigurations, Config, ConfigStore, HfEndpoint, Source, UpdateChannel,
     };
+    use crate::prompts::PromptId;
 
     #[test]
     fn version_twenty_gains_update_checks_with_defaults_and_keeps_its_backup() {
@@ -642,7 +646,7 @@ mod tests {
         let original = "schema_version = 26\nonboarded = true\n";
         std::fs::write(&path, original).unwrap();
         let store = ConfigStore::open(&path).unwrap();
-        let off = AgentSettings { enabled: false, rights: Rights::default() };
+        let off = AgentSettings { enabled: false, rights: Rights::default(), kept_prompts: Vec::new() };
         assert_eq!(store.get().agents, off);
         assert_eq!(Config::default().agents, off, "and so does a new installation");
         assert_eq!(std::fs::read_to_string(dir.path().join("config.toml.v26.bak")).unwrap(), original);
@@ -652,7 +656,37 @@ mod tests {
         store.update(|c| c.agents.enabled = true).unwrap();
         store.update(|c| c.agents.rights.add_words = true).unwrap();
         let rights = Rights { add_words: true, ..Rights::default() };
-        assert_eq!(ConfigStore::open(&path).unwrap().get().agents, AgentSettings { enabled: true, rights });
+        assert_eq!(ConfigStore::open(&path).unwrap().get().agents, AgentSettings { enabled: true, rights, ..off });
+    }
+
+    #[test]
+    fn the_users_text_of_a_prompt_an_agent_changed_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "schema_version = 27\nonboarded = true\n[agents]\nenabled = true\n").unwrap();
+        let store = ConfigStore::open(&path).unwrap();
+        assert!(store.get().agents.enabled && store.get().agents.kept_prompts.is_empty());
+        assert!(dir.path().join("config.toml.v27.bak").exists());
+
+        let common = PromptId { language: Lang::Ja, target: None };
+        let slack = PromptId { language: Lang::En, target: AppTarget::builtin("slack") };
+        let users = [&common, &slack].map(|id| store.get().prompts.text(id));
+        for text in ["a first try", "a second try"] {
+            let text = AppRules { instruction: text.into(), samples: Vec::new() };
+            store.update(|c| c.change_prompt_for_agent(&common, text.clone())).unwrap();
+            store.update(|c| c.change_prompt_for_agent(&slack, text)).unwrap();
+        }
+
+        let restarted = ConfigStore::open(&path).unwrap();
+        assert_eq!(*restarted.get(), *store.get());
+        assert_eq!(
+            [&common, &slack].map(|id| restarted.get().agents.kept_prompt(id).cloned()),
+            users.clone().map(Some)
+        );
+        restarted.update(|c| c.undo_agent_change(&common)).unwrap();
+        restarted.update(|c| c.change_prompt_for_agent(&slack, users[1].clone())).unwrap();
+        assert_eq!([&common, &slack].map(|id| restarted.get().prompts.text(id)), users);
+        assert!(restarted.get().agents.kept_prompts.is_empty(), "nothing is left to undo");
     }
 
     #[test]
@@ -867,11 +901,11 @@ samples = ["my sample"]
     }
 
     #[test]
-    fn version_twenty_seven_loses_the_mcp_token_switch_and_keeps_the_rest_of_the_local_api() {
+    fn version_twenty_eight_loses_the_mcp_token_switch_and_keeps_the_rest_of_the_local_api() {
         let mut legacy = parse(
-            "schema_version = 27\n[local_api]\nenabled = true\nport = 9000\napi_any_token = true\nmcp_any_token = false\n",
+            "schema_version = 28\n[local_api]\nenabled = true\nport = 9000\napi_any_token = true\nmcp_any_token = false\n",
         );
-        assert_eq!(upgrade(&mut legacy), Ok(27));
+        assert_eq!(upgrade(&mut legacy), Ok(28));
         let kept = parse("enabled = true\nport = 9000\napi_any_token = true\n");
         assert_eq!(legacy["local_api"].as_table(), Some(&kept));
     }

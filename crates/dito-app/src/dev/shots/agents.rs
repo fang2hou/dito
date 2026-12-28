@@ -9,8 +9,10 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use dito_agent::Rights;
-use dito_core::agents::{Access, Action, ClaimError, Outcome, ServiceStatus, Setting, SettingChange};
+use dito_core::agents::{Access, Action, ClaimError, Outcome, PromptName, ServiceStatus, Setting, SettingChange};
 use dito_core::config::{Appearance, DisplayLanguage};
+use dito_core::i18n::Lang;
+use dito_core::prompts::PromptId;
 use dito_platform::{CommandLink, CommandState};
 use gpui_kit::*;
 use serde_json::json;
@@ -161,6 +163,7 @@ fn sample_accesses() -> Vec<Access> {
     let words = |words: &[&str]| Action::AddWords(words.iter().map(|word| (*word).to_owned()).collect());
     let count = |count| Outcome::Done { count: Some(count) };
     let done = Outcome::Done { count: None };
+    let common_rules = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
     let long = ["Contoso", "gpui-kit", "Fabrikam", "Northwind", "Tailspin", "Litware", "Proseware", "Adventure Works"];
     [
         ("claude-code", Action::SearchHistory, count(5)),
@@ -168,6 +171,7 @@ fn sample_accesses() -> Vec<Access> {
         ("codex", Action::GenerateText, count(1)),
         ("codex", words(&["Contoso", "gpui-kit"]), count(2)),
         ("claude-code", change(Setting::PreferredLanguage, json!("auto"), json!("ja")), done),
+        ("claude-code", Action::ChangePrompt(Some(common_rules)), done),
         ("claude-code", Action::ReadSettings, done),
         ("codex", change(Setting::InsertMethod, json!("key_input"), json!("paste")), Outcome::Refused),
         ("codex", change(Setting::Polish, json!(false), json!(true)), Outcome::TimedOut),

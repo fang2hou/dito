@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use dito_core::agents::{NotChanged, Request, Setting, SettingChange};
+use dito_core::agents::{Change, NotChanged, PromptChange, PromptName, Request, Setting, SettingChange};
 use dito_core::config::{Config, DisplayLanguage, InsertMethod, RecordMode, Source};
 use dito_core::controller::{Command, HudState};
 use dito_core::i18n::Lang;
+use dito_core::prompts::{AppRules, PromptId};
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
@@ -18,6 +19,9 @@ use crate::dev::test_app::{TestApp, wait_until};
 use crate::hud::{self, CARD_HEADROOM, px};
 use crate::services;
 use crate::ui::{self, CONTROL_H, Root};
+
+/// The least the centered position leaves above the capsule.
+const LOWEST_ROOM: f32 = 328.;
 
 type Call = JoinHandle<Result<(), NotChanged>>;
 
@@ -52,7 +56,7 @@ impl Rig {
             next.general.insert_method = InsertMethod::Paste;
             (cfg.general.insert_method == InsertMethod::KeyInput).then_some(next)
         };
-        let request = Request { agent: "test-agent".into(), changes, apply: Box::new(apply) };
+        let request = Request { agent: "test-agent".into(), change: Change::Settings(changes), apply: Box::new(apply) };
         let call = self.request(request, CancellationToken::new());
         self.until("the card is drawn", Self::card_is_drawn);
         call
@@ -61,7 +65,11 @@ impl Rig {
     /// Lets the card find out, frame by frame, how much of it fits.
     fn give_room(&mut self, room: f32) {
         self.update_view(|view, cx| view.card_stands(Some(room), cx));
-        for _ in 0..4 {
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..6 {
             if self.window().is_some() {
                 self.update_view(|_, cx| cx.notify());
             }
@@ -79,6 +87,40 @@ impl Rig {
     fn request(&self, request: Request, cancelled: CancellationToken) -> Call {
         let confirmations = self.app.st.confirmations.clone();
         self.app.rt().spawn(async move { confirmations.ask(request, cancelled).await })
+    }
+
+    /// An agent asks for another text of the common rules.
+    fn ask_for_text(&mut self, undo: bool, old: &str, new: &str) -> Call {
+        let rules = |text: &str| AppRules { instruction: text.to_owned(), samples: Vec::new() };
+        let prompt = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
+        let change = PromptChange { prompt, undo, old: rules(old), new: rules(new) };
+        let apply = |cfg: &Config| Some(cfg.clone());
+        let request = Request { agent: "test-agent".into(), change: Change::Prompt(change), apply: Box::new(apply) };
+        let call = self.request(request, CancellationToken::new());
+        self.until("the card is drawn", Self::card_is_drawn);
+        self.settle();
+        call
+    }
+
+    /// The rows of the text that are fully in view, and how many lines the card says are below.
+    fn rows_in_view(&self) -> (Vec<usize>, usize) {
+        let view = self.view();
+        self.app.cx.update(|cx| {
+            let card = &view.read(cx).card;
+            let (seen, rows) = (card.in_view(), card.rows.borrow());
+            let shown = rows.iter().enumerate().filter(|(_, row)| {
+                row.start >= seen.start - px(0.5) && row.end <= seen.end + px(0.5) && card.is_near(row)
+            });
+            (shown.map(|(ix, _)| ix).collect(), card.lines_below())
+        })
+    }
+
+    fn scroll(&mut self, by: f32) {
+        let card = self.card_bounds().unwrap();
+        let position = point(card.center().x, card.bottom() - px(120.));
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-by)));
+        self.send(PlatformInput::Scroll(ScrollEvent { position, delta, ..Default::default() }));
+        self.settle();
     }
 
     fn dictate(&mut self) {
@@ -352,8 +394,6 @@ fn the_second_click_of_a_double_click_stays_in_the_card() {
 /// The longest texts there are: everything polishing starts to send, with a long server name.
 #[test]
 fn the_change_the_server_and_the_buttons_fit_in_every_language_and_a_card_without_room_does_not_open() {
-    /// The least the centered position leaves above the capsule.
-    const LOWEST_ROOM: f32 = 328.;
     const HOST: &str = "inference-gateway.ap-northeast-1.models.example.net";
     let mut rig = Rig::new();
     services::save_config(&rig.app.st, |cfg| {
@@ -371,7 +411,7 @@ fn the_change_the_server_and_the_buttons_fit_in_every_language_and_a_card_withou
         next.polish.enabled = true;
         (!cfg.polish.enabled).then_some(next)
     };
-    let request = Request { agent: "W".repeat(32), changes: vec![change], apply: Box::new(apply) };
+    let request = Request { agent: "W".repeat(32), change: Change::Settings(vec![change]), apply: Box::new(apply) };
     let call = rig.request(request, CancellationToken::new());
     rig.until("the card is drawn", Rig::card_is_drawn);
     for language in [
@@ -401,6 +441,76 @@ fn the_change_the_server_and_the_buttons_fit_in_every_language_and_a_card_withou
         }
     }
     rig.give_room(240.);
+    assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
+}
+
+#[test]
+fn every_line_of_a_prompt_can_be_reached_and_the_card_counts_those_below() {
+    const LINES: usize = 60;
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..LINES).map(|line| format!("line {line}")).collect();
+    let _call = rig.ask_for_text(false, "", &text.join("\n"));
+    let (rows, below) = rig.rows_in_view();
+    assert_eq!(rows.first(), Some(&0));
+    assert!(rows.len() > 10);
+    assert_eq!(rows.len() + below, LINES);
+
+    rig.scroll(200.);
+    let (rows, below) = rig.rows_in_view();
+    assert_eq!(rows.last().unwrap() + 1 + below, LINES);
+
+    rig.scroll(5000.);
+    let (rows, below) = rig.rows_in_view();
+    assert_eq!((rows.last(), below), (Some(&(LINES - 1)), 0));
+}
+
+/// A frame with thousands of rows would come too late for the time line and a smooth scroll.
+#[test]
+fn a_long_prompt_draws_only_the_rows_near_the_part_in_view() {
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..5000).map(|line| format!("line {line}")).collect();
+    let _call = rig.ask_for_text(false, &text.join("\n"), "new");
+    let view = rig.view();
+    for far in [0., 40_000., 200_000.] {
+        rig.scroll(far);
+        let (rows, below) = rig.rows_in_view();
+        assert!(rows.len() > 10 && rows.last().unwrap() + 1 + below == 5001, "{far}: {rows:?}, {below} below");
+        let drawn = rig.app.cx.update(|cx| {
+            let card = &view.read(cx).card;
+            card.rows.borrow().iter().filter(|row| card.is_near(row)).count()
+        });
+        assert!(drawn < 150, "{far}: {drawn} rows");
+    }
+}
+
+#[test]
+fn a_prompt_opens_at_its_first_change() {
+    let mut rig = Rig::new();
+    let long = "This line stays as it is. ".repeat(80);
+    let _call = rig.ask_for_text(false, &long, &format!("{long}\nadded by the agent\nand this"));
+    let view = rig.view();
+    let (moved, drawn) = rig.app.cx.update(|cx| {
+        let card = &view.read(cx).card;
+        (card.scroll.offset().y, card.drawn)
+    });
+    assert!(moved < px(0.) && drawn);
+    assert_eq!(rig.rows_in_view(), (vec![1, 2], 0));
+}
+
+#[test]
+fn two_lines_of_a_prompt_show_on_the_lowest_screen_and_with_less_no_card_opens() {
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..9).map(|line| format!("line {line}")).collect();
+    let call = rig.ask_for_text(true, &text.join("\n"), "the user's own text");
+    for language in [DisplayLanguage::Ja, DisplayLanguage::Mn, DisplayLanguage::Fr] {
+        services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
+        rig.give_room(LOWEST_ROOM);
+        assert!(rig.card_bounds().unwrap().size.height <= px(LOWEST_ROOM));
+        let (rows, below) = rig.rows_in_view();
+        assert!(rows.len() >= 2, "{language:?}: only {rows:?} of the lines show");
+        assert_eq!(rows.len() + below, 10);
+    }
+    rig.give_room(300.);
     assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
 }
 

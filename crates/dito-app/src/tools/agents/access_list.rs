@@ -121,6 +121,10 @@ pub(super) fn action_text(lang: Lang, access: &Access) -> String {
         Action::ChangeSettings(changes) => {
             (Tr::AgentsDidChangeSetting, changes.iter().map(|change| change_text(lang, change, done)).collect())
         }
+        // A prompt has no old and new value here: its text is never recorded.
+        Action::ChangePrompt(prompt) | Action::UndoPromptChange(prompt) => {
+            (Tr::AgentsDidChangeSetting, prompt.iter().map(|prompt| ui::prompt_name(lang, prompt)).collect())
+        }
     };
     if details.is_empty() {
         return lang.tr(label).to_owned();

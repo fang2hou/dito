@@ -8,8 +8,10 @@ use std::path::PathBuf;
 use std::time::SystemTime;
 
 use dito_agent::Rights;
-use dito_core::agents::{Access, Action, ClaimError, Outcome, ServiceStatus, Setting, SettingChange};
+use dito_core::agents::{Access, Action, ClaimError, Outcome, PromptName, ServiceStatus, Setting, SettingChange};
 use dito_core::config::DisplayLanguage;
+use dito_core::i18n::Lang;
+use dito_core::prompts::PromptId;
 use dito_platform::CommandState;
 use gpui_kit::{AnyWindowHandle, Bounds, Entity, Pixels, VisualTestContext, point, px, size};
 use serde_json::json;
@@ -340,16 +342,14 @@ fn only_words_that_are_cut_have_a_tooltip() {
 fn an_agent_that_gave_no_name_is_shown_as_such() {
     let shown = |agent| {
         let access = access(agent, Action::ReadSettings, Outcome::NoRight);
-        super::access_list::agent_name(dito_core::i18n::Lang::En, &access)
+        super::access_list::agent_name(Lang::En, &access)
     };
     assert_eq!([shown("codex"), shown("")], ["codex", "No name"]);
 }
 
 #[test]
 fn an_entry_says_what_was_done_and_only_names_what_was_not() {
-    let shown = |action: Action, outcome| {
-        super::access_list::action_text(dito_core::i18n::Lang::En, &access("a", action, outcome))
-    };
+    let shown = |action: Action, outcome| super::access_list::action_text(Lang::En, &access("a", action, outcome));
     let change = |setting, old, new| Action::ChangeSettings(vec![SettingChange { setting, old, new }]);
     let done = Outcome::Done { count: None };
 
@@ -361,4 +361,10 @@ fn an_entry_says_what_was_done_and_only_names_what_was_not() {
     assert_eq!(shown(language(), done), "Changed a setting: Preferred language (Auto \u{2192} Japanese)");
     assert_eq!(shown(language(), Outcome::Refused), "Changed a setting: Preferred language");
     assert_eq!(shown(Action::ChangeSettings(Vec::new()), Outcome::Refused), "Changed a setting");
+
+    let common_rules = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
+    for action in [Action::ChangePrompt, Action::UndoPromptChange] {
+        assert_eq!(shown(action(Some(common_rules.clone())), done), "Changed a setting: Common rules (Japanese)");
+        assert_eq!(shown(action(None), Outcome::Refused), "Changed a setting");
+    }
 }

@@ -36,7 +36,7 @@ impl PromptsPage {
     }
 
     fn history_actions(&self, c: &Ctx, editor: Editor, cx: &mut Context<Self>) -> Div {
-        let history = &self.histories[&self.history_key(editor)];
+        let history = &self.histories[&self.prompt(editor)];
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
         for (name, glyph, label, enabled) in [
             ("undo", Ic::Undo, Tr::AsrEditorUndo, history.can_undo()),
@@ -80,7 +80,7 @@ impl PromptsPage {
             Editor::Common => current.base != persisted.base,
             Editor::Application => current.app_rules(&self.target) != persisted.app_rules(&self.target),
         };
-        let label = if dirty && self.save_error.is_some() {
+        let label = if dirty && self.save_error.is_some() || self.decision_failed(&self.prompt(editor)) {
             Tr::PromptsSaveFailed
         } else if dirty {
             Tr::PromptsUnsaved
@@ -90,7 +90,7 @@ impl PromptsPage {
         text(c.t(label), 12., FontWeight::NORMAL, c.p.muted).line_height(px(18.)).flex_none()
     }
 
-    fn composing(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn composing(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match editor {
             Editor::Common => self.base.update(cx, |state, cx| state.marked_text_range(window, cx).is_some()),
             Editor::Application => {
@@ -159,6 +159,7 @@ impl PromptsPage {
                     )
                     .child(self.history_actions(c, Editor::Common, cx)),
             )
+            .children(self.agent_change(c, Editor::Common, cx))
             .child(
                 prompt_editor(&p, &self.base, window, cx, 168.)
                     .id("prompt-common-editor")
@@ -229,6 +230,7 @@ impl PromptsPage {
                             .child(self.application_picker(c, cx, false)),
                     ),
             )
+            .children(self.agent_change(c, Editor::Application, cx))
             .child(
                 prompt_editor(&p, &self.instruction, window, cx, 144.)
                     .id("prompt-application-editor")

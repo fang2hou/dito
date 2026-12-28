@@ -11,6 +11,7 @@ use gpui_kit::{
 use super::Settings;
 use crate::dev::test_app::TestApp;
 use crate::settings::history::HistoryPage;
+use crate::settings::prompts::PromptsPage;
 use crate::settings::status::StatusPage;
 use crate::settings::wordbook::WordbookPage;
 use crate::settings::{self, Page};
@@ -62,6 +63,13 @@ impl SettingsRig {
         f: impl FnOnce(&mut WordbookPage, &mut Window, &mut Context<WordbookPage>) -> R,
     ) -> R {
         self.update(|settings, window, cx| settings.wordbook.update(cx, |page, cx| f(page, window, cx)))
+    }
+
+    pub(in crate::settings) fn prompts<R>(
+        &mut self,
+        f: impl FnOnce(&mut PromptsPage, &mut Window, &mut Context<PromptsPage>) -> R,
+    ) -> R {
+        self.update(|settings, window, cx| settings.prompts.update(cx, |page, cx| f(page, window, cx)))
     }
 
     pub(in crate::settings) fn status<R>(

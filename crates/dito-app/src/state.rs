@@ -17,7 +17,7 @@ use dito_core::meeting_notes::MeetingNotes;
 use dito_core::secrets::{MemorySecrets, SecretStore};
 use dito_core::store::Store;
 use dito_core::transcription::{
-    self, LiveAudio, TranscriptionDeps, TranscriptionHandle, VoiceDetector, VoiceDetectors,
+    self, LiveAudio, RecordingGate, TranscriptionDeps, TranscriptionHandle, VoiceDetector, VoiceDetectors,
 };
 #[cfg(not(feature = "runtimes"))]
 use dito_local::NoRuntime;
@@ -43,7 +43,7 @@ use crate::dev::wav_recorder::WavRecorder;
 use crate::hotkeys::Hotkeys;
 use crate::logbook::LogBook;
 use crate::opts::Opts;
-use crate::services::{InstalledCatalog, MacPermissions, MacScreen, UpdaterService};
+use crate::services::{InstalledCatalog, MacPermissions, MacRecordingNeeds, MacScreen, UpdaterService};
 use dito_platform::{MacFocusWarmer, MacSelection};
 
 pub struct AppState {
@@ -56,6 +56,8 @@ pub struct AppState {
     pub secrets: Arc<dyn SecretStore>,
     pub dictation: DictationHandle,
     pub transcription: TranscriptionHandle,
+    /// Every recording starts here, not on `transcription`.
+    pub recording: RecordingGate,
     pub local_api: LocalApi,
     pub agents: AgentAccess,
     pub command: CommandLink,
@@ -127,6 +129,7 @@ impl AppState {
             config: cfg.clone(),
             store: store.clone(),
         });
+        let recording = RecordingGate::new(transcription.clone(), Arc::new(MacRecordingNeeds(models.clone())));
         let installed = Arc::new(InstalledCatalog(models.clone()));
         let local_api = LocalApi::spawn(
             local_api::Deps {
@@ -182,6 +185,7 @@ impl AppState {
             secrets,
             dictation,
             transcription,
+            recording,
             local_api,
             agents,
             command,

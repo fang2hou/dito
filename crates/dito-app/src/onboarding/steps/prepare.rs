@@ -82,9 +82,7 @@ fn model_progress(w: &Onboarding, c: &Ctx, role: &str, id: &str, snap: &Snapshot
         | ModelState::Paused { done, total } => {
             (*done as f32 / (*total).max(1) as f32, format!("{} / {}", ui::fmt_bytes(*done), ui::fmt_bytes(*total)))
         }
-        ModelState::Failed { error, .. } => {
-            (0.0, fmt::label_with_detail(c.lang, &c.t(Tr::ModelsFailed), &ui::download_error(c.lang, error)))
-        }
+        ModelState::Failed { error, .. } => (0.0, ui::model_failed(c.lang, &ui::download_error(c.lang, error))),
         ModelState::NotInstalled => (0.0, c.t(Tr::OnboardingWaiting).to_string()),
     };
     div()

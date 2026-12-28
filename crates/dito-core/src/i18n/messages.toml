@@ -549,6 +549,15 @@ agent_confirm.passes_clipboard = { ja = "入力する文章がクリップボー
 agent_confirm.reads_back = { ja = "入力した文章を、あとで一度だけ読み取ります。Mac の外には出しません。", en = "Dito reads the inserted text once more later. It stays on this Mac.", zh = "输入文字后会再读取一次。内容不会离开这台 Mac。", zh_hant = "輸入文字後會再讀取一次。內容不會離開這台 Mac。", ko = "입력한 텍스트를 나중에 한 번 다시 읽습니다. 이 Mac을 벗어나지 않습니다.", mn = "Оруулсан текстийг дараа нь нэг удаа дахин уншина. Энэ Mac-аас гадагш гарахгүй.", fr = "Dito relira une fois le texte saisi. Rien ne quitte ce Mac." }
 agent_confirm.drops_replace_check = { ja = "コマンドの結果は、確認なしで選択範囲を置き換えます。", en = "Command results replace the selection without asking.", zh = "命令的结果会直接替换所选内容，不再确认。", zh_hant = "命令的結果會直接取代所選內容，不再確認。", ko = "명령 결과가 확인 없이 선택한 내용을 교체합니다.", mn = "Тушаалын үр дүн баталгаажуулалтгүйгээр сонгосон агуулгыг солино.", fr = "Le résultat d’une commande remplacera la sélection sans confirmation." }
 agent_confirm.drops_update_check = { ja = "起動時にアップデートを確認しなくなります。", en = "Dito no longer checks for updates at launch.", zh = "启动时将不再检查更新。", zh_hant = "啟動時將不再檢查更新。", ko = "시작할 때 업데이트를 확인하지 않습니다.", mn = "Эхлэх үед шинэчлэл шалгахаа болино.", fr = "Dito ne cherchera plus de mises à jour au démarrage." }
+agent_confirm.undo_title = { ja = "プロンプトを元に戻しますか？", en = "Restore the previous prompt?", zh = "要还原提示词吗？", zh_hant = "要還原提示詞嗎？", ko = "프롬프트를 되돌릴까요?", mn = "Зааврыг буцаах уу?", fr = "Rétablir le prompt précédent ?" }
+agent_confirm.undo_note = { ja = "エージェントが変更する前の内容に戻ります。", en = "This brings back the text from before the agent changed it.", zh = "将恢复为 Agent 更改前的内容。", zh_hant = "將恢復為 Agent 更改前的內容。", ko = "에이전트가 변경하기 전의 내용으로 돌아갑니다.", mn = "Агент өөрчлөхөөс өмнөх агуулга руу буцна.", fr = "Le texte d’avant la modification de l’agent sera rétabli." }
+agent_confirm.undone = { ja = "元に戻しました", en = "Restored", zh = "已还原", zh_hant = "已還原", ko = "되돌렸습니다", mn = "Буцаасан", fr = "Rétabli" }
+agent_confirm.examples = { ja = "書き方の例", en = "Writing examples", zh = "写法示例", zh_hant = "寫法範例", ko = "작성 예시", mn = "Бичих жишээ", fr = "Exemples de style" }
+fmt.agent_confirm_lines_changed = { ja = "{added} 行を追加、{removed} 行を削除", en = "Lines added: {added}, removed: {removed}", zh = "新增 {added} 行，删除 {removed} 行", zh_hant = "新增 {added} 行，刪除 {removed} 行", ko = "{added}줄 추가, {removed}줄 삭제", mn = "Нэмсэн мөр: {added}, хассан: {removed}", fr = "Lignes ajoutées : {added}, supprimées : {removed}" }
+fmt.agent_confirm_lines_added = { ja = "{count} 行を追加", en = "Lines added: {count}", zh = "新增 {count} 行", zh_hant = "新增 {count} 行", ko = "{count}줄 추가", mn = "Нэмсэн мөр: {count}", fr = "Lignes ajoutées : {count}" }
+fmt.agent_confirm_lines_removed = { ja = "{count} 行を削除", en = "Lines removed: {count}", zh = "删除 {count} 行", zh_hant = "刪除 {count} 行", ko = "{count}줄 삭제", mn = "Хассан мөр: {count}", fr = "Lignes supprimées : {count}" }
+fmt.agent_confirm_lines_unchanged = { ja = "変更のない {count} 行", en = "Unchanged lines: {count}", zh = "{count} 行未更改", zh_hant = "{count} 行未更改", ko = "변경 없는 {count}줄", mn = "Өөрчлөгдөөгүй мөр: {count}", fr = "Lignes inchangées : {count}" }
+fmt.agent_confirm_lines_more = { ja = "ほか {count} 行", en = "{count} more below", zh = "下方还有 {count} 行", zh_hant = "下方還有 {count} 行", ko = "아래에 {count}줄 더 있음", mn = "Доор өөр {count} мөр", fr = "{count} de plus ci-dessous" }
 
 menubar.view_status = { ja = "ステータスを見る", en = "View status", zh = "查看状态", zh_hant = "檢視狀態", ko = "상태 보기", mn = "Төлвийг харах", fr = "Voir l'état" }
 menubar.add_word = { ja = "単語帳に単語を追加…", en = "Add Word to Wordbook…", zh = "向单词本添加单词…", zh_hant = "將單字加入單字本…", ko = "단어장에 단어 추가…", mn = "Үгийн санд үг нэмэх…", fr = "Ajouter un mot au lexique…" }
@@ -690,6 +699,8 @@ prompts.unselected = { ja = "未選択", en = "Unselected", zh = "未选择", zh
 prompts.saved = { ja = "保存済み", en = "Saved", zh = "已保存", zh_hant = "已儲存", ko = "저장됨", mn = "Хадгалсан", fr = "Enregistré" }
 prompts.unsaved = { ja = "未保存", en = "Unsaved", zh = "未保存", zh_hant = "未儲存", ko = "저장 안 됨", mn = "Хадгалаагүй", fr = "Non enregistré" }
 prompts.save_failed = { ja = "保存できませんでした", en = "Could not save", zh = "保存失败", zh_hant = "無法儲存", ko = "저장하지 못했습니다", mn = "Хадгалж чадсангүй", fr = "Enregistrement impossible" }
+prompts.changed_by_agent = { ja = "エージェントが変更しました", en = "Changed by an agent", zh = "已由 Agent 更改", zh_hant = "已由 Agent 更改", ko = "에이전트가 변경했습니다", mn = "Агент өөрчилсөн", fr = "Modifié par un agent" }
+prompts.keep_agent_change = { ja = "このまま使う", en = "Keep this version", zh = "保留当前内容", zh_hant = "保留目前內容", ko = "이대로 사용", mn = "Энэ хэвээр ашиглах", fr = "Garder cette version" }
 prompts.copy_from = { ja = "ルールのコピー元", en = "Copy rules from", zh = "复制规则自", zh_hant = "複製規則來源", ko = "규칙 복사 원본", mn = "Дүрэм хуулах эх", fr = "Copier les règles depuis" }
 prompts.add_confirm = { ja = "追加する", en = "Add", zh = "添加", zh_hant = "加入", ko = "추가", mn = "Нэмэх", fr = "Ajouter" }
 prompts.add_example = { ja = "例を追加", en = "Add example", zh = "添加示例", zh_hant = "加入範例", ko = "예시 추가", mn = "Жишээ нэмэх", fr = "Ajouter un exemple" }
