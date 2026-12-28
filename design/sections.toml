@@ -64,6 +64,11 @@ layer = "Control icon contracts"
 board = "20.03"
 layer = "Prompts"
 
+[settings.prompts.agent-change]
+board = "20.03"
+item = "20.03.10"
+layer = "Changed by an agent"
+
 [settings.local-models.parameters]
 board = "20.04"
 item = "20.04.2"
@@ -138,6 +143,10 @@ layer = "HUD Buttons"
 [hud.command]
 board = "21.12"
 layer = "Command Mode"
+
+[hud.agent-confirm]
+board = "21.13"
+layer = "Agent Confirmation"
 
 [onboarding.usage-demo]
 board = "22.09"
@@ -338,8 +347,12 @@ board = "23.06"
 layer = "Local API"
 
 [tools.mcp]
-board = "23.07"
-layer = "MCP"
+board = "23.08"
+layer = "Agents"
+
+[tools.agents]
+board = "23.08"
+layer = "Agents"
 
 [brand]
 board = "30"
