@@ -497,7 +497,7 @@ impl HudView {
     }
 
     /// The surface every command window shares, with the probe that reports its bounds to the hit test.
-    fn window_surface(p: &Palette, width: f32, regions: &Rc<RefCell<Vec<Bounds<Pixels>>>>) -> Div {
+    pub(super) fn window_surface(p: &Palette, width: f32, regions: &Rc<RefCell<Vec<Bounds<Pixels>>>>) -> Div {
         div()
             .relative()
             .w(px(width))

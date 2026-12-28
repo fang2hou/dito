@@ -18,7 +18,7 @@ mod store_secret;
 mod updater;
 mod watch_config;
 
-pub use agents::MacPermissions;
+pub use agents::{MacPermissions, MacScreen};
 pub use chat_model::{
     ChatModelKeeper, ModelFacts, chat_left, chat_model_facts, chat_model_is_local, chat_model_label, chat_opened,
     chat_thinking_choice, follow_chat_model, warm_on_demand,

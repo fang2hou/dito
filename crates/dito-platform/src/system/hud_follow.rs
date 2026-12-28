@@ -11,7 +11,7 @@ const SETTLE_SPEED: f64 = 0.1;
 /// What the HUD draws spans this far above the window's bottom edge. Transparent window space outside it
 /// may leave the screen.
 pub(super) const FOOTPRINT_BOTTOM: f64 = 15.;
-const FOOTPRINT_TOP: f64 = 112.;
+pub(super) const FOOTPRINT_TOP: f64 = 112.;
 const CAPSULE_CENTER_Y: f64 = 61.5;
 const CAPSULE_HALF_WIDTH: f64 = 52.5;
 const CAPSULE_HALF_HEIGHT: f64 = 16.5;
@@ -55,6 +55,8 @@ pub struct HudFollowState {
     cursor: Option<Point>,
     last_tick: Option<Instant>,
     frozen: bool,
+    /// The confirmation card the window was placed for.
+    card: Option<u64>,
 }
 
 pub(super) struct FollowFrame {
@@ -67,6 +69,18 @@ pub(super) struct FollowFrame {
 }
 
 impl HudFollowState {
+    /// The user has to reach a card's buttons, so it stays where it came up. Every card finds its own place: the
+    /// pointer may still be where the last one was answered. `busy`: the pointer works the controls, or a mouse button
+    /// is held.
+    pub fn contact(&mut self, card: Option<u64>, busy: bool) -> PointerContact {
+        if card.is_some() && card != self.card {
+            *self = Self::default();
+        }
+        self.card = card;
+        let holds = if card.is_some() { self.position.is_some() } else { busy };
+        if holds { PointerContact::OnControls } else { PointerContact::Away }
+    }
+
     /// `current` is the window origin as last placed. Returns `None` while the window holds still for the pointer.
     pub(super) fn step(&mut self, current: Point, frame: &FollowFrame, now: Instant) -> Option<Point> {
         let capsule = (current.0 + frame.window_width / 2., current.1 + CAPSULE_CENTER_Y);
@@ -140,22 +154,77 @@ fn freeze_for_interaction(frozen: bool, contact: PointerContact, distance: f64, 
     }
 }
 
-pub(super) fn pointer_target(cursor: Point, window_width: f64, area: Area) -> (Point, Bounds) {
+pub(super) fn pointer_target(cursor: Point, window_width: f64, footprint_top: f64, area: Area) -> (Point, Bounds) {
     let bounds = Bounds {
         x_min: area.x,
         x_max: (area.x + area.width - window_width).max(area.x),
         y_min: area.y - FOOTPRINT_BOTTOM,
-        y_max: (area.y + area.height - FOOTPRINT_TOP).max(area.y - FOOTPRINT_BOTTOM),
+        y_max: (area.y + area.height - footprint_top).max(area.y - FOOTPRINT_BOTTOM),
     };
     let x = (cursor.0 - window_width / 2.).clamp(bounds.x_min, bounds.x_max);
     let above = cursor.1 + CURSOR_GAP;
-    let y = (if above <= bounds.y_max { above } else { cursor.1 - FLIPPED_DROP }).clamp(bounds.y_min, bounds.y_max);
+    let below = cursor.1 - footprint_top.max(FLIPPED_DROP);
+    if footprint_top > FOOTPRINT_TOP && above > bounds.y_max && below < bounds.y_min {
+        // Something this tall fits only beside the pointer.
+        let right = cursor.0 + CURSOR_GAP;
+        let x = if right <= bounds.x_max { right } else { cursor.0 - CURSOR_GAP - window_width };
+        return ((x, bounds.y_max), bounds);
+    }
+    let y = (if above <= bounds.y_max { above } else { below }).clamp(bounds.y_min, bounds.y_max);
     ((x, y), bounds)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_confirmation_card_opens_on_the_screen_and_never_under_the_pointer() {
+        const CARD_BOTTOM: f64 = 88.;
+        const WINDOW_WIDTH: f64 = 360.;
+        let laptop = Area { x: 0., y: 80., width: 1470., height: 843. };
+        for height in [200., 320., 450., 580.] {
+            for (x, y) in (0..=147).flat_map(|x| (0..843).step_by(7).map(move |y| (f64::from(x) * 10., f64::from(y)))) {
+                let cursor = (x, laptop.y + y);
+                let (window, _) = pointer_target(cursor, WINDOW_WIDTH, CARD_BOTTOM + height + 12., laptop);
+                let bottom = window.1 + CARD_BOTTOM;
+                let over = (window.0..=window.0 + WINDOW_WIDTH).contains(&cursor.0)
+                    && (bottom..=bottom + height).contains(&cursor.1);
+                assert!(!over, "a card of {height} pt covers the pointer at {cursor:?}");
+                let on_screen = window.0 >= 0.
+                    && window.0 + WINDOW_WIDTH <= laptop.width
+                    && window.1 >= laptop.y - FOOTPRINT_BOTTOM
+                    && bottom + height <= laptop.y + laptop.height;
+                assert!(on_screen, "a card of {height} pt leaves the screen for the pointer at {cursor:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_card_stays_where_it_came_up_and_the_next_one_finds_its_own_place() {
+        const HEIGHT: f64 = 400.;
+        let screen = Area { x: 0., y: 80., width: 1470., height: 843. };
+        let mut state = HudFollowState::default();
+        let mut window = (555., 65.);
+        let mut tick = |window: &mut Point, card, busy, cursor| {
+            let contact = state.contact(card, busy);
+            let (target, bounds) = pointer_target(cursor, 360., HEIGHT, screen);
+            let frame = FollowFrame { cursor, window_width: 360., target, bounds, contact, reduced_motion: false };
+            *window = state.step(*window, &frame, Instant::now()).unwrap_or(*window);
+        };
+        tick(&mut window, Some(1), false, (700., 300.));
+        let first = window;
+        let on_allow = (first.0 + 260., first.1 + 110.);
+        for busy in [false, true, false] {
+            tick(&mut window, Some(1), busy, on_allow);
+            assert_eq!(window, first, "it stays for the click");
+        }
+        tick(&mut window, Some(2), true, on_allow);
+        assert_eq!(window, pointer_target(on_allow, 360., HEIGHT, screen).0, "also while the button is still down");
+        let second = window;
+        tick(&mut window, Some(2), false, (100., 700.));
+        assert_eq!(window, second);
+    }
 
     #[test]
     fn pointer_spring_is_frame_rate_independent_and_handles_sleep() {

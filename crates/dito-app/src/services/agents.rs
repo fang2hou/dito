@@ -1,6 +1,6 @@
 use dito_agent::{Permission as Answer, Permissions};
-use dito_core::agents::PermissionStates;
-use dito_platform::{Permission, Status, permissions};
+use dito_core::agents::{PermissionStates, ScreenLock};
+use dito_platform::{Permission, Status, permissions, system};
 
 pub struct MacPermissions;
 
@@ -16,5 +16,13 @@ impl PermissionStates for MacPermissions {
             accessibility: answer(Permission::Accessibility),
             system_audio: answer(Permission::SystemAudio),
         }
+    }
+}
+
+pub struct MacScreen;
+
+impl ScreenLock for MacScreen {
+    fn locked(&self) -> bool {
+        system::screen_locked()
     }
 }

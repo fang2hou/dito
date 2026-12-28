@@ -12,10 +12,16 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 
 use super::accessibility::reduce_motion;
-use super::hud_follow::{Area, FOOTPRINT_BOTTOM, FollowFrame, HudFollowState, PointerContact, pointer_target};
+use super::hud_follow::{
+    Area, FOOTPRINT_BOTTOM, FOOTPRINT_TOP, FollowFrame, HudFollowState, PointerContact, pointer_target,
+};
 
 /// Moves smaller than this are not worth a window server round trip.
 const MIN_MOVE: f64 = 0.001;
+
+/// The command windows above the capsule need this much of the window, from its bottom edge, on the screen. A window
+/// with a confirmation card is taller, but the card is only as tall as the screen allows.
+const COMMAND_ROOM: f64 = 428.;
 
 /// The pointer in the HUD view's coordinates (origin top left), even while the window ignores mouse events.
 #[derive(Debug, Clone, Copy)]
@@ -259,7 +265,7 @@ impl<'a> HudNativeWindow<'a> {
         let frame = window.frame();
         let x = screen_frame.origin.x + (screen_frame.size.width - frame.size.width) / 2.;
         let y = (visible.origin.y + f64::from(clearance) - FOOTPRINT_BOTTOM)
-            .min(visible.origin.y + (visible.size.height - frame.size.height).max(0.));
+            .min(visible.origin.y + (visible.size.height - COMMAND_ROOM).max(0.));
         ((frame.origin.x - x).abs() > MIN_MOVE || (frame.origin.y - y).abs() > MIN_MOVE)
             .then(|| HudWindowMove(window, NSPoint::new(x, y)))
     }
@@ -279,14 +285,34 @@ impl<'a> HudNativeWindow<'a> {
             .then(|| HudWindowMove(window, NSPoint::new(x, y)))
     }
 
-    pub fn follow_pointer(&self, state: &mut HudFollowState, contact: PointerContact) -> Option<HudWindowMove> {
+    /// The window's lower left corner in AppKit's global coordinates.
+    pub fn origin(&self) -> Option<(f64, f64)> {
+        self.window().map(|window| window.frame().origin).map(|origin| (origin.x, origin.y))
+    }
+
+    /// From `bottom` points above the window's bottom edge to the menu bar.
+    pub fn room_above(&self, bottom: f32) -> Option<f32> {
+        let window = self.window()?;
+        let visible = window.screen()?.visibleFrame();
+        Some((visible.origin.y + visible.size.height - window.frame().origin.y) as f32 - bottom)
+    }
+
+    /// `content_height`: how far above its bottom edge the window draws something that must stay on the screen, when
+    /// that is more than the capsule and its controls.
+    pub fn follow_pointer(
+        &self,
+        state: &mut HudFollowState,
+        contact: PointerContact,
+        content_height: Option<f32>,
+    ) -> Option<HudWindowMove> {
         let window = self.window()?;
         let cursor = mouse_location();
         let frame = window.frame();
         let screen = screen_under(cursor, self.mtm).or_else(|| window.screen())?;
         let area = area_of(screen.visibleFrame());
         let cursor = (cursor.x, cursor.y);
-        let (target, bounds) = pointer_target(cursor, frame.size.width, area);
+        let footprint_top = content_height.map_or(FOOTPRINT_TOP, |height| f64::from(height).max(FOOTPRINT_TOP));
+        let (target, bounds) = pointer_target(cursor, frame.size.width, footprint_top, area);
         let current = state.position.unwrap_or((frame.origin.x, frame.origin.y));
         let follow = FollowFrame {
             cursor,

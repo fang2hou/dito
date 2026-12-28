@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use dito_audio::{AutoOverrides, Capture};
-use dito_core::agents;
+use dito_core::agents::{self, Confirmations, ScreenLock};
 use dito_core::audio::AudioClip;
 use dito_core::config::{ConfigStore, default_data_dir};
 use dito_core::controller::{
@@ -26,7 +26,7 @@ use dito_platform::insert::MacCorrections;
 use dito_platform::{KeychainSecrets, MacFrontmost, MacMusicMute, MacSink, Permission, Player, Status, permissions};
 use gpui_kit::Global;
 
-use crate::dev::log_sink::{LogSink, NoCorrections};
+use crate::dev::log_sink::{LogSink, NoCorrections, UnlockedScreen};
 #[cfg(feature = "mock")]
 use crate::dev::mock_router::KeywordRouter;
 #[cfg(feature = "mock")]
@@ -39,7 +39,7 @@ use crate::dev::wav_recorder::WavRecorder;
 use crate::hotkeys::Hotkeys;
 use crate::logbook::LogBook;
 use crate::opts::Opts;
-use crate::services::{InstalledCatalog, MacPermissions, MacRecordingNeeds, UpdaterService};
+use crate::services::{InstalledCatalog, MacPermissions, MacRecordingNeeds, MacScreen, UpdaterService};
 use dito_platform::{MacFocusWarmer, MacSelection};
 
 pub struct AppState {
@@ -55,6 +55,8 @@ pub struct AppState {
     /// Every recording starts here, not on `transcription`.
     pub recording: RecordingGate,
     pub local_api: LocalApi,
+    /// The changes an agent asks the user for.
+    pub confirmations: Arc<Confirmations>,
     /// Dictation aimed at one of Dito's own text fields, answered on the UI thread.
     pub own_inserts: crate::services::OwnWindowInserts,
     pub recorder: Arc<dyn Recorder>,
@@ -149,6 +151,7 @@ impl AppState {
             detectors: Some(detectors),
             meeting: Some(transcription.subscribe()),
         });
+        let confirmations = Confirmations::new(cfg.clone(), dictation.hud(), dictation.run_kinds(), pick_screen(&opts));
         agents::spawn(
             agents::Deps {
                 cfg: cfg.clone(),
@@ -157,6 +160,7 @@ impl AppState {
                 transcription: transcription.subscribe(),
                 local: local.clone(),
                 permissions: Arc::new(MacPermissions),
+                confirmations: confirmations.clone(),
                 store: store.clone(),
                 models: factory.clone(),
                 installed,
@@ -176,6 +180,7 @@ impl AppState {
             transcription,
             recording,
             local_api,
+            confirmations,
             own_inserts,
             recorder,
             capture,
@@ -346,6 +351,11 @@ fn pick_selection(opts: &Opts) -> Arc<dyn SelectionSource> {
 /// The mock app types into no other app, so there is nothing to read again.
 fn pick_corrections(opts: &Opts) -> Arc<dyn CorrectionSource> {
     if opts.mock || opts.log_sink { Arc::new(NoCorrections) } else { Arc::new(MacCorrections) }
+}
+
+/// Nobody has to unlock the screen for a mock run.
+fn pick_screen(opts: &Opts) -> Arc<dyn ScreenLock> {
+    if opts.mock { Arc::new(UnlockedScreen) } else { Arc::new(MacScreen) }
 }
 
 struct AuthorizedCapture(Arc<Capture>);
