@@ -454,6 +454,10 @@ mod tests {
             call.await.unwrap()
         }
 
+        async fn card_gone(&mut self) {
+            timeout(ANSWER_TIME, self.card.wait_for(Option::is_none)).await.expect("the card leaves").unwrap();
+        }
+
         fn no_card(&self) -> bool {
             self.card.borrow().is_none()
         }
@@ -479,7 +483,7 @@ mod tests {
         assert_eq!(dito.card().await.phase, Phase::Changed);
 
         let shown = Instant::now();
-        dito.card.wait_for(Option::is_none).await.unwrap();
+        dito.card_gone().await;
         assert_eq!(shown.elapsed(), OUTCOME_TIME);
     }
 
@@ -589,7 +593,7 @@ mod tests {
         let (call, _) = dito.ask(vec![paste_change()]);
         dito.card().await;
         call.abort();
-        dito.card.wait_for(Option::is_none).await.unwrap();
+        dito.card_gone().await;
         assert!(dito.untouched());
     }
 
@@ -635,7 +639,7 @@ mod tests {
         let (left, _) = dito.ask(vec![paste_change()]);
         dito.card().await;
         left.abort();
-        dito.card.wait_for(Option::is_none).await.unwrap();
+        dito.card_gone().await;
         assert_eq!(dito.ask(vec![paste_change()]).0.await.unwrap(), Err(NotChanged::Blocked));
     }
 
