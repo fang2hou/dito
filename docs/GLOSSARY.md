@@ -86,7 +86,7 @@ How a command is decided is in [INTENT_ROUTING.md](INTENT_ROUTING.md); how it is
 | Command link | The link `~/.local/bin/dito` to the `dito` command in the app bundle, which the Agents page installs and removes and a launch repairs after the app moved | dito コマンド | dito command | dito 命令 | `CommandLink`, `CommandState` | symlink, CLI install |
 | Right | What the user allows agents to do: read history and meetings, add words, use models, change settings and prompts, and later record. One set for all agents, all off by default | — | — | — | `Right`, `Rights` | permission (that is one macOS grants), scope |
 | Confirmation card | The card on which the user accepts or refuses, by a mouse click, a change an agent asked for | — | — | — | — | command window, dialog |
-| Access log | Which agent called which tool, when, with what outcome, which words it added and which settings it changed; never the text it read, in memory only | — | — | — | `agents/` | history |
+| Access log | Which agent called which tool, when, with what outcome, which words it added and which settings it changed; never the text it read, in memory only | — | — | — | `Access`, `Action`, `Outcome` | history |
 | Agent tool | One thing an agent can ask Dito for over MCP or with a `dito` subcommand | — | — | — | `AgentTool` | tool on its own (that is a command's prompt) |
 | Speech detection | The on-device voice activity detector model role (`Silero VAD`) that cuts live streams into utterances | 発話検出 | Speech detection | 发话检测 | `ModelKind::Vad`, `VoiceDetector` | speaker detection, diarization |
 | Tile | The horizontal card control representing one saved cloud configuration | — | — | — | `ConfigTile`, `config_tiles/` | card (cards are grouped containers) |

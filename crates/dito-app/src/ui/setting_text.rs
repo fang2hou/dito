@@ -97,3 +97,19 @@ fn spoken_languages(lang: Lang, languages: &[PreferredLanguage]) -> String {
         _ => joined(lang, &languages.iter().map(|language| language.name(lang).to_owned()).collect::<Vec<_>>()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dito_core::config::Config;
+
+    use super::*;
+
+    #[test]
+    fn every_saved_value_has_words_and_only_the_height_is_a_number() {
+        for setting in Setting::ALL {
+            let value = setting.value(&Config::default());
+            let is_raw = setting_value(Lang::En, setting, &value) == value.to_string();
+            assert_eq!(is_raw, setting == Setting::HudHeightLevel, "{}", setting.name());
+        }
+    }
+}

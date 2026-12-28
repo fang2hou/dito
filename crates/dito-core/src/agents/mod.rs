@@ -3,6 +3,7 @@
 
 mod access;
 mod connection;
+mod prompts;
 mod server;
 mod settings;
 mod socket;
@@ -17,7 +18,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use access::AccessList;
-pub use access::{Access, Action, Outcome};
+pub use access::{Access, Action, Outcome, shown_text};
 use server::AgentServer;
 pub use settings::{Setting, SettingChange};
 pub use socket::ClaimError;
@@ -74,8 +75,9 @@ impl AgentAccess {
 pub fn spawn(deps: Deps, rt: &tokio::runtime::Handle) -> AgentAccess {
     let (tx, status) = watch::channel(ServiceStatus::Stopped);
     let retry = Arc::new(Notify::new());
-    let recent = AccessList::new().subscribe();
-    rt.spawn(supervise(Arc::new(deps), tx, retry.clone()));
+    let accesses = Arc::new(AccessList::new());
+    let recent = accesses.subscribe();
+    rt.spawn(supervise(AgentServer { deps: Arc::new(deps), accesses }, tx, retry.clone()));
     AgentAccess { status, recent, retry }
 }
 
@@ -85,10 +87,10 @@ struct Listener {
 }
 
 impl Listener {
-    fn start(deps: &Arc<Deps>) -> Result<Self, ClaimError> {
-        let socket = Socket::claim(&deps.data_dir)?;
+    fn start(server: &AgentServer) -> Result<Self, ClaimError> {
+        let socket = Socket::claim(&server.deps.data_dir)?;
         let cancel = CancellationToken::new();
-        let task = tokio::spawn(accept(socket, deps.clone(), cancel.clone()));
+        let task = tokio::spawn(accept(socket, server.clone(), cancel.clone()));
         Ok(Self { cancel, task })
     }
 
@@ -99,7 +101,7 @@ impl Listener {
     }
 }
 
-async fn accept(socket: Socket, deps: Arc<Deps>, cancel: CancellationToken) {
+async fn accept(socket: Socket, server: AgentServer, cancel: CancellationToken) {
     let mut connections = JoinSet::new();
     let mut limit_logged = false;
     loop {
@@ -116,7 +118,7 @@ async fn accept(socket: Socket, deps: Arc<Deps>, cancel: CancellationToken) {
                 }
             }
             Ok(stream) => {
-                connections.spawn(server::serve(AgentServer::new(deps.clone()), stream, cancel.clone()));
+                connections.spawn(server::serve(server.clone(), stream, cancel.clone()));
             }
             Err(e) => {
                 tracing::warn!("agent access could not accept a connection: {e}");
@@ -128,8 +130,8 @@ async fn accept(socket: Socket, deps: Arc<Deps>, cancel: CancellationToken) {
     while connections.join_next().await.is_some() {}
 }
 
-async fn supervise(deps: Arc<Deps>, status: watch::Sender<ServiceStatus>, retry: Arc<Notify>) {
-    let mut config = deps.cfg.subscribe();
+async fn supervise(server: AgentServer, status: watch::Sender<ServiceStatus>, retry: Arc<Notify>) {
+    let mut config = server.deps.cfg.subscribe();
     let mut listener: Option<Listener> = None;
     loop {
         let wanted = config.borrow_and_update().agents.enabled;
@@ -139,7 +141,7 @@ async fn supervise(deps: Arc<Deps>, status: watch::Sender<ServiceStatus>, retry:
                 tracing::info!("agent access stopped");
                 status.send_replace(ServiceStatus::Stopped);
             }
-            None if wanted => listener = open(&deps, &status),
+            None if wanted => listener = open(&server, &status),
             None => {
                 if !matches!(*status.borrow(), ServiceStatus::Stopped) {
                     status.send_replace(ServiceStatus::Stopped);
@@ -168,8 +170,8 @@ fn is_blocked(status: &ServiceStatus) -> bool {
 }
 
 /// Says nothing new while another Dito still holds the socket, so waiting for it fills no log and redraws no page.
-fn open(deps: &Arc<Deps>, status: &watch::Sender<ServiceStatus>) -> Option<Listener> {
-    match Listener::start(deps) {
+fn open(server: &AgentServer, status: &watch::Sender<ServiceStatus>) -> Option<Listener> {
+    match Listener::start(server) {
         Ok(started) => {
             tracing::info!("agent access is on");
             status.send_replace(ServiceStatus::Running);

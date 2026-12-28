@@ -26,6 +26,9 @@ pub fn tool_list() -> ListToolsResult {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AgentTool {
     Status,
+    ReadSettings,
+    ChangeSettings,
+    ReadPrompts,
 }
 
 struct Spec {
@@ -38,7 +41,7 @@ struct Spec {
 }
 
 impl AgentTool {
-    pub const ALL: [Self; 1] = [Self::Status];
+    pub const ALL: [Self; 4] = [Self::Status, Self::ReadSettings, Self::ChangeSettings, Self::ReadPrompts];
 
     fn spec(self) -> Spec {
         match self {
@@ -49,6 +52,56 @@ impl AgentTool {
                 right: None,
                 read_only: true,
                 input: json!({ "type": "object", "properties": {} }),
+            },
+            Self::ReadSettings => Spec {
+                name: "read_settings",
+                description: "Lists the settings of Dito that agents may change, with their values, the allowed \
+                              values, and the values the user has to confirm. Read them before a change.",
+                right: Some(Right::ChangeSettingsAndPrompts),
+                read_only: true,
+                input: json!({ "type": "object", "properties": {} }),
+            },
+            Self::ChangeSettings => Spec {
+                name: "change_settings",
+                description: "Changes up to three settings of Dito, all of them or none, and answers with the old \
+                              and the new values. Change only what the user asked for.",
+                right: Some(Right::ChangeSettingsAndPrompts),
+                read_only: false,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "changes": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 3,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string", "description": "A name from read_settings." },
+                                    "value": {
+                                        "type": ["string", "boolean", "integer", "array"],
+                                        "items": { "type": "string" },
+                                        "description": "One of the allowed values."
+                                    }
+                                },
+                                "required": ["name", "value"]
+                            }
+                        }
+                    },
+                    "required": ["changes"]
+                }),
+            },
+            Self::ReadPrompts => Spec {
+                name: "read_prompts",
+                description: "Reads the prompts Dito uses to polish dictations in one language: the common rules, \
+                              and the instruction and examples of each app.",
+                right: Some(Right::ChangeSettingsAndPrompts),
+                read_only: true,
+                input: json!({
+                    "type": "object",
+                    "properties": { "language": { "type": "string", "enum": ["ja", "en", "zh"] } },
+                    "required": ["language"]
+                }),
             },
         }
     }
@@ -67,7 +120,8 @@ impl AgentTool {
 
     fn definition(self) -> Tool {
         let Spec { name, description, read_only, input, .. } = self.spec();
-        Tool::new(name, description, object(input)).with_annotations(ToolAnnotations::new().read_only(read_only))
+        Tool::new(name, description, object(input))
+            .with_annotations(ToolAnnotations::new().read_only(read_only).destructive(false))
     }
 }
 
