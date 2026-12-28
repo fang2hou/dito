@@ -1,10 +1,10 @@
 //! SQLite-backed history and wordbook.
 
 use std::path::Path;
-use std::sync::atomic::AtomicU64;
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::Connection;
+use tokio::sync::watch;
 
 mod activity;
 mod chats;
@@ -32,8 +32,8 @@ pub struct Store {
     conn: Mutex<Connection>,
     /// Asked for every row, because the time zone can change while Dito runs.
     utc_offset_secs: Box<dyn Fn() -> i32 + Send + Sync>,
-    /// Bumped by every wordbook write, so a running session knows when to read the wordbook again.
-    wordbook_revision: AtomicU64,
+    /// Bumped by every wordbook write, so that a running session and an open page read the wordbook again.
+    wordbook_revision: watch::Sender<u64>,
 }
 
 impl Store {
@@ -61,7 +61,7 @@ impl Store {
         let store = Self {
             conn: Mutex::new(conn),
             utc_offset_secs: Box::new(utc_offset_secs),
-            wordbook_revision: AtomicU64::new(0),
+            wordbook_revision: watch::Sender::new(0),
         };
         store.recover_chats()?;
         Ok(store)
@@ -69,6 +69,10 @@ impl Store {
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().expect("store connection mutex poisoned")
+    }
+
+    pub(crate) fn utc_offset_secs(&self) -> i32 {
+        (self.utc_offset_secs)()
     }
 
     fn day_of(&self, ts: i64) -> String {

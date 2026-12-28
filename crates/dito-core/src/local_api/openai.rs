@@ -82,7 +82,7 @@ impl From<&ProviderError> for ApiError {
                 (StatusCode::INTERNAL_SERVER_ERROR, "server_error", "The model could not answer.")
             }
         };
-        tracing::warn!("local api: {e}");
+        tracing::warn!("a model did not answer another program: {e}");
         Self { status, kind: "api_error", code, message: message.into() }
     }
 }

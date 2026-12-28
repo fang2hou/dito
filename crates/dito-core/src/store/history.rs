@@ -108,9 +108,8 @@ impl Store {
         let mut args: Vec<rusqlite::types::Value> = Vec::new();
         if let Some(q) = f.query.as_deref().filter(|q| !q.trim().is_empty()) {
             // For a command row these are the instruction, the result and the text it worked on.
-            sql.push_str(
-                " AND (raw LIKE ?1 ESCAPE '\\' OR polished LIKE ?1 ESCAPE '\\' OR source LIKE ?1 ESCAPE '\\')",
-            );
+            sql.push_str(" AND (raw LIKE ?1 ESCAPE '\\' OR polished LIKE ?1 ESCAPE '\\'");
+            sql.push_str(if f.for_agents { ")" } else { " OR source LIKE ?1 ESCAPE '\\')" });
             let esc = q.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
             args.push(format!("%{esc}%").into());
             // The index narrows the rows; the `LIKE` above still decides the match, so the result is what it was
@@ -119,6 +118,9 @@ impl Store {
                 sql.push_str(" AND id IN (SELECT rowid FROM history_fts WHERE history_fts MATCH ?2)");
                 args.push(phrase.into());
             }
+        }
+        if f.for_agents {
+            sql.push_str(" AND TRIM(COALESCE(polished, raw)) != ''");
         }
         if let Some(since) = f.since_ts {
             sql.push_str(&format!(" AND ts >= ?{}", args.len() + 1));

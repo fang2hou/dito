@@ -263,6 +263,8 @@ impl WordbookPage {
     pub fn new(st: Arc<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         services::watch_config(&st, cx);
         Self::watch_suggestions(&st, cx);
+        // The page's own words arrive this way too, like those an agent adds.
+        ui::observe(st.store.wordbook_changes(), cx, |this: &mut Self, _, cx| this.load(cx));
         let lang = st.cfg.get().general.lang();
         let add = cx.new(|cx| InputState::new(window, cx).placeholder(lang.tr(Tr::WordbookExampleHint)));
         let add_spoken = cx.new(|cx| InputState::new(window, cx).placeholder(lang.tr(Tr::WordbookSpokenExample)));
@@ -354,10 +356,7 @@ impl WordbookPage {
                     this.set_add_form(form, window, cx);
                 }
                 match added {
-                    Ok(true) => {
-                        this.succeeded(cx);
-                        this.load(cx);
-                    }
+                    Ok(true) => this.succeeded(cx),
                     // A repeated word changes nothing, so it neither fails nor clears a banner.
                     Ok(false) => {}
                     Err(e) => this.failed(Failure::Add, &e, cx),
@@ -416,7 +415,6 @@ impl WordbookPage {
                 if matches!(saved, Ok(true)) {
                     // The wordbook was written, whatever became of the dialog while the save ran.
                     this.succeeded(cx);
-                    this.load(cx);
                     if open {
                         this.close_edit(window, cx);
                     }
@@ -670,10 +668,7 @@ impl WordbookPage {
             })
             .await;
             let _ = this.update(cx, |this, cx| match imported {
-                Ok(_) => {
-                    this.succeeded(cx);
-                    this.load(cx);
-                }
+                Ok(_) => this.succeeded(cx),
                 Err(e) => this.failed(Failure::Import, &e, cx),
             });
         })

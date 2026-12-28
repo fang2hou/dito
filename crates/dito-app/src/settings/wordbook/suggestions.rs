@@ -469,6 +469,13 @@ mod tests {
     }
 
     #[test]
+    fn a_word_added_elsewhere_appears_on_the_open_page() {
+        let mut rig = SettingsRig::open(Page::Wordbook);
+        rig.state().store.add_words(&["Northwind".to_owned()], 1).unwrap();
+        wait_until("the word is listed", || rig.wordbook(|page, _, _| page.listed().contains(&"Northwind".to_owned())));
+    }
+
+    #[test]
     fn the_buttons_work_with_the_keyboard_and_the_focus_goes_on_to_the_next_row() {
         let mut rig = SettingsRig::open(Page::Wordbook);
         suggest(&rig, ["A1", "B2", "C3", "D4", "E5", "F6"].map(|term| heard(term, "form")).to_vec());
