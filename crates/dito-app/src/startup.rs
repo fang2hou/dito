@@ -293,20 +293,9 @@ fn retry_hotkeys_when_allowed(st: Arc<AppState>, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use dito_core::controller::RecorderError;
-    use dito_core::factory::FixedEngines;
-    use dito_core::provider::mock::{MockTextModel, MockTranscriber};
-    use dito_core::store::Sources;
-    use dito_core::transcription::{
-        self, AudioSource, ChunkSink, EnergyDetectors, LiveAudio, LiveInput, SessionState, TranscriptionDeps,
-    };
     use dito_platform::Status;
 
-    use super::{LAST_WORDS_WAIT, LaunchWindow, launch_window, save_what_runs};
-    use crate::dev::test_app::{TestApp, wait_until};
+    use super::{LaunchWindow, launch_window};
     use crate::settings;
 
     const OK: Status = Status::Granted;
@@ -361,6 +350,23 @@ mod tests {
     fn the_dev_flag_opens_settings() {
         assert_eq!(launch_window(true, true, false, OK, OK), Some(LaunchWindow::Settings(settings::Page::General)));
     }
+}
+
+#[cfg(all(test, feature = "screenshots"))]
+mod quit_tests {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use dito_core::controller::RecorderError;
+    use dito_core::factory::FixedEngines;
+    use dito_core::provider::mock::{MockTextModel, MockTranscriber};
+    use dito_core::store::Sources;
+    use dito_core::transcription::{
+        self, AudioSource, ChunkSink, EnergyDetectors, LiveAudio, LiveInput, SessionState, TranscriptionDeps,
+    };
+
+    use super::{LAST_WORDS_WAIT, save_what_runs};
+    use crate::dev::test_app::{TestApp, wait_until};
 
     struct Talking;
 

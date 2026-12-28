@@ -315,5 +315,5 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
     .detach();
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "screenshots"))]
 mod tests;
