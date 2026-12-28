@@ -136,6 +136,11 @@ board = "21.04"
 item = "21.04.2"
 layer = "Update available"
 
+[hud.menu-bar.meeting-recording]
+board = "21.04"
+item = "21.04.3"
+layer = "Recording a meeting"
+
 [hud.buttons]
 board = "21.09"
 layer = "HUD Buttons"
@@ -147,6 +152,16 @@ layer = "Command Mode"
 [hud.agent-confirm]
 board = "21.13"
 layer = "Agent Confirmation"
+
+[hud.agent-confirm.recording]
+board = "21.13"
+item = "21.13.10"
+layer = "A meeting recording"
+
+[hud.agent-confirm.recording-result]
+board = "21.13"
+item = "21.13.11"
+layer = "Recording started and stopped"
 
 [onboarding.usage-demo]
 board = "22.09"
