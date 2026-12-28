@@ -67,18 +67,28 @@ impl AccessList {
 /// A name is only looked at, so what shapes a letter without being seen goes as well. U+FE0F stays, because emoji need it.
 pub(super) fn shown_name(claimed: &str) -> String {
     let unseen = |c| hides_text(c) || (shapes_letters(c) && c != '\u{fe0f}');
-    one_line(claimed, unseen).chars().take(MAX_NAME).collect()
+    let seen: String = claimed.chars().map(|c| if unseen(c) { ' ' } else { c }).collect();
+    one_line(&seen).chars().take(MAX_NAME).collect()
 }
 
 /// Text an agent chose, as one line that looks like what it is. Characters that hide or reorder text could make the
-/// user agree to something else than they read, so each becomes a space.
+/// user agree to something else than they read, so each becomes a space, and one that shapes another character stays only
+/// where it does: a row of them, or one behind every letter, can carry a whole text.
 pub fn shown_text(text: &str) -> String {
-    one_line(text, hides_text)
+    let mut seen = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if hides_text(c) {
+            seen.push(' ');
+        } else if !shapes_letters(c) || has_effect(c, seen.chars().next_back(), chars.peek().copied()) {
+            seen.push(c);
+        }
+    }
+    one_line(&seen)
 }
 
-fn one_line(text: &str, unseen: impl Fn(char) -> bool) -> String {
-    let seen: String = text.chars().map(|c| if unseen(c) { ' ' } else { c }).collect();
-    seen.split_whitespace().collect::<Vec<_>>().join(" ")
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Control characters, what Unicode calls format characters and default ignorable ones, where they are used outside
@@ -86,16 +96,31 @@ fn one_line(text: &str, unseen: impl Fn(char) -> bool) -> String {
 fn hides_text(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
+            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
 }
 
 /// Nothing by itself, but a part of the word it is in: it chooses the form of a kanji, an emoji or a Mongolian letter,
 /// or joins or parts its neighbors.
-pub(super) fn shapes_letters(c: char) -> bool {
+fn shapes_letters(c: char) -> bool {
     matches!(c,
         '\u{180b}'..='\u{180f}' | '\u{200c}' | '\u{200d}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Whether `shaping` can change how its neighbors look, one at a time.
+fn has_effect(shaping: char, before: Option<char>, after: Option<char>) -> bool {
+    let Some(before) = before else { return false };
+    let shapeable = |c: char| !c.is_ascii() && !c.is_whitespace() && !hides_text(c) && !shapes_letters(c);
+    match shaping {
+        '\u{e0100}'..='\u{e01ef}' => {
+            matches!(before, '\u{3400}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' | '\u{20000}'..='\u{3ffff}')
+        }
+        '\u{180b}'..='\u{180f}' => matches!(before, '\u{1820}'..='\u{18aa}'),
+        '\u{200c}' | '\u{200d}' => (shapeable(before) || before == '\u{fe0f}') && after.is_some_and(shapeable),
+        '\u{fe0f}' => shapeable(before) || matches!(before, '0'..='9' | '#' | '*'),
+        _ => shapeable(before),
+    }
 }
 
 #[cfg(test)]
