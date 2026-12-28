@@ -23,8 +23,7 @@ use crate::state::AppState;
 
 const FULL_ROOM: f32 = 600.;
 const LOW_ROOM: f32 = 360.;
-const LOWEST_ROOM: f32 = 280.;
-const PROMPT_LOWEST_ROOM: f32 = 312.;
+const LOWEST_ROOM: f32 = 328.;
 
 struct Case {
     name: &'static str,
@@ -185,8 +184,8 @@ fn cases() -> Vec<Case> {
         prompt("prompt-long", common_rules(false, COMMON, REWRITTEN)),
         prompt("prompt-examples", slack_rules()),
         prompt("prompt-undo", common_rules(true, &small, COMMON)),
-        Case { room: PROMPT_LOWEST_ROOM, ..prompt("prompt-low", common_rules(false, COMMON, REWRITTEN)) },
-        Case { room: PROMPT_LOWEST_ROOM, ..prompt("prompt-undo-low", common_rules(true, &small, COMMON)) },
+        Case { room: LOWEST_ROOM, ..prompt("prompt-low", common_rules(false, COMMON, REWRITTEN)) },
+        Case { room: LOWEST_ROOM, ..prompt("prompt-undo-low", common_rules(true, &small, COMMON)) },
         Case { outcome: Some(Phase::Changed), ..prompt("prompt-undone", common_rules(true, &small, COMMON)) },
         paste(),
     ]
@@ -230,9 +229,11 @@ pub async fn run(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
                     cx.update(|cx| view.update(cx, |view, cx| view.show_card(Card { phase, ..card }, cx)));
                     cx.background_executor().timer(Duration::from_millis(200)).await;
                 }
-                // The first frame measures what the second one draws a scroll thumb for.
-                render(cx, window);
-                cx.background_executor().timer(Duration::from_millis(200)).await;
+                // The first frames measure what fits, and the last one draws a scroll thumb for the rest.
+                for _ in 0..3 {
+                    render(cx, window);
+                    cx.background_executor().timer(Duration::from_millis(60)).await;
+                }
                 if let Some(image) = render(cx, window) {
                     let name = format!("agent-confirm-{}-{tag}-{}.png", case.name, theme_tag(appearance));
                     save(dir, &name, over_backdrop(&image, backdrop));

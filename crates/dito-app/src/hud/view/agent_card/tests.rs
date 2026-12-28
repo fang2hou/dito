@@ -14,11 +14,14 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::super::layout::CAPSULE_TOP;
-use super::{CARD_MIN_H, CARD_PAD, CLICKS_IGNORED, HudView, PROMPT_MIN_H, ROOM_FOR_ALL};
+use super::{CARD_GAP, CARD_PAD, CLICKS_IGNORED, HudView, LEAST_IN_VIEW, LINE_H, TIME_LINE_H};
 use crate::dev::test_app::{TestApp, wait_until};
 use crate::hud::{self, CARD_HEADROOM, px};
 use crate::services;
 use crate::ui::{self, CONTROL_H, Root};
+
+/// The least the centered position leaves above the capsule.
+const LOWEST_ROOM: f32 = 328.;
 
 type Call = JoinHandle<Result<(), NotChanged>>;
 
@@ -55,8 +58,30 @@ impl Rig {
         };
         let request = Request { agent: "test-agent".into(), change: Change::Settings(changes), apply: Box::new(apply) };
         let call = self.request(request, CancellationToken::new());
-        self.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());
+        self.until("the card is drawn", Self::card_is_drawn);
         call
+    }
+
+    /// Lets the card find out, frame by frame, how much of it fits.
+    fn give_room(&mut self, room: f32) {
+        self.update_view(|view, cx| view.card_stands(Some(room), cx));
+        self.settle();
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..6 {
+            if self.window().is_some() {
+                self.update_view(|_, cx| cx.notify());
+            }
+        }
+    }
+
+    fn card_is_drawn(&mut self) -> bool {
+        self.window().is_some() && {
+            self.update_view(|_, cx| cx.notify());
+            let view = self.view();
+            self.app.cx.update(|cx| view.read(cx).card.drawn)
+        }
     }
 
     fn request(&self, request: Request, cancelled: CancellationToken) -> Call {
@@ -72,16 +97,9 @@ impl Rig {
         let apply = |cfg: &Config| Some(cfg.clone());
         let request = Request { agent: "test-agent".into(), change: Change::Prompt(change), apply: Box::new(apply) };
         let call = self.request(request, CancellationToken::new());
-        self.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());
+        self.until("the card is drawn", Self::card_is_drawn);
         self.settle();
         call
-    }
-
-    /// Draws the frames a card needs to measure its lines and to bring the first change into view.
-    fn settle(&mut self) {
-        for _ in 0..3 {
-            self.update_view(|_, cx| cx.notify());
-        }
     }
 
     /// The rows of the text that are fully in view, and how many lines the card says are below.
@@ -296,7 +314,7 @@ fn the_buttons_stay_while_the_rest_scrolls_on_a_low_screen() {
     let call = rig.ask_for(vec![paste_change(); 3]);
     let full = rig.card_bounds().unwrap();
     assert!(full.size.height > px(ROOM));
-    rig.update_view(|view, cx| view.card_stands(Some(ROOM), cx));
+    rig.give_room(ROOM);
     let low = rig.card_bounds().unwrap();
     assert!(low.size.height <= px(ROOM));
     assert_eq!(low.bottom(), full.bottom());
@@ -333,6 +351,7 @@ fn the_wait_starts_again_for_a_card_that_moved_or_is_a_new_one() {
         view.set_card(next, cx);
         view.card_stands(None, cx);
     });
+    (0..2).for_each(|_| rig.update_view(|_, cx| cx.notify()));
     rig.present_a_frame();
     rig.press(allow);
     let view = rig.view();
@@ -362,9 +381,8 @@ fn the_second_click_of_a_double_click_stays_in_the_card() {
 
 /// The longest texts there are: everything polishing starts to send, with a long server name.
 #[test]
-fn the_change_and_the_buttons_fit_in_every_language_and_a_card_without_room_does_not_open() {
+fn the_change_the_server_and_the_buttons_fit_in_every_language_and_a_card_without_room_does_not_open() {
     const HOST: &str = "inference-gateway.ap-northeast-1.models.example.net";
-    const TWO_LINES: f32 = 42.;
     let mut rig = Rig::new();
     services::save_config(&rig.app.st, |cfg| {
         cfg.text_model.source = Source::Provider;
@@ -383,7 +401,7 @@ fn the_change_and_the_buttons_fit_in_every_language_and_a_card_without_room_does
     };
     let request = Request { agent: "W".repeat(32), change: Change::Settings(vec![change]), apply: Box::new(apply) };
     let call = rig.request(request, CancellationToken::new());
-    rig.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());
+    rig.until("the card is drawn", Rig::card_is_drawn);
     for language in [
         DisplayLanguage::Ja,
         DisplayLanguage::En,
@@ -394,22 +412,23 @@ fn the_change_and_the_buttons_fit_in_every_language_and_a_card_without_room_does
         DisplayLanguage::Fr,
     ] {
         services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
-        for room in [CARD_MIN_H, 328., ROOM_FOR_ALL - 1., ROOM_FOR_ALL] {
-            rig.update_view(|view, cx| view.card_stands(Some(room), cx));
-            rig.update_view(|_, cx| cx.notify());
+        for room in [LOWEST_ROOM, 374., 452., 600.] {
+            rig.give_room(room);
             let place = format!("{language:?} in {room} pt");
             let card = rig.card_bounds().unwrap();
             assert!(card.size.height <= px(room), "{place}: the card is {:?} high", card.size.height);
             let view = rig.view();
-            let list = rig.app.cx.update(|cx| view.read(cx).card.scroll.bounds().size.height);
-            assert!(list >= px(TWO_LINES), "{place}: the list has {list:?}");
+            let list = rig.app.cx.update(|cx| view.read(cx).card.scroll.bounds());
+            assert!(list.size.height >= px(LEAST_IN_VIEW), "{place}: the list has {:?}", list.size.height);
             let row = card.bottom() - px(CARD_PAD + CONTROL_H);
+            let server = row - px(TIME_LINE_H + 2. * CARD_GAP) - list.bottom() - px(CARD_GAP);
+            assert!(server >= px(2. * LINE_H), "{place}: the line with the server has {server:?}");
             for (y, lit) in [(row - px(4.), false), (row + px(3.), true), (row + px(CONTROL_H - 3.), true)] {
                 assert_eq!(rig.lights_up("agent-card-allow", point(rig.button(true).x, y)), lit, "{place}: the button");
             }
         }
     }
-    rig.update_view(|view, cx| view.card_stands(Some(CARD_MIN_H - 1.), cx));
+    rig.give_room(240.);
     assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
 }
 
@@ -448,20 +467,19 @@ fn a_prompt_opens_at_its_first_change() {
 }
 
 #[test]
-fn two_lines_of_a_prompt_show_in_the_least_room_and_with_less_no_card_opens() {
+fn two_lines_of_a_prompt_show_on_the_lowest_screen_and_with_less_no_card_opens() {
     let mut rig = Rig::new();
     let text: Vec<_> = (0..9).map(|line| format!("line {line}")).collect();
     let call = rig.ask_for_text(true, &text.join("\n"), "the user's own text");
     for language in [DisplayLanguage::Ja, DisplayLanguage::Mn, DisplayLanguage::Fr] {
         services::save_config(&rig.app.st, |cfg| cfg.general.display_language = language);
-        rig.update_view(|view, cx| view.card_stands(Some(PROMPT_MIN_H), cx));
-        rig.settle();
-        assert!(rig.card_bounds().unwrap().size.height <= px(PROMPT_MIN_H));
+        rig.give_room(LOWEST_ROOM);
+        assert!(rig.card_bounds().unwrap().size.height <= px(LOWEST_ROOM));
         let (rows, below) = rig.rows_in_view();
         assert!(rows.len() >= 2, "{language:?}: only {rows:?} of the lines show");
         assert_eq!(rows.len() + below, 10);
     }
-    rig.update_view(|view, cx| view.card_stands(Some(PROMPT_MIN_H - 1.), cx));
+    rig.give_room(300.);
     assert_eq!(rig.answer(call), Err(NotChanged::NoRoom));
 }
 

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use dito_core::agents::{Change, NotChanged, PromptChange, PromptName, Request};
+use dito_core::config::ConfigStore;
 use dito_core::i18n::Lang;
 use dito_core::prompts::{AppRules, AppTarget, PromptId};
 use gpui_kit::{EntityInputHandler, Focusable, Pixels, Point, point, px};
@@ -34,7 +35,7 @@ fn open() -> SettingsRig {
             cfg.agents.rights.change_settings_and_prompts = true;
         })
         .unwrap();
-    rig.point_at(point(px(0.), px(0.)));
+    rig.prompts(|page, window, cx| page.switch(Lang::Ja, AppTarget::General, window, cx));
     rig
 }
 
@@ -111,10 +112,20 @@ fn an_agents_change_shows_at_once_and_a_later_save_of_the_page_keeps_it() {
     assert_eq!(saved(&rig, &common()), "written again");
     assert_eq!(shown(&mut rig, Editor::Common), "written again");
     assert_eq!(kept(&rig, &common()), Some(own.clone()));
+    let after_a_restart = ConfigStore::open(rig.state().cfg.path().to_owned()).unwrap().get();
+    assert_eq!(after_a_restart.agents.kept_prompts, rig.state().cfg.get().agents.kept_prompts);
+
+    // Both in the same moment, before the page has drawn the agent's text.
+    let state = rig.state();
+    rig.prompts(|page, _, cx| {
+        state.cfg.update(|cfg| cfg.change_prompt_for_agent(&common(), rules("written at last"))).unwrap();
+        page.changed(Editor::Application, cx);
+        page.save(cx);
+    });
+    assert_eq!(saved(&rig, &common()), "written at last");
 
     rig.prompts(|page, window, cx| {
-        page.undo(Editor::Common, window, cx);
-        page.undo(Editor::Common, window, cx);
+        (0..3).for_each(|_| page.undo(Editor::Common, window, cx));
     });
     assert_eq!(shown(&mut rig, Editor::Common), own, "the undo button knows every step");
 }

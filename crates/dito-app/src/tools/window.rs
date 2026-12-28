@@ -42,6 +42,14 @@ pub fn open(st: Arc<AppState>, cx: &mut App) {
     }
 }
 
+/// Opens the window on the meeting being recorded.
+pub fn open_recording(st: Arc<AppState>, cx: &mut App) {
+    open(st, cx);
+    if let Some((window, tools)) = handle(cx) {
+        let _ = window.update(cx, |_, window, cx| tools.update(cx, |tools, cx| tools.show_recording(window, cx)));
+    }
+}
+
 pub(crate) fn bring_to_front(cx: &mut App) -> bool {
     show_in_existing_window(true, cx)
 }

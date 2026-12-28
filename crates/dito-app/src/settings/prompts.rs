@@ -671,6 +671,19 @@ impl PromptsPage {
                     self.samples.push(input);
                 }
             }
+            "agent-change" => {
+                self.switch(self.lang, AppTarget::builtin("herdr").expect("built-in app rules"), window, cx);
+                let changed = [Editor::Common, Editor::Application].map(|editor| self.prompt(editor));
+                let text = AppRules {
+                    instruction: self.drafts.default_app_rules(self.lang, &self.target).instruction,
+                    samples: vec![dito_core::i18n::sample_utterance(self.lang).to_owned()],
+                };
+                services::save_config(&self.st, |config| {
+                    for prompt in &changed {
+                        config.change_prompt_for_agent(prompt, text.clone());
+                    }
+                });
+            }
             "custom" | "removeapp" => {
                 self.drafts.add_application("com.apple.AppStore", "App Store", &AppTarget::General);
                 self.apps = app_choices(&self.drafts);

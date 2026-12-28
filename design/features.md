@@ -76,7 +76,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 - Errors explain the reason and offer Retry or Open Settings; they close after 3 seconds, and hovering keeps them open.
 - Hovering shows the speech language selector, button tooltips and the Stop button.
 - Its appearance (system, light or dark; dark by default) is set separately from the settings window.
-- When an AI agent asks for a change that needs the user's consent, a card above the place of the capsule names the agent, the old and new values and where content would go. Only the mouse answers it, the app in front keeps the keyboard, and after 45 seconds without an answer nothing changes (`design:hud/agent-confirm`).
+- When an AI agent asks for a change that needs the user's consent, a card above the place of the capsule names the agent, the old and new values and where content would go. Only the mouse answers it, the app in front keeps the keyboard, and after 45 seconds without an answer nothing changes (`design:hud/agent-confirm`). For a prompt the card shows the changed lines. The Prompts page then says エージェントが変更しました, with 元に戻す for the user's own text and × to keep the change (`design:settings/prompts/agent-change`).
 
 ## Settings
 
@@ -109,6 +109,8 @@ The Wordbook can find candidate terms in pasted text or in a Markdown, plain tex
 
 A waveform icon showing the engine status and today's character count, with shortcuts to the Tools window, History, Wordbook, Status, Settings and Quit. When a newer release is available, a conditional item appears above Settings (`design:hud/menu-bar/update-available`) and opens the standalone updater window without adding a badge dot to the menu bar icon. It never changes settings.
 
+While a meeting is recorded, whoever started it, the icon becomes a ring with a dot and the time runs beside it; while the recording is paused, the ring holds two bars and the time stands still (`design:hud/menu-bar/meeting-recording`). A group at the top of the menu then says the same and opens the meeting in the Tools window, pauses or resumes the recording, or stops it at once. The stopped meeting is saved and can be continued. A dictation does not change the mark.
+
 ## Updates
 
 - Dito checks the release manifest on GitHub Pages silently at launch when auto-check is enabled, without opening any window or sending usage data. Preferences (auto-check on launch and the update channel: Stable, Beta or Alpha, each also taking every more stable channel, never downgrading) and manual checks live on the Dito について page under アップデート (`design:settings/about`), its only home.
@@ -118,7 +120,7 @@ A waveform icon showing the engine status and today's character count, with shor
 ## Dock
 
 - **Dock icon (General, off by default).** Off, Dito runs from the menu bar alone and has no Dock tile. While a window is open the tile comes back, so the window can be found with the Dock and Cmd-Tab, and it leaves again when the last window closes.
-- **Dock menu.** Right-clicking the tile lists ツールを開く, then Settings and the History, Wordbook and Status rows of the menu bar menu, with no status line. Like the menu bar, it only opens windows and pages.
+- **Dock menu.** Right-clicking the tile lists ツールを開く, then Settings and the History, Wordbook and Status rows of the menu bar menu, with no status line. It only opens windows and pages.
 - **Reopen.** Clicking the tile, or opening Dito again from Finder or Spotlight, while it runs with no window opens Settings on General.
 
 ## Onboarding
