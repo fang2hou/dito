@@ -154,6 +154,7 @@ fn nav_item<H: NavHost>(host: &H, c: &Ctx, cx: &mut Context<H>, rail: bool, page
     let id = ElementId::from(("nav", page.index()));
     let hit = div()
         .id(id.clone())
+        .debug_selector(|| format!("nav-{}", page.index()))
         .h(px(NAV_H))
         .relative()
         .rounded(px(12.))

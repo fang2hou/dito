@@ -6,7 +6,9 @@ use std::time::Duration;
 use gpui_kit::*;
 
 use super::input::redraw;
-use super::{demo, hud, local_api, onboarding, pages, readme_film, startup, text_model_form, tile_row, wordbook};
+use super::{
+    agents, demo, hud, local_api, onboarding, pages, readme_film, startup, text_model_form, tile_row, wordbook,
+};
 use crate::settings::{self, Page};
 use crate::state::{AppGlobal, AppState};
 
@@ -40,6 +42,7 @@ const GROUPS: &[ShotGroup] = &[
     opt_in("prompts", |st, dir, cx| Box::pin(pages::prompt_shots(st, dir, cx))),
     opt_in("notpolished", |st, dir, cx| Box::pin(super::history::not_polished_shots(st, dir, cx))),
     default_group("tools", |st, dir, cx| Box::pin(pages::tools_shots(st, dir, cx))),
+    opt_in("agents", |st, dir, cx| Box::pin(agents::agents_shots(st, dir, cx))),
     opt_in("localapi", |st, dir, cx| Box::pin(local_api::local_api_shots(st, dir, cx))),
     opt_in("chat", |st, dir, cx| Box::pin(super::chat::run(st, dir, cx))),
     opt_in("livenotes", |st, dir, cx| Box::pin(super::live_notes::run(st, dir, cx))),

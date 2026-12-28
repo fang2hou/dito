@@ -1,4 +1,4 @@
-//! The local API tool: the loopback service and its MCP endpoint (`design:tools/local-api`, `design:tools/mcp`).
+//! The local API tool: the loopback service (`design:tools/local-api`).
 //!
 //! The page only writes settings: the service follows them (see `dito_core::local_api`).
 
@@ -9,11 +9,11 @@ mod view;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dito_core::local_api::{CheckFailure, Surface, check_connection};
+use dito_core::local_api::{CheckFailure, check_connection};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use self::spec::{Item, Tab};
+use self::spec::Item;
 use crate::services;
 use crate::settings::Ctx;
 use crate::state::AppState;
@@ -42,7 +42,6 @@ enum Check {
 pub(crate) struct LocalApiPage {
     st: Arc<AppState>,
     motion: ui::MotionScope,
-    tab: Tab,
     dialog: Option<Dialog>,
     focus: FocusHandle,
     port: Entity<InputState>,
@@ -81,7 +80,6 @@ impl LocalApiPage {
         Self {
             st,
             motion: ui::MotionScope::new(),
-            tab: Tab::Api,
             dialog: None,
             focus: cx.focus_handle(),
             port,
@@ -188,12 +186,6 @@ impl LocalApiPage {
         cx.notify();
     }
 
-    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        self.tab = tab;
-        self.check = Check::Idle;
-        cx.notify();
-    }
-
     fn run_check(&mut self, cx: &mut Context<Self>) {
         if self.check == Check::Running {
             return;
@@ -202,10 +194,9 @@ impl LocalApiPage {
         self.check_epoch += 1;
         let epoch = self.check_epoch;
         let (port, token) = (self.st.cfg.get().local_api.port, self.st.local_api.token());
-        let surface = if self.tab == Tab::Api { Surface::Api } else { Surface::Mcp };
         let rt = self.st.rt.clone();
         cx.spawn(async move |this, cx| {
-            let answer = rt.spawn(async move { check_connection(port, &token, surface).await }).await;
+            let answer = rt.spawn(async move { check_connection(port, &token).await }).await;
             let answer = answer.unwrap_or(Err(CheckFailure::Unreachable));
             let _ = this.update(cx, |page, cx| {
                 if page.check_epoch == epoch {
@@ -230,7 +221,7 @@ impl LocalApiPage {
         let c = self.ctx(cx);
         let facts = self.facts();
         let t = |tr| c.t(tr).to_string();
-        cx.write_to_clipboard(ClipboardItem::new_string(spec::tab_markdown(self.tab, &facts, &t)));
+        cx.write_to_clipboard(ClipboardItem::new_string(spec::document(&facts, &t)));
         self.spec_copied = Some(Instant::now());
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(SPEC_COPIED_MS)).await;
@@ -248,7 +239,6 @@ impl LocalApiPage {
             text_model: text.id,
             speech_model: speech.id,
             api_any_token: cfg.local_api.api_any_token,
-            mcp_any_token: cfg.local_api.mcp_any_token,
         }
     }
 }
@@ -263,12 +253,11 @@ impl Render for LocalApiPage {
 #[cfg(feature = "screenshots")]
 #[derive(Clone, Copy)]
 pub(crate) enum LocalApiPose {
-    Api,
-    Mcp,
+    Page,
     Settings,
-    /// The reference of the nth item, the API items first.
+    /// The reference of the nth item.
     Reference(usize),
-    /// The API tab with the pointer over the nth API item.
+    /// The page with the pointer over the nth item.
     Hover(usize),
 }
 
@@ -276,22 +265,14 @@ pub(crate) enum LocalApiPose {
 impl LocalApiPage {
     pub(crate) fn pose(&mut self, pose: LocalApiPose, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
-        for item in Item::API.into_iter().chain(Item::MCP) {
+        for item in Item::ALL {
             ui::force_hover(&self.motion.handle(), view::item_row_id(item), false);
         }
         match pose {
-            LocalApiPose::Hover(n) => {
-                self.tab = Tab::Api;
-                ui::force_hover(&self.motion.handle(), view::item_row_id(Item::API[n]), true);
-            }
-            LocalApiPose::Api => self.tab = Tab::Api,
-            LocalApiPose::Mcp => self.tab = Tab::Mcp,
+            LocalApiPose::Hover(n) => ui::force_hover(&self.motion.handle(), view::item_row_id(Item::ALL[n]), true),
+            LocalApiPose::Page => {}
             LocalApiPose::Settings => self.open_dialog(Dialog::Settings, window, cx),
-            LocalApiPose::Reference(n) => {
-                let items: Vec<Item> = Item::API.into_iter().chain(Item::MCP).collect();
-                self.tab = if n < 3 { Tab::Api } else { Tab::Mcp };
-                self.open_dialog(Dialog::Reference(items[n]), window, cx);
-            }
+            LocalApiPose::Reference(n) => self.open_dialog(Dialog::Reference(Item::ALL[n]), window, cx),
         }
         cx.notify();
     }

@@ -23,7 +23,7 @@ tokio = { workspace = true, features = ["net"] }
 tokio-util = { workspace = true, features = ["rt"] }
 futures-util.workspace = true
 axum = { version = "0.8", default-features = false, features = ["multipart", "json", "tokio", "http1"] }
-rmcp = { version = "3", default-features = false, features = ["server", "transport-streamable-http-server"] }
+rmcp = { version = "3", default-features = false, features = ["server"] }
 reqwest.workspace = true
 rusqlite.workspace = true
 tracing.workspace = true

@@ -1,4 +1,4 @@
-//! The access token the API and MCP share. It is kept in an owner-only file in Dito's data directory (ADR-0008).
+//! The access token of the Local API. It is kept in an owner-only file in Dito's data directory (ADR-0008).
 
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Read, Write};

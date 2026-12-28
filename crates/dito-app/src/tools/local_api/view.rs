@@ -1,4 +1,4 @@
-//! The page body: the head with the service switch, the API and MCP tabs, the connection card and the lists.
+//! The page body: the head with the service switch, the connection card and the list of endpoints.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -8,12 +8,13 @@ use dito_core::local_api::{CheckFailure, Status};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
-use super::spec::{self, Item, Tab};
+use super::spec::{self, Item};
 use super::{Check, Dialog, LocalApiPage, SPEC_COPIED_MS};
 use crate::assets::Ic;
 use crate::settings::Ctx;
 use crate::theme::Palette;
-use crate::ui::{self, BtnKind, CircleSize, MethodSize, cbk, cbk_idx, icon, text};
+use crate::tools::service_page::{self, copy_to_clipboard, mono};
+use crate::ui::{self, BtnKind, MethodSize, cbk, icon, text};
 
 const PAGE_PAD_X: f32 = 56.;
 const PAGE_PAD_TOP: f32 = 40.;
@@ -45,7 +46,7 @@ impl LocalApiPage {
             .gap(px(PAGE_GAP))
             .child(self.head(&c, enabled, cx));
         let body = match (&status, enabled) {
-            (_, false) => off(&c),
+            (_, false) => service_page::off(&c, Tr::LocalApiOffTitle, Tr::LocalApiOffHint),
             (Status::Failed { .. }, true) => {
                 div().w_full().child(ui::banner(&p, c.t(Tr::LocalApiPortUnavailable), None))
             }
@@ -99,71 +100,21 @@ impl LocalApiPage {
         let p = c.p;
         let cfg = self.st.cfg.get();
         let facts = self.facts();
-        let selected = if self.tab == Tab::Api { 0 } else { 1 };
-        let tabs = ui::seg(
-            "local-api-tabs",
-            &p,
-            &[c.t(Tr::LocalApiTabApi), c.t(Tr::LocalApiTabMcp)],
-            selected,
-            cbk_idx(cx, |page: &mut Self, i, _, cx| page.select_tab(if i == 0 { Tab::Api } else { Tab::Mcp }, cx)),
-        );
-        let tab_row =
-            div().w_full().flex().items_center().justify_between().child(tabs).child(self.check_button(c, cx));
         let token = self.st.local_api.token();
-        let mut body = div().w_full().flex().flex_col().gap(px(PAGE_GAP)).child(tab_row);
-        let rows = match self.tab {
-            Tab::Api => {
-                let auth = auth_row(c, &p, cfg.local_api.api_any_token, &token, "local-api-copy-token");
-                let models = model_row(c, &p, &facts);
-                body = body.child(
-                    card(&p)
-                        .child(url_row(
-                            c,
-                            &p,
-                            Tr::LocalApiBaseUrl,
-                            format!("{}/v1", facts.base_url),
-                            "local-api-copy-url",
-                            false,
-                        ))
-                        .child(auth)
-                        .child(models),
-                );
-                self.item_section(c, cx, Tr::LocalApiEndpoints, Item::API)
-            }
-            Tab::Mcp => {
-                let auth = auth_row_for(
-                    c,
-                    &p,
-                    Tr::LocalApiMcpAuth,
-                    cfg.local_api.mcp_any_token,
-                    &token,
-                    "local-api-copy-mcp-token",
-                    true,
-                );
-                body = body
-                    .child(
-                        card(&p)
-                            .child(url_row(
-                                c,
-                                &p,
-                                Tr::LocalApiMcpUrl,
-                                format!("{}/mcp", facts.base_url),
-                                "local-api-copy-mcp-url",
-                                false,
-                            ))
-                            .child(auth),
-                    )
-                    .child(ui::code_block(
-                        "local-api-mcp-config",
-                        &p,
-                        c.t(Tr::LocalApiMcpExample),
-                        spec::mcp_client_config(&facts.base_url),
-                    ));
-                self.item_section(c, cx, Tr::LocalApiMcpItems, Item::MCP)
-            }
-        };
-        let scroll =
-            div().id("local-api-scroll").w_full().flex_1().min_h(px(0.)).overflow_y_scroll().child(body.child(rows));
+        let connection = card(&p)
+            .child(url_row(c, &p, format!("{}/v1", facts.base_url)))
+            .child(auth_row(c, &p, cfg.local_api.api_any_token, &token))
+            .child(model_row(c, &p, &facts));
+        let body = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(PAGE_GAP))
+            .child(section_head(c, Tr::AgentsConnection, self.check_button(c, cx)))
+            .child(connection)
+            .child(section_head(c, Tr::LocalApiEndpoints, self.copy_spec_button(c, cx)))
+            .child(self.endpoints(c, cx));
+        let scroll = div().id("local-api-scroll").w_full().flex_1().min_h(px(0.)).overflow_y_scroll().child(body);
         div().w_full().flex_1().min_h(px(0.)).flex().flex_col().child(scroll)
     }
 
@@ -217,38 +168,28 @@ impl LocalApiPage {
         }
     }
 
-    /// A section head with the copy specification button, over the list of items that open their reference.
-    fn item_section(&self, c: &Ctx, cx: &mut Context<Self>, title: Tr, items: [Item; 3]) -> Div {
-        let p = c.p;
+    fn copy_spec_button(&self, c: &Ctx, cx: &mut Context<Self>) -> Stateful<Div> {
         let copied = self.spec_copied.is_some_and(|at| at.elapsed() < Duration::from_millis(SPEC_COPIED_MS));
-        let copy = ui::button(
+        ui::button(
             "local-api-copy-spec",
-            &p,
+            &c.p,
             &c.t(Tr::LocalApiCopySpec),
             BtnKind::Secondary,
             Some(if copied { Ic::Check } else { Ic::Copy }),
             cbk(cx, |page: &mut Self, _, cx| page.copy_spec(cx)),
-        );
-        let head = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(text(c.t(title), 15., FontWeight::BOLD, p.text))
-            .child(copy);
-        let last = items.len() - 1;
+        )
+    }
+
+    fn endpoints(&self, c: &Ctx, cx: &mut Context<Self>) -> Div {
+        let last = Item::ALL.len() - 1;
         let rows: Vec<_> =
-            items.iter().enumerate().map(|(i, item)| self.item_row(c, cx, *item, i == 0, i == last)).collect();
-        div().w_full().flex().flex_col().gap(px(PAGE_GAP)).child(head).child(card(&p).children(rows))
+            Item::ALL.iter().enumerate().map(|(i, item)| self.item_row(c, cx, *item, i == 0, i == last)).collect();
+        card(&c.p).children(rows)
     }
 
     fn item_row(&self, c: &Ctx, cx: &mut Context<Self>, item: Item, first: bool, last: bool) -> Stateful<Div> {
         let p = c.p;
         let id = item_row_id(item);
-        let label = item.kind_label().map_or_else(
-            || SharedString::from(if item.kind() == ui::MethodKind::Get { "GET" } else { "POST" }),
-            |tr| c.t(tr),
-        );
         let mut row = div()
             .id(id.clone())
             .w_full()
@@ -272,7 +213,7 @@ impl LocalApiPage {
             .child(div().w(px(KIND_SLOT_W)).flex_none().flex().child(ui::method_label(
                 &p,
                 item.kind(),
-                label,
+                item.method(),
                 MethodSize::Row,
             )))
             .child(mono(item.path(), p.text).w(px(PATH_W)).flex_none())
@@ -294,47 +235,8 @@ pub(super) fn item_row_id(item: Item) -> ElementId {
     ElementId::from((ElementId::from("local-api-item"), item.path()))
 }
 
-/// The page while the service is off: one title and one line on how to turn it on.
-fn off(c: &Ctx) -> Div {
-    let p = c.p;
-    div()
-        .w_full()
-        .flex_1()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .child(text(c.t(Tr::LocalApiOffTitle), 17., FontWeight::BOLD, p.text))
-        .child(text(c.t(Tr::LocalApiOffHint), 13., FontWeight::NORMAL, p.muted).line_height(px(20.)))
-}
-
 fn card(p: &Palette) -> Div {
     div().w_full().flex().flex_col().overflow_hidden().rounded(px(16.)).bg(p.card).border_1().border_color(p.border)
-}
-
-fn mono(value: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
-        .font_family("Menlo")
-        .text_size(px(12.))
-        .line_height(px(18.))
-        .text_color(color)
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .text_ellipsis()
-        .child(value.into())
-}
-
-fn copy_to_clipboard(id: &'static str, p: &Palette, value: String) -> Stateful<Div> {
-    ui::ghost_copy_button(
-        id,
-        p,
-        CircleSize::Compact,
-        Rc::new(move |_, cx: &mut App| {
-            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-            true
-        }),
-    )
 }
 
 fn detail_row(
@@ -363,43 +265,35 @@ fn detail_row(
     row
 }
 
-fn url_row(c: &Ctx, p: &Palette, label: Tr, url: String, copy_id: &'static str, last: bool) -> Div {
+fn section_head(c: &Ctx, title: Tr, action: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .child(text(c.t(title), 15., FontWeight::BOLD, c.p.text))
+        .child(action)
+}
+
+fn url_row(c: &Ctx, p: &Palette, url: String) -> Div {
     detail_row(
         p,
-        c.t(label),
+        c.t(Tr::LocalApiBaseUrl),
         mono(url.clone(), p.text).into_any_element(),
-        Some(copy_to_clipboard(copy_id, p, url)),
-        44.,
-        last,
-    )
-}
-
-fn auth_row(c: &Ctx, p: &Palette, any_token: bool, token: &str, copy_id: &'static str) -> Div {
-    auth_row_for(c, p, Tr::LocalApiAccessToken, any_token, token, copy_id, false)
-}
-
-/// The token with its Copy, or the line that says no token is needed.
-fn auth_row_for(
-    c: &Ctx,
-    p: &Palette,
-    label: Tr,
-    any_token: bool,
-    token: &str,
-    copy_id: &'static str,
-    last: bool,
-) -> Div {
-    if any_token {
-        let value = text(c.t(Tr::LocalApiAnyToken), 13., FontWeight::NORMAL, p.text).line_height(px(20.));
-        return detail_row(p, c.t(label), value.into_any_element(), None, 44., last);
-    }
-    detail_row(
-        p,
-        c.t(label),
-        mono(mask_token(token), p.text).into_any_element(),
-        Some(copy_to_clipboard(copy_id, p, token.to_owned())),
+        Some(copy_to_clipboard("local-api-copy-url", p, url)),
         44.,
         false,
     )
+}
+
+/// The token with its Copy, or the line that says no token is needed.
+fn auth_row(c: &Ctx, p: &Palette, any_token: bool, token: &str) -> Div {
+    let (value, copy) = if any_token {
+        (text(c.t(Tr::LocalApiAnyToken), 13., FontWeight::NORMAL, p.text).line_height(px(20.)), None)
+    } else {
+        (mono(mask_token(token), p.text), Some(copy_to_clipboard("local-api-copy-token", p, token.to_owned())))
+    };
+    detail_row(p, c.t(Tr::LocalApiAccessToken), value.into_any_element(), copy, 44., false)
 }
 
 fn model_row(c: &Ctx, p: &Palette, facts: &spec::Facts) -> Div {

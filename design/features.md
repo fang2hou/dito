@@ -66,8 +66,13 @@ What the app is for and what it does, from the user's side. How it looks and mov
 
 ## Local API
 
-- An opt-in HTTP service listens only on the loopback address and exposes OpenAI-compatible chat and transcription endpoints for other apps on the Mac. It also exposes the MCP tools described in `docs/ARCHITECTURE.md`.
-- The Local API page shows an endpoint and connection token and requires the user to enable it explicitly. It is implemented under `crates/dito-core/src/local_api` and is traced to `design:tools/local-api` and `design:tools/mcp`.
+- An opt-in HTTP service listens only on the loopback address and exposes OpenAI-compatible chat and transcription endpoints for other apps on the Mac.
+- The Local API page shows an endpoint and connection token and requires the user to enable it explicitly. It is implemented under `crates/dito-core/src/local_api` and is traced to `design:tools/local-api`.
+
+## Agents
+
+- An AI agent on this Mac, such as Claude Code or Codex, can use Dito over MCP or with the `dito` command. Everything is off by default: the user turns on agent access, and then each of the four rights (read history and meetings, add to the wordbook, change settings and prompts, use the models).
+- The Agents page also installs, repairs and removes the `dito` command (the link `~/.local/bin/dito`), gives the commands that connect Claude Code, Codex and the Skill, and lists the last 50 accesses until Dito quits. It is implemented under `crates/dito-core/src/agents` and `crates/dito-app/src/tools/agents` and is traced to `design:tools/agents`.
 
 ## HUD
 
