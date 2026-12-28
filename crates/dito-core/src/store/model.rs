@@ -157,6 +157,9 @@ pub struct HistoryFilter {
     pub configured_apps: Vec<(String, String)>,
     pub disabled_builtin_styles: Vec<AppTarget>,
     pub limit: Option<usize>,
+    /// What agents may see: only entries that have a text, and none for the sake of the text a command worked on,
+    /// which can come from any app.
+    pub for_agents: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

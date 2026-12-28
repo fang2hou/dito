@@ -1,7 +1,9 @@
 //! The page in the Tools window, used with the pointer.
 
 use std::fs::{self, File, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
@@ -246,6 +248,25 @@ fn while_another_dito_has_the_connection_there_is_nothing_to_press_and_the_rest_
     drop(other);
     rig.waits_for("the connection is taken over", |status| matches!(status, ServiceStatus::Running));
     wait_until("the banner is gone", || rig.find("agents-failed").is_none());
+}
+
+#[test]
+fn a_call_of_an_agent_appears_while_the_page_is_open() {
+    let mut rig = Rig::turned_on(|_| {});
+    rig.waits_for("the socket is open", |status| matches!(status, ServiceStatus::Running));
+    let mut agent = UnixStream::connect(dito_agent::socket_path(&data_dir(&rig.app))).unwrap();
+    let client = json!({ "name": "codex", "version": "1" });
+    let hello = json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": client });
+    for message in [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "read_settings" } }),
+    ] {
+        writeln!(agent, "{message}").unwrap();
+    }
+    wait_until("the entry is on screen", || rig.find("agents-access-agent-0").is_some());
+    let entry = rig.page(|page| page.recent.borrow()[0].clone());
+    assert_eq!((entry.agent.as_str(), entry.outcome), ("codex", Outcome::NoRight));
 }
 
 fn access(agent: &str, action: Action, outcome: Outcome) -> Access {

@@ -1,9 +1,9 @@
 //! SQLite-backed wordbook.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
 
 use rusqlite::{Connection, Statement, params};
+use tokio::sync::watch;
 
 use super::*;
 use crate::i18n::Lang;
@@ -45,16 +45,18 @@ impl Store {
         self.add_word_entry(term, &[], None, now)
     }
 
-    /// Adds every term as it is written, or on an error none of them. Returns how many were new: a blank or known
-    /// term adds nothing. Nothing in a term is read as the format of an imported line.
-    pub fn add_words(&self, terms: &[String], now: i64) -> Result<usize> {
+    /// Adds every term as it is written, or on an error none of them. Returns the new ones: a blank or known term
+    /// adds nothing. Nothing in a term is read as the format of an imported line.
+    pub fn add_words(&self, terms: &[String], now: i64) -> Result<Vec<String>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let mut added = 0;
+        let mut added = Vec::new();
         {
             let mut insert = tx.prepare(INSERT_WORD)?;
             for term in terms {
-                added += usize::from(insert_word(&mut insert, term, now)?);
+                if insert_word(&mut insert, term, now)? {
+                    added.push(term.trim().to_owned());
+                }
             }
         }
         tx.commit()?;
@@ -128,11 +130,16 @@ impl Store {
     /// Changes whenever the wordbook may have changed. Only this process writes the wordbook, so a session compares
     /// it to the revision it last read instead of reading the wordbook again for every utterance.
     pub fn wordbook_revision(&self) -> u64 {
-        self.wordbook_revision.load(Ordering::Acquire)
+        *self.wordbook_revision.borrow()
+    }
+
+    /// The revision, for a view that shows the wordbook while others write to it.
+    pub fn wordbook_changes(&self) -> watch::Receiver<u64> {
+        self.wordbook_revision.subscribe()
     }
 
     fn wordbook_changed(&self) {
-        self.wordbook_revision.fetch_add(1, Ordering::AcqRel);
+        self.wordbook_revision.send_modify(|revision| *revision += 1);
     }
 
     pub fn words(&self, query: Option<&str>) -> Result<Vec<String>> {
@@ -362,7 +369,7 @@ fn lang_of(code: &str) -> Option<Lang> {
 }
 
 /// The pattern for text that contains the search: `%`, `_` and `\` in the search match themselves.
-fn contains(query: Option<&str>) -> String {
+pub(super) fn contains(query: Option<&str>) -> String {
     let query = query.unwrap_or("").trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     format!("%{query}%")
 }
@@ -537,7 +544,7 @@ mod tests {
     fn a_batch_of_terms_is_added_as_written() {
         let s = Store::open_in_memory().unwrap();
         let terms = forms(&["A=B", " x [ja] ", "C:\\path", "E = mc^2 [en]", "A=B", " "]);
-        assert_eq!(s.add_words(&terms, 1).unwrap(), 4);
+        assert_eq!(s.add_words(&terms, 1).unwrap(), ["A=B", "x [ja]", "C:\\path", "E = mc^2 [en]"]);
         let stored = [
             entry("A=B", &[], None),
             entry("C:\\path", &[], None),

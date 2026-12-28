@@ -24,13 +24,19 @@ pub use check::{CheckFailure, check_connection};
 pub use models::{
     InstalledModel, InstalledModels, ModelRole, SPEECH_MODEL_ID, ServedModel, TEXT_MODEL_ID, served_models,
 };
+pub(crate) use models::{model_listing, thinking_for};
 use server::Shared;
 use token::Token;
 
 use crate::config::{Config, ConfigStore};
-use crate::error::ProviderResult;
+use crate::error::{ProviderError, ProviderResult};
 use crate::factory::{EngineFactory, Engines};
 use crate::provider::{TextModel, Transcriber};
+
+/// What a program outside Dito learns when a model fails: never the provider's own words.
+pub(crate) fn failure_message(error: &ProviderError) -> String {
+    openai::ApiError::from(error).message
+}
 
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 

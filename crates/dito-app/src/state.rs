@@ -123,12 +123,13 @@ impl AppState {
             config: cfg.clone(),
             store: store.clone(),
         });
+        let installed = Arc::new(InstalledCatalog(models.clone()));
         let local_api = LocalApi::spawn(
             local_api::Deps {
                 cfg: cfg.clone(),
                 token_path: data_dir.join("local_api.token"),
                 backend: factory.clone(),
-                installed: Arc::new(InstalledCatalog(models.clone())),
+                installed: installed.clone(),
             },
             rt,
         );
@@ -157,6 +158,9 @@ impl AppState {
                 transcription: transcription.subscribe(),
                 local: local.clone(),
                 permissions: Arc::new(MacPermissions),
+                store: store.clone(),
+                models: factory.clone(),
+                installed,
             },
             rt,
         );

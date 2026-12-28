@@ -12,12 +12,17 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use super::*;
-use crate::config::{Config, LocalTextParams, RecordMode};
+use crate::config::{Config, EngineLabels, LocalTextParams, RecordMode};
 use crate::error::ProviderResult;
 use crate::health::EngineStatus;
+use crate::local_api::InstalledModel;
 use crate::prompts::AppTarget;
+use crate::provider::mock::MockTextModel;
 use crate::provider::{Router, TextModel, Transcriber};
-use crate::transcription::SessionState;
+use crate::store::{
+    HistoryKind, NewHistory, PersistedMeetingNotes, PersistedMemo, PersistedMemoLine, Sources, Speaker, StepMillis,
+};
+use crate::transcription::{LiveText, SessionState};
 
 struct Stopped;
 
@@ -37,6 +42,24 @@ impl LocalBackend for Stopped {
     }
 }
 
+pub(super) struct Models(pub(super) Arc<dyn TextModel>);
+
+#[async_trait::async_trait]
+impl Backend for Models {
+    async fn text_model(&self, _: &Config) -> ProviderResult<Arc<dyn TextModel>> {
+        Ok(self.0.clone())
+    }
+    async fn transcriber(&self, _: &Config) -> ProviderResult<Arc<dyn Transcriber>> {
+        unreachable!("agents transcribe nothing")
+    }
+}
+
+impl InstalledModels for Models {
+    fn installed(&self) -> Vec<InstalledModel> {
+        Vec::new()
+    }
+}
+
 struct MicrophoneOnly;
 
 impl PermissionStates for MicrophoneOnly {
@@ -51,12 +74,13 @@ impl PermissionStates for MicrophoneOnly {
 
 struct Fixture {
     cfg: Arc<ConfigStore>,
+    store: Arc<Store>,
     hud: watch::Sender<HudState>,
     transcription: watch::Sender<TranscriptionStatus>,
     access: AgentAccess,
 }
 
-fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<TranscriptionStatus>) {
+pub(super) fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<TranscriptionStatus>) {
     let cfg = Arc::new(ConfigStore::open(data_dir.join("config.toml")).unwrap());
     let (hud, _) = watch::channel(HudState::Hidden);
     let (transcription, _) = watch::channel(TranscriptionStatus::default());
@@ -67,15 +91,18 @@ fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<Tra
         transcription: transcription.subscribe(),
         local: Arc::new(Stopped),
         permissions: Arc::new(MicrophoneOnly),
+        store: Arc::new(Store::open_in_memory().unwrap()),
+        models: Arc::new(Models(Arc::new(MockTextModel::default().script([Ok("Dear all".to_owned())])))),
+        installed: Arc::new(Models(Arc::new(MockTextModel::default()))),
     };
     (deps, hud, transcription)
 }
 
 fn dito_in(data_dir: &Path) -> Fixture {
     let (deps, hud, transcription) = deps_in(data_dir);
-    let cfg = deps.cfg.clone();
+    let (cfg, store) = (deps.cfg.clone(), deps.store.clone());
     let access = spawn(deps, &tokio::runtime::Handle::current());
-    Fixture { cfg, hud, transcription, access }
+    Fixture { cfg, store, hud, transcription, access }
 }
 
 impl Fixture {
@@ -318,20 +345,31 @@ async fn a_call_without_its_right_is_refused_and_listed() {
     dito.turn_on().await;
     let mut agent = Agent::connect(dir.path()).await;
     let change = json!({ "changes": [{ "name": "general.record_mode", "value": "hold" }] });
-    for (tool, arguments, action) in [
-        ("change_settings", change.clone(), Action::ChangeSettings(Vec::new())),
-        ("read_prompts", json!({ "language": "ja" }), Action::ReadPrompts),
-        ("read_settings", json!({}), Action::ReadSettings),
-    ] {
+    let words = json!({ "words": ["Northwind"] });
+    let calls = [
+        ("search_history", json!({}), "read history", Action::SearchHistory),
+        ("read_history", json!({ "id": 1 }), "read history", Action::SearchHistory),
+        ("list_meetings", json!({}), "read history and meetings", Action::ReadMeetings),
+        ("read_meeting", json!({ "meeting": 1 }), "read history and meetings", Action::ReadMeetings),
+        ("add_words", words, "add words", Action::AddWords(Vec::new())),
+        ("generate_text", json!({ "prompt": "Hi" }), "use models", Action::GenerateText),
+        ("change_settings", change.clone(), "change settings and prompts", Action::ChangeSettings(Vec::new())),
+        ("read_prompts", json!({ "language": "ja" }), "change settings and prompts", Action::ReadPrompts),
+        ("read_settings", json!({}), "change settings and prompts", Action::ReadSettings),
+    ];
+    let listed = calls.len();
+    for (tool, arguments, right, action) in calls {
         let refused = agent.call(tool, arguments).await.unwrap_err();
-        assert!(refused.contains("change settings and prompts"), "{refused}");
+        assert!(refused.contains(right), "{refused}");
         assert_eq!(dito.accesses()[0], (action, Outcome::NoRight));
     }
+    assert_eq!(dito.store.word_count().unwrap(), 0);
     assert_eq!(dito.access.recent.borrow()[0].agent, "test-agent");
     assert_eq!(dito.cfg.get().general, Config::default().general);
 
     agent.status().await;
-    assert_eq!(dito.accesses().len(), 3, "the status tells nothing about the user's content");
+    agent.call("list_local_models", json!({})).await.unwrap_err();
+    assert_eq!(dito.accesses().len(), listed, "neither tells anything about the user's content");
     dito.cfg.update(|cfg| cfg.agents.rights.change_settings_and_prompts = true).unwrap();
     agent.call("change_settings", change).await.expect("the right counts at once");
 }
@@ -509,4 +547,177 @@ async fn a_connection_that_could_not_open_opens_on_retry() {
     std::fs::remove_file(&in_the_way).unwrap();
     dito.access.retry();
     dito.reaches(|status| matches!(status, ServiceStatus::Running)).await;
+}
+
+/// Dito with every right on, and an agent.
+async fn allowed_in(data_dir: &Path) -> (Fixture, Agent) {
+    let mut dito = dito_in(data_dir);
+    let all = Rights {
+        read_history_and_meetings: true,
+        add_words: true,
+        use_models: true,
+        change_settings_and_prompts: true,
+    };
+    dito.cfg.update(|cfg| cfg.agents.rights = all).unwrap();
+    dito.turn_on().await;
+    let agent = Agent::connect(data_dir).await;
+    (dito, agent)
+}
+
+fn dictated(ts: i64, raw: &str, polished: Option<&str>) -> NewHistory {
+    NewHistory {
+        ts,
+        kind: HistoryKind::Dictation,
+        style: AppTarget::General,
+        app: "Notes".into(),
+        lang: "en".into(),
+        duration_ms: 1_000,
+        raw: raw.into(),
+        polished: polished.map(Into::into),
+        error: None,
+        audio_path: None,
+        engines: EngineLabels::default(),
+        timings: StepMillis::default(),
+        source: None,
+        command: None,
+    }
+}
+
+#[tokio::test]
+async fn history_is_found_newest_first_without_the_text_a_command_worked_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    let long = "word ".repeat(100);
+    let first = dito.store.add_history(&dictated(86_400, "um ship on friday", Some("Ship on Friday."))).unwrap();
+    dito.store.add_history(&dictated(2 * 86_400, &long, None)).unwrap();
+    let command = NewHistory {
+        kind: HistoryKind::Command,
+        source: Some("salary table".into()),
+        ..dictated(3 * 86_400, "make it formal", Some("Dear Sir"))
+    };
+    let command = dito.store.add_history(&command).unwrap();
+    dito.store.add_history(&dictated(4 * 86_400, "", None)).unwrap();
+
+    let last = agent.call("search_history", json!({ "limit": 1 })).await.unwrap();
+    let expected = json!({
+        "entries": [{
+            "id": command, "at": "1970-01-04T00:00:00Z", "kind": "command", "app": "Notes", "shortened": false,
+            "content": { "text": "Dear Sir" }
+        }]
+    });
+    assert_eq!(last, expected, "an entry without a text is no result");
+    assert_eq!(dito.accesses()[0], (Action::SearchHistory, Outcome::Done { count: Some(1) }));
+
+    let texts = async |agent: &mut Agent, arguments| {
+        let found = agent.call("search_history", arguments).await.unwrap();
+        let entries = found["entries"].as_array().unwrap().clone();
+        entries.iter().map(|entry| entry["content"]["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let recent = texts(&mut agent, json!({ "since": "1970-01-03" })).await;
+    assert_eq!((recent.len(), recent[1].len()), (2, 200), "a long text is shortened");
+    assert_eq!(texts(&mut agent, json!({ "text": "friday" })).await, ["Ship on Friday."]);
+    assert!(texts(&mut agent, json!({ "text": "salary" })).await.is_empty(), "the text may come from any app");
+    assert!(agent.call("search_history", json!({ "since": "yesterday" })).await.unwrap_err().contains("2026-12-28"));
+
+    let read = agent.call("read_history", json!({ "id": first })).await.unwrap();
+    assert_eq!(read["content"], json!({ "text": "Ship on Friday.", "as_spoken": "um ship on friday" }));
+    let read = agent.call("read_history", json!({ "id": command })).await.unwrap();
+    assert_eq!(read["content"], json!({ "text": "Dear Sir", "instruction": "make it formal" }));
+    assert!(agent.call("read_history", json!({ "id": 99 })).await.unwrap_err().contains("99"));
+    assert_eq!(dito.accesses()[0], (Action::SearchHistory, Outcome::Done { count: Some(0) }));
+}
+
+#[tokio::test]
+async fn a_meeting_is_read_with_its_notes_and_in_pages_also_while_it_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    let both = Sources { system: true, microphone: true };
+    let weekly = dito.store.create_transcript(0, both).unwrap();
+    dito.store.set_transcript_title(weekly, "Weekly").unwrap();
+    for n in 0..30 {
+        let words = format!("part{n:02} {}", "x".repeat(993));
+        let id = dito.store.add_paragraph(weekly, Speaker::Me, n * 60_000, n * 60_000 + 1, &words).unwrap();
+        dito.store.finish_paragraph(id, &words, None).unwrap();
+    }
+    dito.store.end_transcript(weekly, 30 * 60_000, 1_800).unwrap();
+    let memo = PersistedMemo {
+        decided: vec![PersistedMemoLine { at: Some("00:05".into()), text: "Ship it".into() }],
+        ..Default::default()
+    };
+    let notes = PersistedMeetingNotes { memo, span_ms: None, covered_ms: 0, lang: None, updated_ts: 0 };
+    dito.store.save_meeting_notes(weekly, &notes).unwrap();
+    let running = dito.store.create_transcript(3_600, Sources::default()).unwrap();
+    dito.transcription.send_modify(|status| {
+        status.state = SessionState::Finishing { id: running };
+        let live = LiveText { speaker: Speaker::Others, start_ms: 0, settled: "hello ".into(), unsettled: "th".into() };
+        status.live = vec![live];
+    });
+
+    let listed = agent.call("list_meetings", json!({})).await.unwrap();
+    assert_eq!(listed["meetings"][0]["live"], true);
+    let found = agent.call("list_meetings", json!({ "text": "part29" })).await.unwrap();
+    assert_eq!(found["meetings"].as_array().unwrap().len(), 1);
+    let found = &found["meetings"][0];
+    assert_eq!(
+        (&found["id"], &found["length_minutes"], &found["has_notes"]),
+        (&json!(weekly), &json!(30), &json!(true))
+    );
+    assert_eq!(found["content"]["title"], "Weekly");
+    assert_eq!(dito.accesses()[0], (Action::ReadMeetings, Outcome::Done { count: Some(1) }));
+
+    let first = agent.call("read_meeting", json!({ "meeting": weekly })).await.unwrap();
+    assert_eq!(first["content"]["notes"]["decided"][0]["text"], "Ship it");
+    assert!(first["content"]["transcript"].as_str().unwrap().starts_with("[00:00] User: part00"));
+    let mut pages = String::new();
+    for page in 1..=3 {
+        let read = agent.call("read_meeting", json!({ "meeting": weekly.to_string(), "page": page })).await.unwrap();
+        assert_eq!((&read["pages"], read["content"].get("notes").is_some()), (&json!(3), page == 1));
+        pages.push_str(read["content"]["transcript"].as_str().unwrap());
+    }
+    assert!((0..30).all(|n| pages.matches(&format!("part{n:02}")).count() == 1), "every part is on one page");
+    assert!(agent.call("read_meeting", json!({ "meeting": weekly, "page": 4 })).await.unwrap_err().contains("1 to 3"));
+    let notes = agent.call("read_meeting", json!({ "meeting": weekly, "notes_only": true })).await.unwrap();
+    assert!(notes["content"].get("transcript").is_none());
+
+    let live = agent.call("read_meeting", json!({ "meeting": "current" })).await.unwrap();
+    assert_eq!((&live["id"], &live["content"]["transcript"]), (&json!(running), &json!("[01:00] hello th")));
+    dito.transcription.send_modify(|status| status.state = SessionState::Idle);
+    assert!(agent.call("read_meeting", json!({ "meeting": "current" })).await.unwrap_err().contains("No meeting"));
+}
+
+#[tokio::test]
+async fn words_are_added_as_the_user_sees_them_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    dito.store.add_word("Acme", 1).unwrap();
+    let mut changes = dito.store.wordbook_changes();
+
+    let words = json!({ "words": ["Acme", "North\nwind\u{202e}", "A=B"] });
+    let answer = agent.call("add_words", words).await.unwrap();
+    assert_eq!(answer, json!({ "added": ["North wind", "A=B"], "already_known": ["Acme"] }));
+    assert!(changes.has_changed().unwrap(), "an open page hears of it");
+    changes.mark_unchanged();
+    let added = vec!["North wind".to_owned(), "A=B".to_owned()];
+    assert_eq!(dito.accesses()[0], (Action::AddWords(added), Outcome::Done { count: Some(2) }));
+
+    let many: Vec<_> = (0..21).map(|n| n.to_string()).collect();
+    for words in [json!([]), json!(["fine", "x".repeat(51)]), json!(["fine", "\u{200b}"]), json!(many)] {
+        let refused = agent.call("add_words", json!({ "words": words })).await.unwrap_err();
+        assert!(refused.contains("Nothing was added"), "{refused}");
+        assert_eq!(dito.accesses()[0], (Action::AddWords(Vec::new()), Outcome::Refused));
+    }
+    assert_eq!(dito.store.word_count().unwrap(), 3);
+}
+
+#[tokio::test]
+async fn an_agent_has_the_text_model_write_and_lists_the_models() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    let models = agent.call("list_local_models", json!({})).await.unwrap();
+    assert_eq!(models["models"][0]["role"], "text");
+    assert!(dito.accesses().is_empty());
+
+    let written = agent.call("generate_text", json!({ "prompt": "Greet everyone" })).await.unwrap();
+    assert_eq!(written, json!({ "finished": true, "content": { "text": "Dear all" } }));
+    assert_eq!(dito.accesses(), [(Action::GenerateText, Outcome::Done { count: Some(1) })]);
 }
