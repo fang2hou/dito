@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dito_core::agents::{ANSWER_TIME, Card, Phase, SettingChange};
+use dito_core::agents::{ANSWER_TIME, Card, Change, Difference, Line, Phase, PromptChange, SettingChange};
 use dito_core::i18n::{Lang, Tr, fmt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -28,11 +28,15 @@ const CARD_EDGE: f32 = 0.75;
 const INNER_W: f32 = CARD_W - 2. * (CARD_PAD + CARD_EDGE);
 const CHANGES_PAD: f32 = 12.;
 /// Keeps the scroll thumb out of the box's round corners.
-const CHANGES_INSET: f32 = 4.;
+const BOX_INSET: f32 = 4.;
 const CHANGE_W: f32 = INNER_W - 2. * CHANGES_PAD;
 const ARROW: f32 = 14.;
 const VALUE_GAP: f32 = 8.;
 const LINE_H: f32 = 20.;
+const SMALL_LINE_H: f32 = 18.;
+const SIGN_W: f32 = 14.;
+const EXAMPLES_GAP: f32 = 6.;
+const FOOTER_H: f32 = 29.;
 const TIME_LINE_H: f32 = 2.;
 
 const CLICKS_IGNORED: Duration = Duration::from_millis(600);
@@ -50,7 +54,11 @@ pub(super) struct CardUi {
     shown: Option<Instant>,
     /// The mouse button went down on the card after the first moments.
     pressed: bool,
+    /// Of a prompt; empty for settings.
+    difference: Difference,
     scroll: ScrollHandle,
+    /// The first change of a prompt has been brought into view.
+    placed: bool,
     /// The card's bounds in the last frame, which the pointer poll reads. Empty while nothing on it can be clicked.
     regions: Regions,
     /// From the card's bottom edge to the highest place its top edge may reach.
@@ -69,7 +77,9 @@ impl Default for CardUi {
             drawn: false,
             shown: None,
             pressed: false,
+            difference: Difference::default(),
             scroll: ScrollHandle::new(),
+            placed: false,
             regions: Regions::default(),
             room: CARD_MAX_H,
             time_tick: None,
@@ -104,6 +114,29 @@ impl CardUi {
         (self.outcome_since.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
     }
 
+    /// How many lines of a prompt are not fully shown below, a folded stretch as one.
+    fn lines_below(&self) -> usize {
+        let end = self.scroll.bounds().bottom() - self.scroll.offset().y + px(0.5);
+        let below = |ix: usize| self.scroll.bounds_for_item(ix).is_some_and(|row| row.bottom() > end);
+        let rows = difference_rows(&self.difference);
+        rows.iter().enumerate().filter(|(ix, row)| matches!(row, Row::Line(_)) && below(*ix)).count()
+    }
+
+    /// The lines before the first change can be long, so it is brought into view once they are measured.
+    fn show_first_change(&mut self) {
+        let changed = |row: &Row| matches!(row, Row::Line(Line::Removed(_) | Line::Added(_)));
+        let rows = difference_rows(&self.difference);
+        if self.placed || self.scroll.children_count() < rows.len() {
+            return;
+        }
+        self.placed = true;
+        let Some(first) = rows.iter().position(changed) else { return };
+        let end = self.scroll.bounds().bottom() - px(FOOTER_H);
+        if self.scroll.bounds_for_item(first).is_some_and(|row| row.bottom() > end) {
+            self.scroll.scroll_to_top_of_item(first);
+        }
+    }
+
     /// Whether the card looks different than in the last frame.
     pub(super) fn advance(&mut self) -> bool {
         if self.asked.is_some() {
@@ -129,7 +162,11 @@ impl HudView {
         let known = self.card.card.as_ref().map(|card| card.id);
         if card.as_ref().map(|card| card.id) != known {
             let closed = known.map(|_| Instant::now()).or(self.card.closed);
-            self.card = CardUi { card, closed, room: self.card.room, ..CardUi::default() };
+            let difference = match card.as_ref().map(|card| &card.change) {
+                Some(Change::Prompt(change)) => change.difference(),
+                Some(Change::Settings(_)) | None => Difference::default(),
+            };
+            self.card = CardUi { card, difference, closed, room: self.card.room, ..CardUi::default() };
         } else {
             self.card.asked = std::mem::replace(&mut self.card.card, card);
             self.card.outcome_since = Instant::now();
@@ -171,6 +208,7 @@ impl HudView {
         let Some(card) = self.card.card.clone() else { return Vec::new() };
         self.card.drawn = true;
         if matches!(card.phase, Phase::Asking { .. }) {
+            self.card.show_first_change();
             return vec![placed(self.question(p, lang, &card, cx))];
         }
         let fade = self.card.fade();
@@ -185,7 +223,7 @@ impl HudView {
             .into_iter()
             .collect();
         let opacity = if layers.is_empty() { 1. } else { fade };
-        layers.push(placed(outcome(p, lang, card.phase)).opacity(opacity));
+        layers.push(placed(outcome(p, lang, &card)).opacity(opacity));
         // Nothing of it can be clicked any more.
         self.card.regions = Regions::default();
         layers
@@ -193,58 +231,104 @@ impl HudView {
 
     fn question(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
         let now = cx.background_executor().clone();
+        let mut notes: Vec<_> = card.consequences.iter().map(|consequence| consequence.text(lang)).collect();
+        if undoes(card) {
+            notes.push(lang.tr(Tr::AgentConfirmUndoNote).to_owned());
+        }
         Self::window_surface(p, CARD_W, &self.card.regions)
             .max_h(px(self.card.room))
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, _| view.press_card(now.now())))
             .child(head(p, lang, card))
-            .child(self.changes(p, lang, card, cx))
-            .children((!card.consequences.is_empty()).then(|| {
-                let lines = card.consequences.iter().map(|consequence| {
-                    text(consequence.text(lang), tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H))
-                });
+            .child(match &card.change {
+                Change::Settings(changes) => self.changes(p, lang, changes, cx),
+                Change::Prompt(change) => self.prompt(p, lang, change, cx),
+            })
+            .children((!notes.is_empty()).then(|| {
+                let lines = notes
+                    .into_iter()
+                    .map(|note| text(note, tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H)));
                 div().flex_none().w_full().flex().flex_col().gap(px(4.)).children(lines)
             }))
             .child(self.answers(p, lang, card, cx))
     }
 
-    /// The only part that gives way when the card would get too high.
-    fn changes(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
+    fn changes(&self, p: &Palette, lang: Lang, changes: &[SettingChange], cx: &mut Context<Self>) -> Div {
+        let list = div().gap(px(12.)).py(px(CHANGES_PAD - BOX_INSET));
+        let list = list.children(changes.iter().map(|change| change_rows(p, lang, change).flex_none()));
+        self.scroll_box(p, list, [CHANGES_PAD; 2], None, cx)
+    }
+
+    fn prompt(&self, p: &Palette, lang: Lang, change: &PromptChange, cx: &mut Context<Self>) -> Div {
+        let shown = &self.card.difference;
+        let name = text(ui::prompt_name(lang, &change.prompt), tx(13.), FontWeight::MEDIUM, p.text);
+        let count = text(line_count(lang, shown), tx(12.), FontWeight::NORMAL, p.muted);
+        let head = div()
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .child(name.w_full().line_height(px(LINE_H)))
+            .child(count.w_full().line_height(px(SMALL_LINE_H)));
+        let rows = difference_rows(shown).into_iter().map(|row| match row {
+            Row::Line(line) => line_row(p, lang, line),
+            Row::ExamplesTitle => {
+                let title = text(lang.tr(Tr::AgentConfirmExamples), tx(12.), FontWeight::MEDIUM, p.text);
+                title.flex_none().w_full().pt(px(EXAMPLES_GAP)).line_height(px(SMALL_LINE_H))
+            }
+        });
+        let list = div().gap(px(4.)).py(px(10. - BOX_INSET)).children(rows);
+        let more = self.card.lines_below();
+        let footer = (more > 0).then(|| {
+            let label =
+                text(fmt::agent_confirm_lines_more(lang, &more.to_string()), tx(12.), FontWeight::NORMAL, p.muted);
+            div()
+                .flex_none()
+                .w_full()
+                .h(px(FOOTER_H))
+                .border_t_1()
+                .border_color(p.border)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(label.line_height(px(SMALL_LINE_H)))
+        });
+        let lines = self.scroll_box(p, list, [8., 14.], footer, cx);
+        div().w_full().min_h(px(0.)).flex().flex_col().gap(px(8.)).child(head).child(lines)
+    }
+
+    /// The only part that gives way when the card would get too high. `sides` are its left and right padding.
+    fn scroll_box(&self, p: &Palette, list: Div, sides: [f32; 2], footer: Option<Div>, cx: &mut Context<Self>) -> Div {
         let scroll = &self.card.scroll;
         let extent = ScrollExtent {
             viewport: f32::from(scroll.bounds().size.height),
             max: f32::from(scroll.max_offset().y),
             scrolled: -f32::from(scroll.offset().y),
         };
-        let list = div().w_full().flex().flex_col().gap(px(12.)).py(px(CHANGES_PAD - CHANGES_INSET));
+        let list = list
+            .id("agent-card-changes")
+            .w_full()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()));
+        let thumb = ui::overlay_thumb("agent-card-thumb", p, true, extent, 0.);
+        let list = div().relative().w_full().min_h(px(0.)).flex().flex_col().child(list).child(thumb);
+        let [left, right] = sides;
         div()
             .w_full()
             .min_h(px(0.))
-            .px(px(CHANGES_PAD))
-            .py(px(CHANGES_INSET))
             .rounded(px(10.))
             .bg(p.seg)
             .flex()
             .flex_col()
             .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("agent-card-changes")
-                            .w_full()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .track_scroll(scroll)
-                            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
-                            .child(list.children(card.changes.iter().map(|change| change_rows(p, lang, change)))),
-                    )
-                    .child(ui::overlay_thumb("agent-card-thumb", p, true, extent, 0.)),
+                div().w_full().min_h(px(0.)).pl(px(left)).pr(px(right)).py(px(BOX_INSET)).flex().flex_col().child(list),
             )
+            .children(footer)
     }
 
     fn answers(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -277,8 +361,13 @@ fn placed(card: Div) -> Div {
     div().absolute().left_0().right_0().bottom(px(CARD_BOTTOM)).flex().justify_center().child(card)
 }
 
+fn undoes(card: &Card) -> bool {
+    matches!(&card.change, Change::Prompt(change) if change.undo)
+}
+
 fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
     let from = text(fmt::agent_confirm_from(lang, &card.agent), tx(13.), FontWeight::NORMAL, p.text);
+    let title = if undoes(card) { Tr::AgentConfirmUndoTitle } else { Tr::AgentConfirmTitle };
     let note = text(lang.tr(Tr::AgentConfirmNameNote), tx(12.), FontWeight::NORMAL, p.muted);
     div()
         .flex_none()
@@ -286,7 +375,7 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(text(lang.tr(Tr::AgentConfirmTitle), tx(14.), FontWeight::BOLD, p.text).w_full().line_height(px(22.)))
+        .child(text(lang.tr(title), tx(14.), FontWeight::BOLD, p.text).w_full().line_height(px(22.)))
         .child(
             div()
                 .w_full()
@@ -296,6 +385,53 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
                 .child(from.w_full().line_height(px(LINE_H)).truncate())
                 .child(note.w_full().line_height(px(18.))),
         )
+}
+
+enum Row<'a> {
+    Line(&'a Line),
+    ExamplesTitle,
+}
+
+fn difference_rows(shown: &Difference) -> Vec<Row<'_>> {
+    let title = (!shown.examples.is_empty()).then_some(Row::ExamplesTitle);
+    shown.instruction.iter().map(Row::Line).chain(title).chain(shown.examples.iter().map(Row::Line)).collect()
+}
+
+fn line_count(lang: Lang, shown: &Difference) -> String {
+    match (shown.added, shown.removed) {
+        (added, 0) => fmt::agent_confirm_lines_added(lang, &added.to_string()),
+        (0, removed) => fmt::agent_confirm_lines_removed(lang, &removed.to_string()),
+        (added, removed) => fmt::agent_confirm_lines_changed(lang, &added.to_string(), &removed.to_string()),
+    }
+}
+
+/// The sign and the strike through say what happens to a line, so it does not depend on color.
+fn line_row(p: &Palette, lang: Lang, line: &Line) -> Div {
+    let (sign, content, color) = match line {
+        Line::Removed(content) => ("−", content, p.muted),
+        Line::Added(content) => ("＋", content, p.text),
+        Line::Unchanged(content) => ("", content, p.muted),
+        Line::Folded(count) => {
+            let rule = || div().flex_1().h(px(1.)).bg(p.border);
+            let label = text(
+                fmt::agent_confirm_lines_unchanged(lang, &count.to_string()),
+                tx(12.),
+                FontWeight::NORMAL,
+                p.muted,
+            );
+            let label = label.flex_none().line_height(px(SMALL_LINE_H));
+            let row = div().flex_none().w_full().flex().items_center().gap(px(8.));
+            return row.child(rule()).child(label).child(rule());
+        }
+    };
+    let sign = text(sign, tx(12.), FontWeight::MEDIUM, color).flex_none().w(px(SIGN_W)).line_height(px(SMALL_LINE_H));
+    let content = text(content.clone(), tx(12.), FontWeight::NORMAL, color)
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(SMALL_LINE_H))
+        .line_height(px(SMALL_LINE_H))
+        .when(matches!(line, Line::Removed(_)), |content| content.line_through());
+    div().flex_none().w_full().flex().items_start().gap(px(4.)).child(sign).child(content)
 }
 
 /// Short values share a line; otherwise the new one goes below the old one.
@@ -318,9 +454,10 @@ fn change_rows(p: &Palette, lang: Lang, change: &SettingChange) -> Div {
     }
 }
 
-fn outcome(p: &Palette, lang: Lang, phase: Phase) -> Div {
-    let (glyph, message) = match phase {
+fn outcome(p: &Palette, lang: Lang, card: &Card) -> Div {
+    let (glyph, message) = match card.phase {
         Phase::NotSaved => (Ic::Alert, Tr::ModelsSaveFailed),
+        Phase::Changed | Phase::Asking { .. } if undoes(card) => (Ic::Check, Tr::AgentConfirmUndone),
         Phase::Changed | Phase::Asking { .. } => (Ic::Check, Tr::AgentConfirmChanged),
     };
     let message = text(lang.tr(message), tx(14.), FontWeight::MEDIUM, p.text).min_w(px(0.)).line_height(px(LINE_H));

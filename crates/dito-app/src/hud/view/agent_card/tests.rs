@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use dito_core::agents::{NotChanged, Request, Setting, SettingChange};
+use dito_core::agents::{Change, NotChanged, Request, Setting, SettingChange};
 use dito_core::config::{Config, InsertMethod};
 use dito_core::controller::{Command, HudState};
 use gpui_kit::{
@@ -50,7 +50,7 @@ impl Rig {
             next.general.insert_method = InsertMethod::Paste;
             (cfg.general.insert_method == InsertMethod::KeyInput).then_some(next)
         };
-        let request = Request { agent: "test-agent".into(), changes, apply: Box::new(apply) };
+        let request = Request { agent: "test-agent".into(), change: Change::Settings(changes), apply: Box::new(apply) };
         let confirmations = self.app.st.confirmations.clone();
         let call = self.app.rt().spawn(async move { confirmations.ask(request, CancellationToken::new()).await });
         self.until("the card is drawn", |rig| rig.window().is_some() && rig.card_bounds().is_some());

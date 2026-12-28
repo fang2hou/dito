@@ -21,7 +21,7 @@ pub enum Line {
     Folded(usize),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Difference {
     pub added: usize,
     pub removed: usize,
