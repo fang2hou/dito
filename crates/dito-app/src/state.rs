@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
-use dito_audio::{AutoOverrides, Capture, LiveCapture};
+use dito_audio::{AutoOverrides, Capture};
 use dito_core::agents;
 use dito_core::audio::AudioClip;
 use dito_core::config::{ConfigStore, default_data_dir};
@@ -16,7 +16,9 @@ use dito_core::local_api::{self, LocalApi};
 use dito_core::meeting_notes::MeetingNotes;
 use dito_core::secrets::{MemorySecrets, SecretStore};
 use dito_core::store::Store;
-use dito_core::transcription::{self, TranscriptionDeps, TranscriptionHandle, VoiceDetector, VoiceDetectors};
+use dito_core::transcription::{
+    self, LiveAudio, TranscriptionDeps, TranscriptionHandle, VoiceDetector, VoiceDetectors,
+};
 #[cfg(not(feature = "runtimes"))]
 use dito_local::NoRuntime;
 use dito_local::{LocalEngines, ModelManager, RuntimeLoader};
@@ -111,7 +113,7 @@ impl AppState {
         let engines: Arc<dyn Engines> = factory.clone();
         let detectors: Arc<dyn VoiceDetectors> = Arc::new(ModelDetectors { models: models.clone() });
         let transcription = transcription::spawn(TranscriptionDeps {
-            audio: Arc::new(LiveCapture::new(microphone(&cfg))),
+            audio: meeting_audio(&cfg),
             detectors: detectors.clone(),
             engines: engines.clone(),
             config: cfg.clone(),
@@ -281,6 +283,29 @@ impl VoiceDetectors for ModelDetectors {
 fn open_capture(opts: &Opts, cfg: &Arc<ConfigStore>) -> Option<Arc<Capture>> {
     let wanted = (!opts.mock || opts.real_mic) && opts.wav.is_none();
     wanted.then(|| Arc::new(Capture::new(microphone(cfg))))
+}
+
+#[cfg(not(test))]
+fn meeting_audio(cfg: &Arc<ConfigStore>) -> Arc<dyn LiveAudio> {
+    Arc::new(dito_audio::LiveCapture::new(microphone(cfg)))
+}
+
+/// A test never listens to the Mac it runs on.
+#[cfg(test)]
+fn meeting_audio(_: &Arc<ConfigStore>) -> Arc<dyn LiveAudio> {
+    use dito_core::transcription::{AudioSource, ChunkSink, LiveInput};
+
+    struct Silence;
+
+    impl LiveInput for Silence {}
+
+    impl LiveAudio for Silence {
+        fn open(&self, _: AudioSource, _: ChunkSink) -> Result<Box<dyn LiveInput>, RecorderError> {
+            Ok(Box::new(Self))
+        }
+    }
+
+    Arc::new(Silence)
 }
 
 /// The microphone Settings shows, for whatever opens one.
