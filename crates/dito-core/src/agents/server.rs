@@ -21,7 +21,7 @@ use super::meetings::{self, Meeting};
 use super::prompts::{self, PromptLanguage};
 use super::settings::{self, Reviewed, SettingChange, Wanted};
 use super::words::{self, Words};
-use super::{Deps, Found, status};
+use super::{Deps, Found, RIGHT_TAKEN, status};
 use crate::local_api::model_listing;
 
 const NEEDS_CLICK: &str = "The user has to confirm this change, and this version of Dito cannot ask them for you. Nothing \
@@ -64,6 +64,17 @@ fn arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ErrorData>
 impl AgentServer {
     /// `left` is cancelled when nobody waits for the answer any more.
     async fn call(&self, tool: AgentTool, given: JsonObject, left: &CancellationToken) -> Result<Answer, ErrorData> {
+        let Answer { result, access } = self.run(tool, given, left).await?;
+        // The user may have taken the right back while Dito was reading.
+        let taken = tool.reads() && refusal(tool.right(), &self.deps.cfg.get().agents.rights).is_some();
+        if taken && result.is_ok() {
+            let access = access.map(|(action, _)| (action, Outcome::Cancelled));
+            return Ok(Answer { result: Err(RIGHT_TAKEN.to_owned()), access });
+        }
+        Ok(Answer { result, access })
+    }
+
+    async fn run(&self, tool: AgentTool, given: JsonObject, left: &CancellationToken) -> Result<Answer, ErrorData> {
         let cfg = self.deps.cfg.get();
         if let Some(reason) = refusal(tool.right(), &cfg.agents.rights) {
             let access = listed_as(tool).map(|action| (action, Outcome::NoRight));
@@ -222,8 +233,18 @@ impl ServerHandler for AgentServer {
         let Some(tool) = AgentTool::named(&request.name) else {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
-        let Answer { result, access } = self.call(tool, request.arguments.unwrap_or_default(), &context.ct).await?;
         let agent = claimed_name(&context);
+        let called = self.call(tool, request.arguments.unwrap_or_default(), &context.ct).await;
+        let Answer { result, access } = match called {
+            Ok(answer) => answer,
+            Err(wrong) => {
+                tracing::info!(?agent, tool = tool.name(), "agent call with wrong arguments");
+                if let Some(action) = listed_as(tool) {
+                    self.accesses.add(agent, action, Outcome::Refused);
+                }
+                return Err(wrong);
+            }
+        };
         let outcome = access.as_ref().map(|(_, outcome)| outcome);
         tracing::info!(?agent, tool = tool.name(), ?outcome, "agent call");
         if let Some((action, outcome)) = access {

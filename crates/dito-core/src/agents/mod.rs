@@ -55,6 +55,8 @@ pub struct Deps {
     pub installed: Arc<dyn InstalledModels>,
 }
 
+const RIGHT_TAKEN: &str = "The user no longer allows agents to do this.";
+
 /// What a reading tool found: the answer and how many entries it holds, or why there is none.
 type Found = Result<(serde_json::Value, usize), String>;
 

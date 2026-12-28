@@ -459,7 +459,8 @@ async fn an_agent_reads_settings_and_prompts() {
     assert!(agent.call("read_prompts", json!({ "language": "ko" })).await.is_err());
 
     let read = Outcome::Done { count: None };
-    assert_eq!(dito.accesses(), [(Action::ReadPrompts, read), (Action::ReadSettings, read)]);
+    let wrong = (Action::ReadPrompts, Outcome::Refused);
+    assert_eq!(dito.accesses(), [wrong, (Action::ReadPrompts, read), (Action::ReadSettings, read)]);
 }
 
 #[test]
@@ -582,6 +583,10 @@ async fn history_is_found_newest_first_without_the_text_a_command_worked_on() {
     };
     let recent = texts(&mut agent, json!({ "since": "1970-01-03" })).await;
     assert_eq!((recent.len(), recent[1].len()), (2, 200), "a long text is shortened");
+    for n in 0..60 {
+        dito.store.add_history(&dictated(n, "older", None)).unwrap();
+    }
+    assert_eq!(texts(&mut agent, json!({ "limit": 1_000 })).await.len(), 50);
     assert_eq!(texts(&mut agent, json!({ "text": "friday" })).await, ["Ship on Friday."]);
     assert!(texts(&mut agent, json!({ "text": "salary" })).await.is_empty(), "the text may come from any app");
     assert!(agent.call("search_history", json!({ "since": "yesterday" })).await.unwrap_err().contains("2026-12-28"));
@@ -639,6 +644,7 @@ async fn a_meeting_is_read_with_its_notes_and_in_pages_also_while_it_runs() {
     for page in 1..=3 {
         let read = agent.call("read_meeting", json!({ "meeting": weekly.to_string(), "page": page })).await.unwrap();
         assert_eq!((&read["pages"], read["content"].get("notes").is_some()), (&json!(3), page == 1));
+        assert!(read.get("read_on").is_none(), "an ended meeting does not grow");
         pages.push_str(read["content"]["transcript"].as_str().unwrap());
     }
     assert!((0..30).all(|n| pages.matches(&format!("part{n:02}")).count() == 1), "every part is on one page");
@@ -646,8 +652,23 @@ async fn a_meeting_is_read_with_its_notes_and_in_pages_also_while_it_runs() {
     let notes = agent.call("read_meeting", json!({ "meeting": weekly, "notes_only": true })).await.unwrap();
     assert!(notes["content"].get("transcript").is_none());
 
+    let since = agent.call("list_meetings", json!({ "since": "1970-01-01T01:00:00Z" })).await.unwrap();
+    assert_eq!(since["meetings"].as_array().unwrap().len(), 1);
+
     let live = agent.call("read_meeting", json!({ "meeting": "current" })).await.unwrap();
     assert_eq!((&live["id"], &live["content"]["transcript"]), (&json!(running), &json!("[01:00] hello th")));
+    assert!(live["read_on"].as_str().unwrap().contains("start with page 1 again"), "{live}");
+
+    let replies = 1_000;
+    let brief = dito.store.create_transcript(7_200, both).unwrap();
+    for n in 0..replies {
+        let id = dito.store.add_paragraph(brief, Speaker::Others, n * 1_000, n * 1_000, "Yes").unwrap();
+        dito.store.finish_paragraph(id, "Yes", None).unwrap();
+    }
+    let read = agent.call("read_meeting", json!({ "meeting": brief })).await.unwrap();
+    let chars = read["content"]["transcript"].as_str().unwrap().len();
+    assert!((11_900..=12_000).contains(&chars), "{chars}: the time and the speaker count too");
+
     dito.transcription.send_modify(|status| status.state = SessionState::Idle);
     assert!(agent.call("read_meeting", json!({ "meeting": "current" })).await.unwrap_err().contains("No meeting"));
 }
@@ -668,7 +689,13 @@ async fn words_are_added_as_the_user_sees_them_or_not_at_all() {
     assert_eq!(dito.accesses()[0], (Action::AddWords(added), Outcome::Done { count: Some(2) }));
 
     let many: Vec<_> = (0..21).map(|n| n.to_string()).collect();
-    for words in [json!([]), json!(["fine", "x".repeat(51)]), json!(["fine", "\u{200b}"]), json!(many)] {
+    for words in [
+        json!([]),
+        json!(["fine", "x".repeat(51)]),
+        json!(["fine", "\u{3164}\u{200b}"]),
+        json!(["\u{fe0f}"]),
+        json!(many),
+    ] {
         let refused = agent.call("add_words", json!({ "words": words })).await.unwrap_err();
         assert!(refused.contains("Nothing was added"), "{refused}");
         assert_eq!(dito.accesses()[0], (Action::AddWords(Vec::new()), Outcome::Refused));
@@ -687,4 +714,45 @@ async fn an_agent_has_the_text_model_write_and_lists_the_models() {
     let written = agent.call("generate_text", json!({ "prompt": "Greet everyone" })).await.unwrap();
     assert_eq!(written, json!({ "finished": true, "content": { "text": "Dear all" } }));
     assert_eq!(dito.accesses(), [(Action::GenerateText, Outcome::Done { count: Some(1) })]);
+}
+
+#[tokio::test]
+async fn a_right_taken_back_while_dito_reads_keeps_the_text_from_the_agent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    dito.store.add_history(&dictated(1, "private words", None)).unwrap();
+    let (locked, is_locked) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel();
+    let store = dito.store.clone();
+    let busy = std::thread::spawn(move || {
+        store.hold_for_test(|| {
+            locked.send(()).unwrap();
+            released.recv().unwrap();
+        });
+    });
+    is_locked.await.unwrap();
+    let search = json!({ "name": "search_history", "arguments": {} });
+    agent.write(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": search })).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    dito.cfg.update(|cfg| cfg.agents.rights.read_history_and_meetings = false).unwrap();
+    release.send(()).unwrap();
+    let answer = agent.line().await;
+    busy.join().unwrap();
+    assert!(answer.contains(RIGHT_TAKEN), "{answer}");
+    assert_eq!(dito.accesses(), [(Action::SearchHistory, Outcome::Cancelled)]);
+}
+
+#[tokio::test]
+async fn a_change_that_cannot_be_saved_is_not_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let (dito, mut agent) = allowed_in(dir.path()).await;
+    let before = dito.cfg.get();
+    let access = |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    access(0o500);
+    let change = json!({ "changes": [{ "name": "polish.enabled", "value": false }] });
+    let refused = agent.call("change_settings", change).await;
+    access(0o700);
+    assert!(refused.unwrap_err().contains("nothing was changed"));
+    assert_eq!(dito.cfg.get(), before);
+    assert_eq!(dito.accesses()[0].1, Outcome::Refused);
 }

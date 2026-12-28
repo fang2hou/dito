@@ -71,15 +71,16 @@ pub(super) fn shown_name(claimed: &str) -> String {
 /// Text an agent chose, as one line that looks like what it is. Characters that hide or reorder text could make the
 /// user agree to something else than they read, so each becomes a space.
 pub fn shown_text(text: &str) -> String {
-    let visible: String = text.chars().map(|c| if c.is_control() || is_format(c) { ' ' } else { c }).collect();
+    let visible: String = text.chars().map(|c| if c.is_control() || is_invisible(c) { ' ' } else { c }).collect();
     visible.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The Unicode category Cf where it is used outside single scripts; `char::is_control` knows only Cc.
-fn is_format(c: char) -> bool {
+/// The Unicode category Cf where it is used outside single scripts, and the letters and symbols that are drawn as
+/// nothing or as a gap; `char::is_control` knows only Cc.
+fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
-        | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 #[cfg(test)]
