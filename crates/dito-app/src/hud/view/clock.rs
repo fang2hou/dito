@@ -92,7 +92,7 @@ impl HudView {
         if self.opening.as_mut().is_some_and(opening::Opening::tick) {
             self.opening = None;
         }
-        let error_target = f32::from(self.hover_btn.is_some());
+        let error_target = self.error_reason_target();
         let in_error = matches!(self.state, HudState::Error { .. });
         let error_moving = in_error && self.error_reason.moving(error_target);
         let now = Instant::now();
@@ -115,7 +115,9 @@ impl HudView {
             && self.recording_started.is_some_and(|s| {
                 (COUNTDOWN_START_S..COUNTDOWN_START_S + COUNTDOWN_FADE_S).contains(&s.elapsed().as_secs_f32())
             });
-        ocean_moving
+        let card_moving = self.card.advance();
+        card_moving
+            || ocean_moving
             || (moving && (!motion.is_reduced() || self.elapsed() < 0.30))
             || entry
             || self.widening()

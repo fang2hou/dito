@@ -1,8 +1,11 @@
 //! Agent access (ADR-0017): an opt-in MCP server on a Unix socket in the data directory, reached through the `dito`
 //! command. It follows `ConfigStore` as the Local API does, and asks for the rights at every call.
 
+mod confirm;
 mod connection;
+mod consequence;
 mod server;
+mod settings;
 mod socket;
 mod status;
 
@@ -14,7 +17,10 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
+pub use confirm::{ANSWER_TIME, Card, Confirmations, NotChanged, Phase, Request, ScreenLock};
+pub use consequence::Consequence;
 use server::AgentServer;
+pub use settings::{Setting, SettingChange};
 pub use socket::ClaimError;
 use socket::Socket;
 pub use status::PermissionStates;

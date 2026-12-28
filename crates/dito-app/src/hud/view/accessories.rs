@@ -29,6 +29,11 @@ fn button_centers() -> (f32, f32) {
     (capsule_left + button_center, capsule_left + CAPSULE_W - button_center)
 }
 
+pub(super) fn below_capsule(control: AnyElement) -> Div {
+    let top = CAPSULE_TOP + CAPSULE_H + ZONE_GAP;
+    div().absolute().top(px(top)).left_0().right_0().flex().justify_center().child(control)
+}
+
 impl HudView {
     pub(super) fn bubble(s: &str, p: &Palette) -> Div {
         div()
@@ -45,11 +50,14 @@ impl HudView {
     }
 
     pub(super) fn tips_above(&self, lang: Lang, p: &Palette, error_detail: Option<&'static str>) -> Div {
+        let mut above = div().w_full().flex_1().relative().flex().flex_col().justify_end().items_center();
+        if self.card.is_open() {
+            return above;
+        }
         let listening = matches!(self.state, HudState::Listening { mode: RecordMode::Toggle });
         let device_note = self.device_note(lang);
         let note_taken = device_note.is_some();
         let (left, right) = button_centers();
-        let mut above = div().w_full().flex_1().relative().flex().flex_col().justify_end().items_center();
         if let Some(note) = device_note.filter(|_| error_detail.is_none()) {
             above = above.child(Self::bubble(&note, p));
         }
@@ -83,21 +91,21 @@ impl HudView {
             .capture
             .as_ref()
             .and_then(|c| c.device_notice())
-            .filter(|(_, at)| at.elapsed() < Duration::from_secs(1))
+            .filter(|(_, at)| at.elapsed() < Duration::from_secs(1) && !self.card.was_open_at(*at))
             .map(|(name, _)| dito_core::i18n::fmt::using_model(lang, &name))
     }
 
     /// The zone includes the gap between the capsule and the controls, so the pointer can travel up.
     pub(super) fn zone(&self, p: &Palette, lang: Lang, capsule: AnyElement, cx: &mut Context<Self>) -> Stateful<Div> {
         let listening = matches!(self.state, HudState::Listening { mode: RecordMode::Toggle });
-        let processing = matches!(self.state, HudState::Transcribing | HudState::Polishing);
         let mut zone = div().id("hud-zone").flex().flex_col().items_center().gap(px(ZONE_GAP));
         let command = self.command_run();
+        let under_card = self.card.is_open();
         let chip_on = listening
+            && !under_card
             && self.hover_btn.is_none()
             && self.hover_zone
             && (command || self.st.cfg.get().general.hud_languages().next().is_some());
-        let pill_on = processing && self.hover_zone;
         let row = if command {
             ui::hover_pop_scaled(ElementId::from("hud-lang-chip"), chip_on, 0.8, self.command_row(p, lang, cx))
         } else {
@@ -106,16 +114,26 @@ impl HudView {
         if let Some(row) = row {
             zone = zone.child(row);
         }
-        if let Some(pill) = ui::hover_pop(ElementId::from("hud-stop-pill"), pill_on, || {
+        if !under_card {
+            zone = zone.children(self.stop_pill(p, lang, cx));
+        }
+        zone.child(capsule)
+    }
+
+    pub(super) fn stop_pill(&self, p: &Palette, lang: Lang, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let processing = matches!(self.state, HudState::Transcribing | HudState::Polishing);
+        ui::hover_pop(ElementId::from("hud-stop-pill"), processing && self.hover_zone, || {
             let palette = *p;
             let hover = f32::from(self.hover_btn == Some("hud-stop"));
             div().id("hud-stop").cursor_pointer().on_click(cx.listener(|this, _, _, _| this.send(Command::Stop))).child(
                 ui::tweened("hud-stop-appearance".into(), hover, 140, move |v| buttons::stop_pill(&palette, lang, v)),
             )
-        }) {
-            zone = zone.child(pill);
-        }
-        zone.child(capsule)
+        })
+    }
+
+    /// The reason makes room for the hint of the button under the pointer, and for a confirmation card.
+    pub(super) fn error_reason_target(&self) -> f32 {
+        f32::from(self.hover_btn.is_some() || self.card.is_open())
     }
 
     /// Its fixed anchor cannot move the HUD.

@@ -16,14 +16,17 @@ use crate::state::AppState;
 use crate::ui::{self, Root};
 
 use super::px;
-use super::view::{HudView, KeyStep};
+use super::view::{CARD_BOTTOM, HudView, KeyStep};
 
 /// The window is fixed in size. It is bottom anchored, so the capsule keeps its screen position; the room above it
-/// (350 pt from the window's top to the capsule) holds the command windows, their action buttons and a tooltip, and
-/// the width holds the widest window (320 pt) with its shadow.
+/// (630 pt from the window's top to the capsule) holds the tallest confirmation card (600 pt), and the width holds the
+/// widest window (320 pt) with its shadow.
 pub const WIN_W: f32 = 340.0;
-pub const WIN_H: f32 = 408.0;
+pub const WIN_H: f32 = 688.0;
 pub const WIN_PAD: f32 = 10.0;
+
+/// The confirmation card ends this far below the menu bar.
+const MENU_BAR_GAP: f32 = 12.;
 
 /// A command that writes waits at most 400 ms for the app that had the front to get it back.
 const FRONT_POLLS: u32 = 40;
@@ -196,15 +199,21 @@ impl Placement {
                 HudPosition::Centered if pointer.button_down => None,
                 HudPosition::Centered => native.center_above_dock(clearance),
                 HudPosition::Pointer => {
-                    let contact = if interactive || pointer.button_down {
+                    let card_top = view.card_top();
+                    // The user has to reach the card's buttons, so it stays where it came up.
+                    let card_stands = card_top.is_some() && self.follow.placed();
+                    let contact = if interactive || pointer.button_down || card_stands {
                         PointerContact::OnControls
                     } else {
                         PointerContact::Away
                     };
-                    native.follow_pointer(&mut self.follow, contact)
+                    native.follow_pointer(&mut self.follow, contact, card_top.map(|top| top + MENU_BAR_GAP))
                 }
             }
         };
+        if let Some(room) = native.room_above(CARD_BOTTOM) {
+            view.set_card_room(room - MENU_BAR_GAP, cx);
+        }
         (movement, key, interval)
     }
 }
@@ -244,6 +253,7 @@ fn close_window(cx: &mut App) {
 
 pub fn run(st: Arc<AppState>, cx: &mut App) {
     let mut rx = st.dictation.hud();
+    let state = st.clone();
     cx.spawn(async move |cx| {
         while rx.changed().await.is_ok() {
             let now = rx.borrow_and_update().clone();
@@ -251,19 +261,28 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
                 tracing::warn!("hud error: {kind:?} — {detail}");
             }
             let visible = now != HudState::Hidden;
-            st.hotkeys.set_swallow_escape(visible);
+            state.hotkeys.set_swallow_escape(visible);
             if !visible {
-                st.hotkeys.set_escape_to_ime(false);
+                state.hotkeys.set_escape_to_ime(false);
             }
-            let st2 = st.clone();
-            cx.update(|cx| {
-                if visible {
-                    open_window(st2, cx);
-                } else {
-                    close_window(cx)
-                }
-            });
+            cx.update(|cx| follow_content(&state, cx));
         }
     })
     .detach();
+    let mut card = st.confirmations.card();
+    cx.spawn(async move |cx| {
+        while card.changed().await.is_ok() {
+            cx.update(|cx| follow_content(&st, cx));
+        }
+    })
+    .detach();
+}
+
+/// The window is there for a dictation, a command or a confirmation card, and gone without any of them.
+fn follow_content(st: &Arc<AppState>, cx: &mut App) {
+    if *st.dictation.hud().borrow() != HudState::Hidden || st.confirmations.card().borrow().is_some() {
+        open_window(st.clone(), cx);
+    } else {
+        close_window(cx);
+    }
 }

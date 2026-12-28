@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dito_core::agents::Card;
 use dito_core::config::RecordMode;
 use dito_core::controller::{ErrorAction, HudState};
 use gpui_kit::Window;
@@ -90,6 +91,25 @@ impl HudView {
         view.width_from = Spring { position: CAPSULE_W, velocity: 0. };
         view.opened -= Duration::from_millis(POP_MS);
         view
+    }
+
+    pub fn card_preview(
+        st: Arc<AppState>,
+        state: HudState,
+        hover: PreviewHover,
+        card: Card,
+        room: f32,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut view = Self::preview(st, state, 1., hover, None);
+        view.start_hidden_preview_clock(cx);
+        view.set_card(Some(card), cx);
+        view.set_card_room(room, cx);
+        view
+    }
+
+    pub fn show_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        self.set_card(Some(card), cx);
     }
 
     pub fn outcome_preview(st: Arc<AppState>, copy: bool, cx: &mut Context<Self>) -> Self {

@@ -11,6 +11,7 @@ mod login_item;
 mod nap_guard;
 mod player;
 mod process;
+mod screen_lock;
 mod sysinfo;
 mod typography;
 
@@ -30,5 +31,6 @@ pub use login_item::{launch_at_login_enabled, migrate_legacy_launch_agent, set_l
 pub use nap_guard::NapGuard;
 pub use player::Player;
 pub use process::{exit_without_destructors, spawn_and_reap};
+pub use screen_lock::screen_locked;
 pub use sysinfo::{local_utc_offset_secs, physical_memory_bytes};
 pub use typography::configure_text_rendering;

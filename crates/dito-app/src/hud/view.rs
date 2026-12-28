@@ -21,6 +21,7 @@ use super::waveform::Waveform;
 use super::{Scale, WIN_PAD, px};
 
 mod accessories;
+mod agent_card;
 mod capsule_stack;
 mod clock;
 mod command;
@@ -28,11 +29,13 @@ pub(in crate::hud) use command::KeyStep;
 mod hit;
 mod language_chip;
 mod layout;
+pub(in crate::hud) use layout::CARD_BOTTOM;
 mod opening;
 #[cfg(feature = "screenshots")]
 mod probe;
 #[cfg(feature = "screenshots")]
 pub use probe::PreviewHover;
+mod setting_text;
 
 const HOVER_MS: u64 = 140;
 pub(crate) const POP_MS: u64 = 300;
@@ -103,6 +106,7 @@ pub struct HudView {
     countdown_tick: Option<u64>,
     /// The command windows' fields and hit regions, created with the first one.
     command: Option<command::CommandUi>,
+    card: agent_card::CardUi,
     #[cfg(feature = "screenshots")]
     preview_kind: Option<RunKind>,
     #[cfg(feature = "screenshots")]
@@ -121,8 +125,12 @@ impl HudView {
         ui::observe(rx, cx, Self::enter_state);
         // A dictation that becomes a command keeps its HUD state; only the look changes.
         ui::notify_on_change(st.dictation.run_kinds(), cx);
+        let mut card = st.confirmations.card();
+        let open_card = card.borrow_and_update().clone();
+        ui::observe(card, cx, Self::set_card);
         let mut view = Self { recording_started, ..Self::idle(st, initial) };
         view.start_processing(Fill::default());
+        view.set_card(open_card, cx);
         view
     }
 
@@ -159,6 +167,7 @@ impl HudView {
             countdown_exit: None,
             countdown_tick: None,
             command: None,
+            card: agent_card::CardUi::default(),
             #[cfg(feature = "screenshots")]
             preview_kind: None,
             #[cfg(feature = "screenshots")]
@@ -170,6 +179,11 @@ impl HudView {
 
     fn enter_state(&mut self, state: HudState, cx: &mut Context<Self>) {
         if self.state == state {
+            return;
+        }
+        if self.state == HudState::Hidden || state == HudState::Hidden {
+            self.restart(state);
+            cx.notify();
             return;
         }
         let elapsed = self.elapsed();
@@ -199,12 +213,26 @@ impl HudView {
         if matches!(state, HudState::Error { .. } | HudState::NotRecognized) {
             self.pointer_in_zone = false;
         }
-        self.error_reason = super::motion::Spring::default();
+        self.error_reason = super::motion::Spring { position: self.error_reason_target(), velocity: 0. };
         self.error_tick = Instant::now();
         self.state = state;
         self.since = Instant::now();
         self.start_processing(displayed);
         cx.notify();
+    }
+
+    /// Only a confirmation card keeps the window open without a dictation, so the next capsule comes up as in a new
+    /// window. The command fields stay, because they may still hold the front of the app the user works in.
+    fn restart(&mut self, state: HudState) {
+        let recording_started = self.st.dictation.recording_started();
+        *self = Self {
+            recording_started,
+            frame_clock_armed: self.frame_clock_armed,
+            command: self.command.take(),
+            card: std::mem::take(&mut self.card),
+            ..Self::idle(self.st.clone(), state)
+        };
+        self.start_processing(Fill::default());
     }
 
     /// Called at the start of every frame, so the colors and the fade start agree. A recording turned into the other
@@ -262,11 +290,18 @@ impl HudView {
     /// Window-relative hit testing is independent of GPUI hover events: transparent areas must continue tracking the
     /// pointer while the native window lets mouse events pass through.
     pub(super) fn pointer_update(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
+        if self.state == HudState::Hidden {
+            return self.card.over(x, y);
+        }
         let width = self.width();
         let cfg = self.st.cfg.get();
-        let chip_width = self.chip_row_width(&cfg);
-        let stop_width = buttons::stop_width(cfg.general.lang());
-        let in_zone = hit::pointer_hit(&self.state, width, chip_width, stop_width, self.hover_zone, x, y).in_zone;
+        let under_card = self.card.is_open();
+        let beside = hit::Beside {
+            chip_width: if under_card { 0. } else { self.chip_row_width(&cfg) },
+            stop_width: buttons::stop_width(cfg.general.lang()),
+            under_card,
+        };
+        let in_zone = hit::pointer_hit(&self.state, width, beside, self.hover_zone, x, y).in_zone;
         if in_zone != self.pointer_in_zone {
             self.pointer_in_zone = in_zone;
             if matches!(self.state, HudState::Error { .. } | HudState::NotRecognized) {
@@ -274,12 +309,12 @@ impl HudView {
             }
             self.zone_hover(in_zone, cx);
         }
-        let pointer = hit::pointer_hit(&self.state, width, chip_width, stop_width, self.hover_zone, x, y);
+        let pointer = hit::pointer_hit(&self.state, width, beside, self.hover_zone, x, y);
         if self.hover_btn != pointer.button {
             self.hover_btn = pointer.button;
             cx.notify();
         }
-        pointer.interactive || self.over_command_region(x, y)
+        pointer.interactive || self.over_command_region(x, y) || self.card.over(x, y)
     }
 
     /// The width of the row above a listening capsule: the language selector and, in a command run, its two buttons.
@@ -343,11 +378,12 @@ impl HudView {
                     tracing::debug!(waited = ?view.opened.elapsed(), "hud pop-in starts with the first shown frame");
                     view.opened = Instant::now();
                 }
+                view.card.frame_shown(cx.background_executor().now());
                 let advancing = view.advance_clock();
                 if advancing {
                     cx.notify();
                 }
-                view.frame_clock_armed = clock::keeps_ticking(&view.state, advancing);
+                view.frame_clock_armed = clock::keeps_ticking(&view.state, advancing) || view.card.is_open();
                 view.frame_clock_armed
             });
             if matches!(armed, Ok(true)) {
@@ -371,9 +407,6 @@ impl HudView {
         ui::set_ui_language(lang);
         let error_detail =
             if let HudState::Error { kind, .. } = &self.state { Some(ui::error_summary(lang, *kind)) } else { None };
-        let above = self.tips_above(lang, &p, error_detail);
-        let capsule = self.capsule(p, cx).into_any_element();
-        let zone = self.zone(&p, lang, capsule, cx);
         let countdown = self
             .remaining()
             .map(|s| (s, true))
@@ -399,13 +432,21 @@ impl HudView {
         if let Some(msg) = reason {
             root = root.child(self.error_reason_bubble(msg, &p));
         }
-        root = root.child(above).child(zone);
+        if self.state != HudState::Hidden {
+            let above = self.tips_above(lang, &p, error_detail);
+            let capsule = self.capsule(p, cx).into_any_element();
+            root = root.child(above).child(self.zone(&p, lang, capsule, cx));
+            if self.card.is_open() {
+                root = root.children(self.stop_pill(&p, lang, cx).map(accessories::below_capsule));
+            }
+        }
         if let Some(windows) = self.command_layer(&p, lang, window, cx) {
             root = root.child(windows);
         }
         if let Some((seconds, active)) = countdown {
             root = root.child(self.countdown(&p, seconds, active));
         }
+        root = root.children(self.card_layer(&p, lang, cx));
         root
     }
 }

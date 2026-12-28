@@ -18,7 +18,7 @@ use super::capture::{
     BACKDROP_DARK, BACKDROP_LIGHT, BACKDROP_WHITE, close_window, hud_view, open_hud_window, over_backdrop, render,
     save, theme_tag, wait_for_frame,
 };
-use crate::hud::{HUD_SCALE, HudView, PreviewHover, WIN_PAD};
+use crate::hud::{HUD_SCALE, HudView, PreviewHover, WIN_H, WIN_PAD};
 use crate::services;
 use crate::state::AppState;
 use crate::ui::Root;
@@ -370,6 +370,9 @@ pub async fn hud_live_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     });
 }
 
+/// The points below are measured in the lowest 428 pt of the window, which hold every command window.
+const COMMAND_SHOT_TOP: f32 = WIN_H + 2. * WIN_PAD - 428.;
+
 /// Drives a whole command through the live HUD window, with the mock selection and router: choice, confirm, replace.
 /// Opt-in: `DITO_SHOTS_ONLY=hudcommand`.
 pub async fn hud_command_live_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
@@ -401,7 +404,7 @@ pub async fn hud_command_live_shots(st: &Arc<AppState>, dir: &Path, cx: &mut Asy
         let _ = cx.update(|cx| cx.update_window(window, |_, w, cx| input::click(w, cx, point(px(x), px(y)))));
     };
     // The likeliest choice: the first button of the row, in the window's own coordinates.
-    click(cx, 100., 290.);
+    click(cx, 100., COMMAND_SHOT_TOP + 290.);
     cx.background_executor().timer(Duration::from_millis(1500)).await;
     println!("hudcommand after choosing: {}", describe(&hud));
     live(cx, "2-after-choice");
@@ -412,7 +415,8 @@ pub async fn hud_command_live_shots(st: &Arc<AppState>, dir: &Path, cx: &mut Asy
         let view = root.update(cx, |root, _, _| root.view().clone().downcast::<HudView>().ok()).ok()??;
         // Inside the window, on its action row, in the empty space beside it and on the capsule's row.
         Some(
-            [(180., 250.), (140., 105.), (20., 250.), (180., 400.)].map(|(x, y)| view.read(cx).command_region_at(x, y)),
+            [(180., 250.), (140., 105.), (20., 250.), (180., 400.)]
+                .map(|(x, y)| view.read(cx).command_region_at(x, COMMAND_SHOT_TOP + y)),
         )
     });
     println!("hudcommand regions (window, action, aside, capsule row): {regions:?}");

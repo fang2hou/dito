@@ -11,5 +11,7 @@ pub(super) const CAPSULE_TOP: f32 = WIN_H + 2. * WIN_PAD - (BOTTOM_INSET + WIN_P
 pub(super) const COMMAND_GAP: f32 = 10.;
 /// From the window's bottom edge to the bottom of a command window.
 pub(super) const COMMAND_BOTTOM: f32 = BOTTOM_INSET + WIN_PAD + CAPSULE_H + COMMAND_GAP;
+/// The confirmation card keeps the place of a command window, so a dictation that starts under it leaves it alone.
+pub(in crate::hud) const CARD_BOTTOM: f32 = COMMAND_BOTTOM;
 /// The tallest command window, which scrolls its text beyond this.
 pub(super) const COMMAND_MAX_H: f32 = 250.;

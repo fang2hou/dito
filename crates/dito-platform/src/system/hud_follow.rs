@@ -11,7 +11,7 @@ const SETTLE_SPEED: f64 = 0.1;
 /// What the HUD draws spans this far above the window's bottom edge. Transparent window space outside it
 /// may leave the screen.
 pub(super) const FOOTPRINT_BOTTOM: f64 = 15.;
-const FOOTPRINT_TOP: f64 = 112.;
+pub(super) const FOOTPRINT_TOP: f64 = 112.;
 const CAPSULE_CENTER_Y: f64 = 61.5;
 const CAPSULE_HALF_WIDTH: f64 = 52.5;
 const CAPSULE_HALF_HEIGHT: f64 = 16.5;
@@ -67,6 +67,11 @@ pub(super) struct FollowFrame {
 }
 
 impl HudFollowState {
+    /// Whether the HUD has been brought to the pointer yet.
+    pub fn placed(&self) -> bool {
+        self.position.is_some()
+    }
+
     /// `current` is the window origin as last placed. Returns `None` while the window holds still for the pointer.
     pub(super) fn step(&mut self, current: Point, frame: &FollowFrame, now: Instant) -> Option<Point> {
         let capsule = (current.0 + frame.window_width / 2., current.1 + CAPSULE_CENTER_Y);
@@ -140,12 +145,12 @@ fn freeze_for_interaction(frozen: bool, contact: PointerContact, distance: f64, 
     }
 }
 
-pub(super) fn pointer_target(cursor: Point, window_width: f64, area: Area) -> (Point, Bounds) {
+pub(super) fn pointer_target(cursor: Point, window_width: f64, footprint_top: f64, area: Area) -> (Point, Bounds) {
     let bounds = Bounds {
         x_min: area.x,
         x_max: (area.x + area.width - window_width).max(area.x),
         y_min: area.y - FOOTPRINT_BOTTOM,
-        y_max: (area.y + area.height - FOOTPRINT_TOP).max(area.y - FOOTPRINT_BOTTOM),
+        y_max: (area.y + area.height - footprint_top).max(area.y - FOOTPRINT_BOTTOM),
     };
     let x = (cursor.0 - window_width / 2.).clamp(bounds.x_min, bounds.x_max);
     let above = cursor.1 + CURSOR_GAP;
