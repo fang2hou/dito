@@ -5,11 +5,16 @@ mod access;
 mod confirm;
 mod connection;
 mod consequence;
+mod generate;
+mod history;
+mod meetings;
+mod moment;
 mod prompts;
 mod server;
 mod settings;
 mod socket;
 mod status;
+mod words;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -32,6 +37,8 @@ pub use status::PermissionStates;
 use crate::config::ConfigStore;
 use crate::controller::HudState;
 use crate::factory::LocalBackend;
+use crate::local_api::{Backend, InstalledModels};
+use crate::store::{Store, StoreError};
 use crate::transcription::TranscriptionStatus;
 
 /// Accepting fails when the process has no file descriptor left, so the next try waits.
@@ -48,6 +55,19 @@ pub struct Deps {
     pub local: Arc<dyn LocalBackend>,
     pub permissions: Arc<dyn PermissionStates>,
     pub confirmations: Arc<Confirmations>,
+    pub store: Arc<Store>,
+    pub models: Arc<dyn Backend>,
+    pub installed: Arc<dyn InstalledModels>,
+}
+
+const RIGHT_TAKEN: &str = "The user no longer allows agents to do this.";
+
+/// What a reading tool found: the answer and how many entries it holds, or why there is none.
+type Found = Result<(serde_json::Value, usize), String>;
+
+fn unreadable(error: StoreError) -> String {
+    tracing::warn!(%error, "an agent asked for data that could not be read");
+    "Dito could not read or write its data.".to_owned()
 }
 
 #[derive(Debug)]

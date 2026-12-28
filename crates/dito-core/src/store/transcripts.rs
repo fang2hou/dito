@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::Store;
 use super::model::Result;
 use super::schema::{decode, encode};
+use super::wordbook::contains;
 
 /// Who spoke a paragraph. Without the microphone everything is `Others`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -198,6 +199,31 @@ impl Store {
         let mut stmt = c.prepare(&format!("{SELECT_SUMMARY} ORDER BY t.started_ts DESC, t.id DESC"))?;
         let rows = stmt.query_map([], row_to_summary)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// The newest meetings with `query` in their title or in what was said, and whether each has notes.
+    pub fn find_transcripts(
+        &self,
+        query: Option<&str>,
+        since_ts: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<(TranscriptSummary, bool)>> {
+        let c = self.conn();
+        let mut stmt = c.prepare(&format!(
+            "{SELECT_SUMMARY} WHERE t.started_ts >= ?2 AND (t.title LIKE ?1 ESCAPE '\\' OR EXISTS (
+               SELECT 1 FROM transcript_paragraphs p WHERE p.transcript_id = t.id AND p.text LIKE ?1 ESCAPE '\\'))
+             ORDER BY t.started_ts DESC, t.id DESC LIMIT ?3"
+        ))?;
+        let mut has_notes = c.prepare("SELECT EXISTS (SELECT 1 FROM meeting_notes WHERE transcript_id = ?1)")?;
+        let found =
+            stmt.query_map(params![contains(query), since_ts.unwrap_or(i64::MIN), limit as i64], row_to_summary)?;
+        found
+            .map(|summary| {
+                let summary = summary?;
+                let noted = has_notes.query_row([summary.id], |r| r.get(0))?;
+                Ok((summary, noted))
+            })
+            .collect()
     }
 
     pub fn get_transcript(&self, id: i64) -> Result<Option<Transcript>> {

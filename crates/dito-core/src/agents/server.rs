@@ -16,10 +16,15 @@ use tokio_util::sync::CancellationToken;
 use super::access::{self, AccessList, Action, Outcome};
 use super::confirm::{NotChanged, Request};
 use super::connection::Connection;
+use super::generate::{self, Prompt};
+use super::history::{self, Entry, Search};
+use super::meetings::{self, Meeting};
 use super::prompts::{self, PromptLanguage};
 use super::settings::{self, Reviewed, SettingChange, Wanted};
-use super::{Deps, status};
+use super::words::{self, Words};
+use super::{Deps, Found, RIGHT_TAKEN, status};
 use crate::config::Config;
+use crate::local_api::model_listing;
 
 #[derive(Clone)]
 pub(super) struct AgentServer {
@@ -64,6 +69,17 @@ fn arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ErrorData>
 
 impl AgentServer {
     async fn call(&self, tool: AgentTool, given: JsonObject, caller: &Caller) -> Result<Answer, ErrorData> {
+        let Answer { result, access } = self.run(tool, given, caller).await?;
+        // The user may have taken the right back while Dito was reading.
+        let taken = tool.reads() && refusal(tool.right(), &self.deps.cfg.get().agents.rights).is_some();
+        if taken && result.is_ok() {
+            let access = access.map(|(action, _)| (action, Outcome::Cancelled));
+            return Ok(Answer { result: Err(RIGHT_TAKEN.to_owned()), access });
+        }
+        Ok(Answer { result, access })
+    }
+
+    async fn run(&self, tool: AgentTool, given: JsonObject, caller: &Caller) -> Result<Answer, ErrorData> {
         let cfg = self.deps.cfg.get();
         if let Some(reason) = refusal(tool.right(), &cfg.agents.rights) {
             let access = listed_as(tool).map(|action| (action, Outcome::NoRight));
@@ -80,7 +96,54 @@ impl AgentServer {
                 let ReadPrompts { language } = arguments(given)?;
                 Answer::listed(Ok(prompts::listing(&cfg.prompts, language)), Action::ReadPrompts, done)
             }
+            AgentTool::SearchHistory => {
+                let wanted: Search = arguments(given)?;
+                self.read(Action::SearchHistory, move |deps| history::search(&deps.store, &wanted)).await
+            }
+            AgentTool::ReadHistory => {
+                let wanted: Entry = arguments(given)?;
+                self.read(Action::SearchHistory, move |deps| history::read(&deps.store, &wanted)).await
+            }
+            AgentTool::ListMeetings => {
+                let wanted: Search = arguments(given)?;
+                let status = self.deps.transcription.borrow().clone();
+                self.read(Action::ReadMeetings, move |deps| meetings::list(&deps.store, &status, &wanted)).await
+            }
+            AgentTool::ReadMeeting => {
+                let wanted: Meeting = arguments(given)?;
+                let status = self.deps.transcription.borrow().clone();
+                self.read(Action::ReadMeetings, move |deps| meetings::read(&deps.store, &status, &wanted)).await
+            }
+            AgentTool::AddWords => self.add_words(&arguments(given)?),
+            AgentTool::GenerateText => {
+                let wanted: Prompt = arguments(given)?;
+                let (result, outcome) = generate::generate(&self.deps, wanted, &caller.left).await;
+                Answer::listed(result, Action::GenerateText, outcome)
+            }
+            AgentTool::ListLocalModels => {
+                Answer { result: Ok(model_listing(&cfg, self.deps.installed.as_ref())), access: None }
+            }
         })
+    }
+
+    async fn read(&self, action: Action, find: impl FnOnce(&Deps) -> Found + Send + 'static) -> Answer {
+        let deps = self.deps.clone();
+        let found = tokio::task::spawn_blocking(move || find(&deps)).await.unwrap_or_else(|e| Err(e.to_string()));
+        let (result, count) = match found {
+            Ok((value, count)) => (Ok(value), count),
+            Err(reason) => (Err(reason), 0),
+        };
+        Answer::listed(result, action, Outcome::Done { count: Some(count) })
+    }
+
+    fn add_words(&self, wanted: &Words) -> Answer {
+        match words::add(&self.deps.store, wanted) {
+            Ok((added, known)) => {
+                let done = Outcome::Done { count: Some(added.len()) };
+                Answer::listed(Ok(words::answer(&added, &known)), Action::AddWords(added), done)
+            }
+            Err(reason) => Answer::listed(Err(reason), Action::AddWords(Vec::new()), Outcome::Refused),
+        }
     }
 
     async fn change_settings(&self, wanted: Vec<Wanted>, caller: &Caller) -> Answer {
@@ -163,7 +226,11 @@ impl From<NotChanged> for Outcome {
 /// The entry of a call that was turned away before Dito looked at its arguments.
 fn listed_as(tool: AgentTool) -> Option<Action> {
     match tool {
-        AgentTool::Status => None,
+        AgentTool::Status | AgentTool::ListLocalModels => None,
+        AgentTool::SearchHistory | AgentTool::ReadHistory => Some(Action::SearchHistory),
+        AgentTool::ListMeetings | AgentTool::ReadMeeting => Some(Action::ReadMeetings),
+        AgentTool::AddWords => Some(Action::AddWords(Vec::new())),
+        AgentTool::GenerateText => Some(Action::GenerateText),
         AgentTool::ReadSettings => Some(Action::ReadSettings),
         AgentTool::ChangeSettings => Some(Action::ChangeSettings(Vec::new())),
         AgentTool::ReadPrompts => Some(Action::ReadPrompts),
@@ -217,8 +284,18 @@ impl ServerHandler for AgentServer {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
         let caller = Caller { agent: claimed_name(&context), left: context.ct.clone() };
-        let Answer { result, access } = self.call(tool, request.arguments.unwrap_or_default(), &caller).await?;
+        let called = self.call(tool, request.arguments.unwrap_or_default(), &caller).await;
         let agent = caller.agent;
+        let Answer { result, access } = match called {
+            Ok(answer) => answer,
+            Err(wrong) => {
+                tracing::info!(?agent, tool = tool.name(), "agent call with wrong arguments");
+                if let Some(action) = listed_as(tool) {
+                    self.accesses.add(agent, action, Outcome::Refused);
+                }
+                return Err(wrong);
+            }
+        };
         let outcome = access.as_ref().map(|(_, outcome)| outcome);
         tracing::info!(?agent, tool = tool.name(), ?outcome, "agent call");
         if let Some((action, outcome)) = access {

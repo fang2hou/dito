@@ -29,6 +29,13 @@ pub enum AgentTool {
     ReadSettings,
     ChangeSettings,
     ReadPrompts,
+    SearchHistory,
+    ReadHistory,
+    ListMeetings,
+    ReadMeeting,
+    AddWords,
+    GenerateText,
+    ListLocalModels,
 }
 
 struct Spec {
@@ -41,7 +48,19 @@ struct Spec {
 }
 
 impl AgentTool {
-    pub const ALL: [Self; 4] = [Self::Status, Self::ReadSettings, Self::ChangeSettings, Self::ReadPrompts];
+    pub const ALL: [Self; 11] = [
+        Self::Status,
+        Self::SearchHistory,
+        Self::ReadHistory,
+        Self::ListMeetings,
+        Self::ReadMeeting,
+        Self::AddWords,
+        Self::GenerateText,
+        Self::ListLocalModels,
+        Self::ReadSettings,
+        Self::ChangeSettings,
+        Self::ReadPrompts,
+    ];
 
     fn spec(self) -> Spec {
         match self {
@@ -104,6 +123,104 @@ impl AgentTool {
                     "required": ["language"]
                 }),
             },
+            Self::SearchHistory => Spec {
+                name: "search_history",
+                description: "Finds what the user dictated and the results of their commands, newest first, with the \
+                              beginning of each text. Without a text it lists the latest, so a limit of 1 gives the \
+                              last one.",
+                right: Some(Right::ReadHistoryAndMeetings),
+                read_only: true,
+                input: search(),
+            },
+            Self::ReadHistory => Spec {
+                name: "read_history",
+                description: "Reads one entry of search_history in full.",
+                right: Some(Right::ReadHistoryAndMeetings),
+                read_only: true,
+                input: json!({
+                    "type": "object",
+                    "properties": { "id": { "type": "integer" } },
+                    "required": ["id"]
+                }),
+            },
+            Self::ListMeetings => Spec {
+                name: "list_meetings",
+                description: "Lists recorded meetings, newest first, also one that is being recorded: title, start, \
+                              length, and whether there are notes. A text is searched in titles and in what was said.",
+                right: Some(Right::ReadHistoryAndMeetings),
+                read_only: true,
+                input: search(),
+            },
+            Self::ReadMeeting => Spec {
+                name: "read_meeting",
+                description: "Reads one meeting: the notes Dito wrote, and the transcript in pages. The notes are \
+                              short, so read them alone first when they may be enough. While a meeting is recorded \
+                              its last page grows: to read on later, start with that page again.",
+                right: Some(Right::ReadHistoryAndMeetings),
+                read_only: true,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "meeting": {
+                            "type": ["integer", "string"],
+                            "description": "An id from list_meetings, or \"current\" for the one being recorded."
+                        },
+                        "notes_only": { "type": "boolean" },
+                        "page": { "type": "integer", "minimum": 1, "description": "1 without it." }
+                    },
+                    "required": ["meeting"]
+                }),
+            },
+            Self::AddWords => Spec {
+                name: "add_words",
+                description: "Adds names and terms to the wordbook, so that Dito recognizes and spells them right. \
+                              Add only words the user asked for or agreed to. Answers which were new.",
+                right: Some(Right::AddWords),
+                read_only: false,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "words": {
+                            "type": "array",
+                            "minItems": 1,
+                            "maxItems": 20,
+                            "items": { "type": "string", "maxLength": 50 }
+                        }
+                    },
+                    "required": ["words"]
+                }),
+            },
+            Self::GenerateText => Spec {
+                name: "generate_text",
+                description: "Has the text model Dito is set to write a text. It may be a cloud model, which costs the \
+                              user money and receives the prompt. After 55 seconds it answers with what is written so \
+                              far and \"finished\": false. A model on this Mac stops the same way when the user \
+                              dictates, or answers that it is busy.",
+                right: Some(Right::UseModels),
+                read_only: false,
+                input: json!({
+                    "type": "object",
+                    "properties": {
+                        "prompt": { "type": "string", "description": "The message to answer." },
+                        "system": { "type": "string", "description": "Instructions that shape the answer." },
+                        "temperature": { "type": "number" },
+                        "max_tokens": { "type": "integer", "minimum": 1 },
+                        "reasoning_effort": {
+                            "type": "string",
+                            "description": "How hard the model thinks first, one of the values in list_local_models."
+                        }
+                    },
+                    "required": ["prompt"]
+                }),
+            },
+            Self::ListLocalModels => Spec {
+                name: "list_local_models",
+                description: "Lists the text and the speech model Dito is set to, and the other local models that are \
+                              installed.",
+                right: Some(Right::UseModels),
+                read_only: true,
+                input: json!({ "type": "object", "properties": {} }),
+            },
         }
     }
 
@@ -119,11 +236,30 @@ impl AgentTool {
         self.spec().right
     }
 
+    /// It only returns something and changes nothing.
+    pub fn reads(self) -> bool {
+        self.spec().read_only
+    }
+
     fn definition(self) -> Tool {
         let Spec { name, description, read_only, input, .. } = self.spec();
         Tool::new(name, description, object(input))
-            .with_annotations(ToolAnnotations::new().read_only(read_only).destructive(false))
+            .with_annotations(ToolAnnotations::new().read_only(read_only).destructive(self == Self::ChangeSettings))
     }
+}
+
+fn search() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "text": { "type": "string" },
+            "since": {
+                "type": "string",
+                "description": "A date, or a time with its offset: 2026-12-28 or 2026-12-28T09:15:00+09:00."
+            },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "10 without it." }
+        }
+    })
 }
 
 fn object(value: Value) -> Arc<Map<String, Value>> {

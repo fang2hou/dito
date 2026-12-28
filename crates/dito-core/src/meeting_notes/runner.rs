@@ -366,7 +366,7 @@ async fn actor(
                             } => return,
                             result = run.write(&input, deps, view, &chat_cancel) => break result,
                             () = async {
-                                dictation_begun(&mut dictation).await;
+                                HudState::wait_until_busy(&mut dictation).await;
                                 chat_cancel.cancel();
                             }, if gives_way => {}
                         }
@@ -407,12 +407,6 @@ async fn actor(
 
 async fn dictation_over(dictation: &mut watch::Receiver<HudState>) {
     let _ = dictation.wait_for(|hud| !hud.is_busy()).await;
-}
-
-async fn dictation_begun(dictation: &mut watch::Receiver<HudState>) {
-    if dictation.wait_for(HudState::is_busy).await.is_err() {
-        std::future::pending().await
-    }
 }
 
 struct Run {

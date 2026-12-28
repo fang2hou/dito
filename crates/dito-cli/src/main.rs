@@ -21,6 +21,17 @@ const USAGE: &str = "\
 Usage: dito <command>
 
   status                               Show what Dito is doing and what the user allows agents to do
+  history search [<text>] [--since <time>] [--limit <n>]
+                                       Find dictations and command results, newest first
+  history read <id>                    Show one of them in full
+  meeting list [<text>] [--since <time>] [--limit <n>]
+                                       Find recorded meetings, newest first
+  meeting read <id|current> [--notes] [--page <n>]
+                                       Show the notes and the transcript, or only the notes
+  words add <word> ...                 Add up to 20 words to the wordbook
+  text generate [--system <text>] <prompt>
+                                       Have the text model of Dito write a text
+  models list                          List the models in use and the installed local ones
   settings read                        List the settings agents may change
   settings change <name>=<value> ...   Change up to three settings, all of them or none
   prompts read <ja|en|zh>              Show the prompts for one language
@@ -30,7 +41,7 @@ Usage: dito <command>
 
   --version, --help
 
-Answers are JSON.
+Answers are JSON. A time is written as 2026-12-28 or 2026-12-28T09:15:00+09:00.
 
 Options:
   --data-dir <dir>                     Use the Dito that was started with the same option
@@ -78,6 +89,16 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Command, App), Str
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
     let command = match words.as_slice() {
         ["status"] => Command::Call(AgentTool::Status, json!({})),
+        ["history", "search", rest @ ..] => Command::Call(AgentTool::SearchHistory, search(rest)?),
+        ["history", "read", id] => Command::Call(AgentTool::ReadHistory, json!({ "id": number(id)? })),
+        ["meeting", "list", rest @ ..] => Command::Call(AgentTool::ListMeetings, search(rest)?),
+        ["meeting", "read", meeting, rest @ ..] => Command::Call(AgentTool::ReadMeeting, read_meeting(meeting, rest)?),
+        ["words", "add", words @ ..] => Command::Call(AgentTool::AddWords, json!({ "words": words })),
+        ["text", "generate", "--system", system, prompt] => {
+            Command::Call(AgentTool::GenerateText, json!({ "system": system, "prompt": prompt }))
+        }
+        ["text", "generate", prompt] => Command::Call(AgentTool::GenerateText, json!({ "prompt": prompt })),
+        ["models", "list"] => Command::Call(AgentTool::ListLocalModels, json!({})),
         ["settings", "read"] => Command::Call(AgentTool::ReadSettings, json!({})),
         ["settings", "change", changes @ ..] => Command::Call(AgentTool::ChangeSettings, wanted(changes)?),
         ["prompts", "read", language] => Command::Call(AgentTool::ReadPrompts, json!({ "language": language })),
@@ -90,6 +111,40 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Command, App), Str
         _ => return Err(format!("unknown command: {}", words.join(" "))),
     };
     Ok((command, App::new(data_dir)))
+}
+
+fn number(text: &str) -> Result<u32, String> {
+    text.parse().map_err(|_| format!("a number is expected, not {text}"))
+}
+
+fn search(rest: &[&str]) -> Result<Value, String> {
+    let mut wanted = json!({});
+    let mut text = Vec::new();
+    let mut rest = rest.iter();
+    while let Some(word) = rest.next() {
+        let mut value = || rest.next().copied().ok_or_else(|| format!("{word} needs a value"));
+        match *word {
+            "--since" => wanted["since"] = value()?.into(),
+            "--limit" => wanted["limit"] = number(value()?)?.into(),
+            option if option.starts_with("--") => return Err(format!("unknown option: {option}")),
+            word => text.push(word),
+        }
+    }
+    if !text.is_empty() {
+        wanted["text"] = text.join(" ").into();
+    }
+    Ok(wanted)
+}
+
+fn read_meeting(meeting: &str, rest: &[&str]) -> Result<Value, String> {
+    let mut wanted = json!({ "meeting": meeting });
+    match rest {
+        [] => {}
+        ["--notes"] => wanted["notes_only"] = true.into(),
+        ["--page", page] => wanted["page"] = number(page)?.into(),
+        _ => return Err(format!("unknown option: {}", rest.join(" "))),
+    }
+    Ok(wanted)
 }
 
 fn wanted(changes: &[&str]) -> Result<Value, String> {
@@ -119,5 +174,38 @@ async fn run(command: Command, app: App) -> Result<(), Unavailable> {
         Command::Open => open::open(&app).await,
         Command::Mcp => mcp::serve(app).await,
         Command::Print(text) => Ok(output::print(&text)?),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_option_reaches_the_tool() {
+        for (words, tool, arguments) in [
+            (
+                "history search --since 2026-12-28 --limit 3 on friday",
+                AgentTool::SearchHistory,
+                json!({ "text": "on friday", "since": "2026-12-28", "limit": 3 }),
+            ),
+            ("meeting list --since 2026-12-28", AgentTool::ListMeetings, json!({ "since": "2026-12-28" })),
+            ("meeting read 7 --page 2", AgentTool::ReadMeeting, json!({ "meeting": "7", "page": 2 })),
+            (
+                "meeting read current --notes",
+                AgentTool::ReadMeeting,
+                json!({ "meeting": "current", "notes_only": true }),
+            ),
+            (
+                "text generate --system Short. Hello",
+                AgentTool::GenerateText,
+                json!({ "system": "Short.", "prompt": "Hello" }),
+            ),
+        ] {
+            let Ok((Command::Call(called, given), _)) = parse(words.split(' ').map(OsString::from)) else {
+                panic!("{words}")
+            };
+            assert_eq!((called, given), (tool, arguments), "{words}");
+        }
     }
 }

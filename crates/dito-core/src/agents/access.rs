@@ -71,13 +71,14 @@ pub(super) fn shown_name(claimed: &str) -> String {
 /// Text an agent chose, as one line that looks like what it is. Characters that hide or reorder text could make the
 /// user agree to something else than they read, so each becomes a space.
 pub fn shown_text(text: &str) -> String {
-    let visible: String = text.chars().map(|c| if c.is_control() || draws_nothing(c) { ' ' } else { c }).collect();
+    let visible: String = text.chars().map(|c| if c.is_control() || is_invisible(c) { ' ' } else { c }).collect();
     visible.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// What Unicode calls format characters and default ignorable ones, where they are used outside single scripts;
-/// `char::is_control` knows only the category Cc. The emoji selector U+FE0F stays, because emoji need it.
-fn draws_nothing(c: char) -> bool {
+/// What Unicode calls format characters and default ignorable ones, where they are used outside single scripts, and the
+/// letters and symbols that are drawn as nothing or as a gap; `char::is_control` knows only Cc. The emoji selector
+/// U+FE0F stays, because emoji need it.
+fn is_invisible(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
         | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}'
