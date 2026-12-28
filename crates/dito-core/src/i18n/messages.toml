@@ -427,7 +427,7 @@ prompts.sample_button = { ja = "試してみる", en = "Try it", zh = "试一试
 
 history.search = { ja = "履歴を検索", en = "Search history", zh = "搜索历史", zh_hant = "搜尋歷史記錄", ko = "기록 검색", mn = "Түүх хайх", fr = "Rechercher dans l'historique" }
 history.all = { ja = "すべて", en = "All", zh = "全部", zh_hant = "全部", ko = "전체", mn = "Бүгд", fr = "Tout" }
-history.today = { ja = "今日", en = "Today", zh = "今天", zh_hant = "今天", ko = "오늘", mn = "Өнөөдө르", fr = "Aujourd'hui" }
+history.today = { ja = "今日", en = "Today", zh = "今天", zh_hant = "今天", ko = "오늘", mn = "Өнөөдөр", fr = "Aujourd'hui" }
 history.yesterday = { ja = "昨日", en = "Yesterday", zh = "昨天", zh_hant = "昨天", ko = "어제", mn = "Өчигдөр", fr = "Hier" }
 history.this_week = { ja = "今週", en = "This week", zh = "本周", zh_hant = "本週", ko = "이번 주", mn = "Энэ долоо хоног", fr = "Cette semaine" }
 history.this_month = { ja = "今月", en = "This month", zh = "本月", zh_hant = "本月", ko = "이번 달", mn = "Энэ сар", fr = "Ce mois-ci" }
@@ -744,7 +744,7 @@ transcription.reset_format = { ja = "初期設定に戻す", en = "Restore defau
 transcription.untitled = { ja = "無題", en = "Untitled", zh = "无标题", zh_hant = "無標題", ko = "제목 없음", mn = "Гарчиггүй", fr = "Sans titre" }
 transcription.title_placeholder = { ja = "タイトル", en = "Title", zh = "标题", zh_hant = "標題", ko = "제목", mn = "Гарчиг", fr = "Titre" }
 transcription.me = { ja = "自分", en = "Me", zh = "我", zh_hant = "我", ko = "나", mn = "Би", fr = "Moi" }
-transcription.others = { ja = "相手", en = "Others", zh = "对方", zh_hant = "對方", ko = "상대", mn = "Харилцагч", fr = "Interlocuteur" }
+transcription.others = { ja = "相手", en = "Others", zh = "对方", zh_hant = "對方", ko = "상대", mn = "Бусад", fr = "Autres" }
 transcription.listening = { ja = "聞き取り中", en = "Listening", zh = "正在听写", zh_hant = "聆聽中", ko = "듣는 중", mn = "Сонсож байна", fr = "À l'écoute" }
 transcription.polishing = { ja = "整形中", en = "Polishing", zh = "正在润色", zh_hant = "潤飾中", ko = "다듬는 중", mn = "Найруулж байна", fr = "Polissage" }
 transcription.not_polished = { ja = "整形できなかったため、認識結果のままです", en = "Not polished, so this is the recognized text", zh = "未能润色，这里是识别结果", zh_hant = "無法潤飾，這裡是辨識結果", ko = "다듬지 못해 인식 결과 그대로입니다", mn = "Найруулж чадаагүй тул танихын дүнгээр үлдлээ", fr = "Non poli, voici donc le texte reconnu" }
@@ -754,7 +754,7 @@ transcription.copy_all = { ja = "すべてをコピー", en = "Copy all", zh = "
 transcription.copy_paragraph = { ja = "この発言をコピー", en = "Copy this entry", zh = "复制这条发言", zh_hant = "拷貝這則發言", ko = "이 발언 복사", mn = "Энэ үг хэлэлтийг хуулах", fr = "Copier cette intervention" }
 transcription.delete = { ja = "削除", en = "Delete", zh = "删除", zh_hant = "刪除", ko = "삭제", mn = "Устгах", fr = "Supprimer" }
 transcription.delete_confirm = { ja = "削除する？", en = "Delete?", zh = "删除？", zh_hant = "要刪除嗎？", ko = "삭제할까요?", mn = "Устгах уу?", fr = "Supprimer ?" }
-transcription.source_system_tip = { ja = "デスクトップ音声（相手）", en = "Desktop audio (others)", zh = "桌面音频（对方）", zh_hant = "桌面音訊（對方）", ko = "데스크톱 오디오(상대)", mn = "Системийн аудио(харилцагч)", fr = "Audio du système (interlocuteur)" }
+transcription.source_system_tip = { ja = "デスクトップ音声（相手）", en = "Desktop audio (others)", zh = "桌面音频（对方）", zh_hant = "桌面音訊（對方）", ko = "데스크톱 오디오(상대)", mn = "Системийн аудио(бусад)", fr = "Audio du système (autres)" }
 transcription.source_mic_tip = { ja = "マイク（自分）", en = "Microphone (you)", zh = "麦克风（我）", zh_hant = "麥克風（我）", ko = "마이크(나)", mn = "Микрофон(би)", fr = "Micro (vous)" }
 transcription.audio_open_failed = { ja = "オーディオ入力を開けませんでした。接続中のマイクを確認してください。", en = "Couldn't open the audio input. Check the connected microphone.", zh = "无法打开音频输入。请检查已连接的麦克风。", zh_hant = "無法開啟音訊輸入。請檢查已連接的麥克風。", ko = "오디오 입력을 열지 못했습니다. 연결된 마이크를 확인하세요.", mn = "Аудио оролтыг нээж чадсангүй. Холбогдсон микрофоныг шалгана уу.", fr = "Impossible d'ouvrir l'entrée audio. Vérifiez le micro connecté." }
 transcription.system_audio_open_failed = { ja = "デスクトップ音声を録音できませんでした。", en = "Desktop audio could not be recorded.", zh = "无法录制桌面音频。", zh_hant = "無法錄製桌面音訊。", ko = "데스크톱 오디오를 녹음하지 못했습니다.", mn = "Системийн аудиог бичиж чадсангүй.", fr = "Impossible d’enregistrer l’audio du système." }

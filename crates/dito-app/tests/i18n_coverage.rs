@@ -1,8 +1,13 @@
 //! No CJK string literal may live outside `messages.toml` or the exemption list below. The compiler already rejects
 //! unknown message IDs, missing languages and placeholder drift, so only text that never went through `Tr` is left to
 //! catch. Exemptions name the exact file, relative to `src`.
+//!
+//! Inside `messages.toml`, no string may hold a letter of a script its language is not written in, such as a Hangul
+//! syllable that looks like a Cyrillic letter.
 
 use std::path::PathBuf;
+
+use dito_core::i18n::{Lang, Tr};
 
 const EXEMPT: &[(&str, &str)] = &[
     // Demo/seed history entries in full (user content, not UI copy).
@@ -143,4 +148,62 @@ fn no_hard_coded_cjk_outside_messages_toml() {
         "hard-coded CJK copy (add it to crates/dito-core/src/i18n/messages.toml and use its Tr variant):\n{}",
         stray.join("\n")
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Script {
+    Cyrillic,
+    Hangul,
+    Kana,
+    Han,
+}
+
+impl Script {
+    fn of(letter: char) -> Option<Self> {
+        match letter {
+            '\u{0400}'..='\u{052f}' | '\u{1c80}'..='\u{1c8f}' | '\u{2de0}'..='\u{2dff}' | '\u{a640}'..='\u{a69f}' => {
+                Some(Self::Cyrillic)
+            }
+            '\u{1100}'..='\u{11ff}' | '\u{3131}'..='\u{318e}' | '\u{a960}'..='\u{a97f}' | '\u{ac00}'..='\u{d7ff}' => {
+                Some(Self::Hangul)
+            }
+            '\u{3041}'..='\u{309f}' | '\u{30a1}'..='\u{30fa}' | '\u{30fc}'..='\u{30ff}' | '\u{ff66}'..='\u{ff9f}' => {
+                Some(Self::Kana)
+            }
+            '\u{3005}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{f900}'..='\u{faff}' => Some(Self::Han),
+            _ => None,
+        }
+    }
+
+    fn belongs_to(self, lang: Lang) -> bool {
+        match self {
+            Self::Cyrillic => lang == Lang::Mn,
+            Self::Hangul => lang == Lang::Ko,
+            Self::Kana => lang == Lang::Ja,
+            Self::Han => matches!(lang, Lang::Ja | Lang::Zh | Lang::ZhHant),
+        }
+    }
+}
+
+/// Strings that name a language with a letter of its own script, whatever the display language is.
+const NAMES_A_LANGUAGE: &[(Tr, Script)] =
+    &[(Tr::HudLanguageJaShort, Script::Han), (Tr::HudLanguageZhShort, Script::Han)];
+
+#[test]
+fn every_string_is_written_in_the_script_of_its_language() {
+    let mut stray = Vec::new();
+    for tr in Tr::ALL {
+        for lang in Lang::ALL {
+            for letter in lang.tr(tr).chars() {
+                if let Some(script) = Script::of(letter)
+                    && !script.belongs_to(lang)
+                    && !NAMES_A_LANGUAGE.contains(&(tr, script))
+                {
+                    let (id, code) = (tr.id(), lang.code());
+                    stray.push(format!("{id} ({code}): {letter:?} (U+{:04X}) is {script:?}", letter as u32));
+                }
+            }
+        }
+    }
+    assert!(stray.is_empty(), "letters of a script the language is not written in:\n{}", stray.join("\n"));
 }

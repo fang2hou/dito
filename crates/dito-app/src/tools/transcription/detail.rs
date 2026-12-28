@@ -43,6 +43,11 @@ const EDITOR_WRAP_MARGIN: f32 = 10.;
 /// `EDITOR_PAD_Y` below the row; the hover copy button centers on that line.
 const TIME_SIZE: f32 = 12.;
 const SPEAKER_SIZE: f32 = 13.;
+const SPEAKER_DOT: f32 = 6.;
+const TIME_GAP: f32 = 10.;
+const DOT_GAP: f32 = 6.;
+/// A name may use the gap after its column, up to the editing ring of the words beside it.
+const NAME_MAX: f32 = META_COL - TIME_COL - TIME_GAP - SPEAKER_DOT - DOT_GAP + ROW_GAP;
 const ACTION_TOP: f32 = (2. * EDITOR_PAD_Y + BODY_LINE - ACTION_COL) / 2.;
 const ACTION_H: f32 = ACTION_COL + ACTION_TOP;
 
@@ -383,7 +388,7 @@ fn paragraph_row(
         .flex_none()
         .flex()
         .items_start()
-        .gap(px(10.))
+        .gap(px(TIME_GAP))
         .child(
             div()
                 .w(px(TIME_COL))
@@ -396,9 +401,9 @@ fn paragraph_row(
                 .mt(px(drop(&speaker, SPEAKER_SIZE, FontWeight::SEMIBOLD)))
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .child(div().size(px(6.)).rounded_full().bg(dot))
-                .child(text(speaker, SPEAKER_SIZE, FontWeight::SEMIBOLD, ink).line_height(px(BODY_LINE))),
+                .gap(px(DOT_GAP))
+                .child(div().size(px(SPEAKER_DOT)).flex_none().rounded_full().bg(dot))
+                .child(speaker_name(p, paragraph_id, speaker, ink)),
         );
     let body = match &v.editor {
         Some(editor) => {
@@ -454,6 +459,19 @@ fn paragraph_row(
         row = row.border_b_1().border_color(p.border);
     }
     row
+}
+
+/// The name ends in an ellipsis where its column ends. Only then does the tooltip have something to add.
+fn speaker_name(p: &Palette, paragraph_id: i64, name: SharedString, ink: Hsla) -> Stateful<Div> {
+    let id = ElementId::from(("transcript-paragraph-speaker", paragraph_id as usize));
+    let is_cut = ui::text_width(&name, SPEAKER_SIZE, FontWeight::SEMIBOLD) > NAME_MAX;
+    let words = text(name.clone(), SPEAKER_SIZE, FontWeight::SEMIBOLD, ink).line_height(px(BODY_LINE)).truncate();
+    let cell = div().id(id.clone()).relative().flex_none().max_w(px(NAME_MAX)).child(words);
+    if !is_cut {
+        return cell;
+    }
+    ui::tip_label(id.clone(), name);
+    cell.on_hover(ui::hover_tracker(id.clone())).child(ui::tip_above(p, &id))
 }
 
 /// The words of a paragraph that is still being polished, with the state that says why it is not editable yet.
