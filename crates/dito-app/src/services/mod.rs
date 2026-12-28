@@ -35,7 +35,7 @@ pub use queries::{
     StatsSnapshot, SuggestedWord, WordbookWords, aws_profiles, chars_since, history_list, stats_snapshot,
     wordbook_words,
 };
-pub use recording_needs::{MacRecordingNeeds, permission_answer};
+pub use recording_needs::MacRecordingNeeds;
 pub use save_config::{save_config, try_save_config};
 pub use store_secret::{copy_secret, try_store_secret};
 pub use updater::{UpdateSnapshot, UpdaterService};
