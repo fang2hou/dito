@@ -83,7 +83,7 @@ impl PromptsPage {
         )
     }
 
-    fn remove_application(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_application(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let removed_target = self.target.clone();
         let before = self.drafts.clone();
         self.drafts.remove_target(&removed_target);

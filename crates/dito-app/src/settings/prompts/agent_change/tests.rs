@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use dito_core::agents::{Change, NotChanged, PromptChange, PromptName, Request};
@@ -10,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::{Editor, PromptsPage};
 use crate::settings::Page;
 use crate::settings::shell::test_rig::SettingsRig;
+use crate::state::AppState;
 use crate::ui;
 
 const AUTOSAVE: Duration = Duration::from_secs(3);
@@ -81,11 +83,17 @@ fn keep_button(rig: &mut SettingsRig) -> Option<Point<Pixels>> {
     })
 }
 
-/// What an agent gets for a change of the common rules within a moment, or `None` when the user is asked.
 fn ask(rig: &SettingsRig) -> Option<Result<(), NotChanged>> {
-    let state = rig.state();
+    asked_in(&rig.state())
+}
+
+/// What an agent gets for a change of the common rules within a moment, or `None` when the user is asked.
+fn asked_in(state: &AppState) -> Option<Result<(), NotChanged>> {
+    // Two requests for the same text without an answer would block it.
+    static ASKED: AtomicUsize = AtomicUsize::new(0);
+    let new = format!("new {}", ASKED.fetch_add(1, Ordering::Relaxed));
     let prompt = PromptName { id: common(), app: None };
-    let change = PromptChange { prompt, undo: false, old: rules("old"), new: rules("new") };
+    let change = PromptChange { prompt, undo: false, old: rules("old"), new: rules(&new) };
     let request = Request {
         agent: "test-agent".into(),
         change: Change::Prompt(change),
@@ -182,4 +190,105 @@ fn no_agent_changes_a_prompt_while_the_user_types_in_it() {
     assert!(shown(&mut rig, Editor::Common).contains("typed by the user"));
     rig.pass(AUTOSAVE);
     assert_eq!(ask(&rig), None, "the text is saved");
+}
+
+#[test]
+fn an_agent_may_ask_again_once_the_user_has_left_the_page() {
+    let mut rig = open();
+    type_into(&mut rig, Editor::Common, "typed by the user");
+    rig.point_at(point(px(0.), px(0.)));
+    assert_eq!(ask(&rig), Some(Err(NotChanged::UserEdits)));
+    rig.show(Page::General);
+    assert!(saved(&rig, &common()).contains("typed by the user"));
+    assert_eq!(ask(&rig), None);
+
+    rig.show(Page::Prompts);
+    rig.prompts(|page, window, cx| {
+        page.base.update(cx, |state, cx| {
+            state.focus_handle(cx).focus(window, cx);
+            state.replace_and_mark_text_in_range(None, "being composed", None, window, cx);
+        });
+    });
+    rig.point_at(point(px(0.), px(0.)));
+    assert_eq!(ask(&rig), Some(Err(NotChanged::UserEdits)));
+    rig.show(Page::General);
+    assert_eq!(ask(&rig), None);
+
+    // A window out of sight draws no frame after the save.
+    let state = rig.state();
+    rig.prompts(|page, window, cx| {
+        page.changed(Editor::Common, cx);
+        page.follow_configuration(window, cx);
+        assert_eq!(asked_in(&state), Some(Err(NotChanged::UserEdits)));
+        page.save(cx);
+        assert_eq!(asked_in(&state), None);
+    });
+}
+
+#[test]
+fn a_text_that_could_not_be_saved_stays_and_no_agent_changes_it() {
+    let mut rig = open();
+    let path = rig.state().cfg.path().to_owned();
+    let aside = path.with_extension("aside");
+    std::fs::rename(&path, &aside).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    type_into(&mut rig, Editor::Common, "typed by the user");
+    rig.pass(AUTOSAVE);
+    rig.point_at(point(px(0.), px(0.)));
+    assert!(!saved(&rig, &common()).contains("typed by the user"));
+    assert!(shown(&mut rig, Editor::Common).contains("typed by the user"));
+    assert_eq!(ask(&rig), Some(Err(NotChanged::UserEdits)));
+    rig.show(Page::General);
+    assert_eq!(ask(&rig), Some(Err(NotChanged::UserEdits)));
+
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::rename(&aside, &path).unwrap();
+    rig.show(Page::Prompts);
+    assert!(saved(&rig, &common()).contains("typed by the user"));
+    assert_eq!(ask(&rig), None);
+}
+
+#[test]
+fn the_undo_button_keeps_the_line_until_the_users_own_text_is_back() {
+    let mut rig = open();
+    let own = saved(&rig, &common());
+    change_as_agent(&mut rig, &common(), "written by an agent");
+    change_as_agent(&mut rig, &common(), "written again");
+    rig.prompts(|page, window, cx| page.undo(Editor::Common, window, cx));
+    assert!(keep_button(&mut rig).is_some());
+    rig.pass(AUTOSAVE);
+    assert_eq!((saved(&rig, &common()), kept(&rig, &common())), ("written by an agent".into(), Some(own.clone())));
+    let keep = keep_button(&mut rig).expect("the line still shows");
+
+    // Put back while a step is not saved yet.
+    rig.prompts(|page, window, cx| page.redo(Editor::Common, window, cx));
+    rig.click(keep - point(px(12. + 12. + 15.), px(0.)));
+    rig.pass(AUTOSAVE);
+    assert_eq!((saved(&rig, &common()), kept(&rig, &common())), (own.clone(), None));
+    assert_eq!(shown(&mut rig, Editor::Common), own);
+
+    change_as_agent(&mut rig, &common(), "written by an agent");
+    change_as_agent(&mut rig, &common(), "written again");
+    rig.prompts(|page, window, cx| (0..2).for_each(|_| page.undo(Editor::Common, window, cx)));
+    rig.pass(AUTOSAVE);
+    assert_eq!((saved(&rig, &common()), kept(&rig, &common())), (own, None));
+
+    change_as_agent(&mut rig, &common(), "written by an agent");
+    change_as_agent(&mut rig, &common(), "written again");
+    type_into(&mut rig, Editor::Common, "typed by the user");
+    rig.prompts(|page, window, cx| page.undo(Editor::Common, window, cx));
+    rig.pass(AUTOSAVE);
+    assert_eq!(kept(&rig, &common()), None, "the user has edited it");
+}
+
+#[test]
+fn the_kept_text_of_an_app_goes_with_the_app() {
+    let mut rig = open();
+    let slack = AppTarget::builtin("slack").unwrap();
+    let prompt = PromptId { language: Lang::Ja, target: Some(slack.clone()) };
+    rig.prompts(|page, window, cx| page.switch(Lang::Ja, slack, window, cx));
+    change_as_agent(&mut rig, &prompt, "written by an agent");
+    assert!(kept(&rig, &prompt).is_some());
+    rig.prompts(|page, window, cx| page.remove_application(window, cx));
+    assert_eq!(kept(&rig, &prompt), None);
 }

@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,11 @@ const TIME_LINE_H: f32 = 2.;
 const CLICKS_IGNORED: Duration = Duration::from_millis(600);
 const FADE: Duration = Duration::from_millis(120);
 
+/// Between two rows of a prompt.
+const ROWS_GAP: f32 = 4.;
+const ROWS_PAD: f32 = 10. - BOX_INSET;
+
+type Rows = Rc<RefCell<Vec<Range<Pixels>>>>;
 type Regions = Rc<RefCell<Vec<Bounds<Pixels>>>>;
 
 /// What decides how much of the changes the last frame could show.
@@ -77,6 +83,9 @@ pub(super) struct CardUi {
     pressed: bool,
     /// Of a prompt; empty for settings.
     difference: Difference,
+    /// Where the rows of the difference are in the list. The first frame measures them, and later ones draw only those
+    /// near the part in view, because a prompt can have thousands.
+    rows: Rows,
     scroll: ScrollHandle,
     /// The card's bounds in the last frame, which the pointer poll reads.
     regions: Regions,
@@ -104,6 +113,7 @@ impl Default for CardUi {
             place: None,
             pressed: false,
             difference: Difference::default(),
+            rows: Rows::default(),
             scroll: ScrollHandle::new(),
             regions: Regions::default(),
             room: CARD_MAX_H,
@@ -144,10 +154,22 @@ impl CardUi {
 
     /// How many lines of a prompt are not fully shown below, a folded stretch as one.
     fn lines_below(&self) -> usize {
-        let end = self.scroll.bounds().bottom() - self.scroll.offset().y + px(0.5);
-        let below = |ix: usize| self.scroll.bounds_for_item(ix).is_some_and(|row| row.bottom() > end);
+        let end = self.in_view().end + px(0.5);
         let rows = difference_rows(&self.difference);
-        rows.iter().enumerate().filter(|(ix, row)| matches!(row, Row::Line(_)) && below(*ix)).count()
+        let places = self.rows.borrow();
+        rows.iter().zip(places.iter()).filter(|(row, place)| matches!(row, Row::Line(_)) && place.end > end).count()
+    }
+
+    /// The part of the list that is in view.
+    fn in_view(&self) -> Range<Pixels> {
+        let start = -self.scroll.offset().y;
+        start..start + self.scroll.bounds().size.height
+    }
+
+    /// Whether a row is drawn. One more card above and below leaves no gap when a scroll goes far.
+    fn is_near(&self, place: &Range<Pixels>) -> bool {
+        let view = self.in_view();
+        place.end >= view.start - px(CARD_MAX_H) && place.start <= view.end + px(CARD_MAX_H)
     }
 
     /// Follows what the last frame measured. `false` when the screen has no room for the card.
@@ -172,8 +194,9 @@ impl CardUi {
     fn show_first_change(&self) {
         let changed = |row: &Row| matches!(row, Row::Line(Line::Removed(_) | Line::Added(_)));
         let Some(first) = difference_rows(&self.difference).iter().position(changed) else { return };
-        if self.scroll.bounds_for_item(first).is_some_and(|row| row.bottom() > self.scroll.bounds().bottom()) {
-            self.scroll.scroll_to_top_of_item(first);
+        let Some(place) = self.rows.borrow().get(first).cloned() else { return };
+        if place.end > self.in_view().end {
+            self.scroll.set_offset(point(px(0.), -place.start.min(self.scroll.max_offset().y)));
         }
     }
 
@@ -341,19 +364,12 @@ impl HudView {
             .gap(px(1.))
             .child(name.w_full().line_height(px(LINE_H)))
             .child(count.w_full().line_height(px(SMALL_LINE_H)));
-        let rows = difference_rows(shown).into_iter().map(|row| match row {
-            Row::Line(line) => line_row(p, lang, line),
-            Row::ExamplesTitle => {
-                let title = text(lang.tr(Tr::AgentConfirmExamples), tx(12.), FontWeight::MEDIUM, p.text);
-                title.flex_none().w_full().pt(px(EXAMPLES_GAP)).line_height(px(SMALL_LINE_H))
-            }
-        });
         let undo = change.undo.then(|| note(p, lang.tr(Tr::AgentConfirmUndoNote).to_owned()).flex_none());
         let (scrolled, below) = if self.card.compact { (undo, None) } else { (None, undo) };
         let list = column()
-            .gap(px(4.))
-            .py(px(10. - BOX_INSET))
-            .children(rows)
+            .gap(px(ROWS_GAP))
+            .py(px(ROWS_PAD))
+            .child(self.rows(p, lang))
             .children(scrolled.map(|note| note.pt(px(EXAMPLES_GAP))));
         let more = self.card.lines_below();
         let footer = (more > 0).then(|| {
@@ -373,6 +389,32 @@ impl HudView {
         let lines = changes_box(p, self.scrolling(p, list, cx), [8., 14.]).children(footer);
         let lines = column().gap(px(8.)).child(head).child(lines);
         column().gap(px(CARD_GAP)).child(lines).children(below)
+    }
+
+    fn rows(&self, p: &Palette, lang: Lang) -> Div {
+        let rows = difference_rows(&self.card.difference).into_iter();
+        let draw = |row: Row| match row {
+            Row::Line(line) => line_row(p, lang, line),
+            Row::ExamplesTitle => {
+                let title = text(lang.tr(Tr::AgentConfirmExamples), tx(12.), FontWeight::MEDIUM, p.text);
+                title.flex_none().w_full().pt(px(EXAMPLES_GAP)).line_height(px(SMALL_LINE_H))
+            }
+        };
+        let places = self.card.rows.borrow();
+        let Some(last) = places.last() else {
+            let places = self.card.rows.clone();
+            return column().flex_none().gap(px(ROWS_GAP)).children(rows.map(draw)).on_children_prepainted(
+                move |rows, _, _| {
+                    let Some(top) = rows.first().map(|row| row.top() - px(ROWS_PAD)) else { return };
+                    *places.borrow_mut() = rows.iter().map(|row| row.top() - top..row.bottom() - top).collect();
+                },
+            );
+        };
+        let near = rows.zip(places.iter()).filter(|(_, place)| self.card.is_near(place));
+        let near = near.map(|(row, place)| {
+            div().absolute().top(place.start - px(ROWS_PAD)).left_0().right_0().flex().flex_col().child(draw(row))
+        });
+        div().relative().flex_none().w_full().h(last.end - px(ROWS_PAD)).children(near)
     }
 
     fn scrolling(&self, p: &Palette, list: Div, cx: &mut Context<Self>) -> Div {

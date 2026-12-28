@@ -107,13 +107,11 @@ impl Rig {
         let view = self.view();
         self.app.cx.update(|cx| {
             let card = &view.read(cx).card;
-            let (scroll, moved) = (&card.scroll, card.scroll.offset().y);
-            let seen = scroll.bounds();
-            let shown = |ix: &usize| {
-                let row = scroll.bounds_for_item(*ix).unwrap();
-                row.top() + moved >= seen.top() - px(0.5) && row.bottom() + moved <= seen.bottom() + px(0.5)
-            };
-            ((0..scroll.children_count()).filter(shown).collect(), card.lines_below())
+            let (seen, rows) = (card.in_view(), card.rows.borrow());
+            let shown = rows.iter().enumerate().filter(|(_, row)| {
+                row.start >= seen.start - px(0.5) && row.end <= seen.end + px(0.5) && card.is_near(row)
+            });
+            (shown.map(|(ix, _)| ix).collect(), card.lines_below())
         })
     }
 
@@ -464,6 +462,25 @@ fn every_line_of_a_prompt_can_be_reached_and_the_card_counts_those_below() {
     rig.scroll(5000.);
     let (rows, below) = rig.rows_in_view();
     assert_eq!((rows.last(), below), (Some(&(LINES - 1)), 0));
+}
+
+/// A frame with thousands of rows would come too late for the time line and a smooth scroll.
+#[test]
+fn a_long_prompt_draws_only_the_rows_near_the_part_in_view() {
+    let mut rig = Rig::new();
+    let text: Vec<_> = (0..5000).map(|line| format!("line {line}")).collect();
+    let _call = rig.ask_for_text(false, &text.join("\n"), "new");
+    let view = rig.view();
+    for far in [0., 40_000., 200_000.] {
+        rig.scroll(far);
+        let (rows, below) = rig.rows_in_view();
+        assert!(rows.len() > 10 && rows.last().unwrap() + 1 + below == 5001, "{far}: {rows:?}, {below} below");
+        let drawn = rig.app.cx.update(|cx| {
+            let card = &view.read(cx).card;
+            card.rows.borrow().iter().filter(|row| card.is_near(row)).count()
+        });
+        assert!(drawn < 150, "{far}: {drawn} rows");
+    }
 }
 
 #[test]

@@ -44,12 +44,31 @@ impl PromptChange {
     }
 }
 
-fn lines(text: &str) -> Vec<String> {
+pub(super) fn lines(text: &str) -> Vec<String> {
     if text.is_empty() { Vec::new() } else { text.split('\n').map(str::to_owned).collect() }
 }
 
-/// The longest common subsequence stays, and in every gap the removed texts come before the added ones.
+pub(super) enum Step<'a> {
+    Removed(&'a [String]),
+    Added(&'a [String]),
+    Unchanged(&'a [String]),
+}
+
 fn compare(old: &[String], new: &[String]) -> Vec<Line> {
+    let steps = steps(old, new);
+    let shown = steps.into_iter().flat_map(|step| {
+        let (kind, texts): (fn(String) -> Line, _) = match step {
+            Step::Removed(texts) => (Line::Removed, texts),
+            Step::Added(texts) => (Line::Added, texts),
+            Step::Unchanged(texts) => (Line::Unchanged, texts),
+        };
+        texts.iter().flat_map(|text| text.split('\n')).map(move |line| kind(readable(line)))
+    });
+    shown.collect()
+}
+
+/// The longest common subsequence stays, and in every gap the removed texts come before the added ones.
+pub(super) fn steps<'a>(old: &'a [String], new: &'a [String]) -> Vec<Step<'a>> {
     let start = old.iter().zip(new).take_while(|(old, new)| old == new).count();
     let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(old, new)| old == new).count();
     let (before, after) = (&old[start..old.len() - end], &new[start..new.len() - end]);
@@ -66,15 +85,14 @@ fn compare(old: &[String], new: &[String]) -> Vec<Line> {
         }
     }
 
-    let mut result = Vec::new();
-    push(&mut result, Line::Unchanged, &old[..start]);
+    let mut result = vec![Step::Unchanged(&old[..start])];
     let (mut i, mut j) = (0, 0);
     let mut gap = (0, 0);
     while i < before.len() && j < after.len() {
         if before[i] == after[j] {
-            push(&mut result, Line::Removed, &before[gap.0..i]);
-            push(&mut result, Line::Added, &after[gap.1..j]);
-            push(&mut result, Line::Unchanged, &before[i..=i]);
+            result.push(Step::Removed(&before[gap.0..i]));
+            result.push(Step::Added(&after[gap.1..j]));
+            result.push(Step::Unchanged(&before[i..=i]));
             (i, j) = (i + 1, j + 1);
             gap = (i, j);
         } else if common[(i + 1) * width + j] >= common[i * width + j + 1] {
@@ -83,15 +101,10 @@ fn compare(old: &[String], new: &[String]) -> Vec<Line> {
             j += 1;
         }
     }
-    push(&mut result, Line::Removed, &before[gap.0..]);
-    push(&mut result, Line::Added, &after[gap.1..]);
-    push(&mut result, Line::Unchanged, &old[old.len() - end..]);
+    result.push(Step::Removed(&before[gap.0..]));
+    result.push(Step::Added(&after[gap.1..]));
+    result.push(Step::Unchanged(&old[old.len() - end..]));
     result
-}
-
-fn push(result: &mut Vec<Line>, kind: fn(String) -> Line, texts: &[String]) {
-    let lines = texts.iter().flat_map(|text| text.split('\n'));
-    result.extend(lines.map(|line| kind(readable(line))));
 }
 
 /// One unchanged line stays on each side of a change. A longer stretch becomes one line with its count.
@@ -186,6 +199,12 @@ mod tests {
             "the border between two examples moved"
         );
         assert_eq!((shown.added, shown.removed), (3, 2));
+    }
+
+    #[test]
+    fn a_change_of_the_indentation_alone_shows() {
+        let shown = difference(rules("- a\n  - b\n\t- c", &[]), rules("- a\n    - b\n\t- c", &[]));
+        assert_eq!(shown.instruction, [unchanged("- a"), removed("  - b"), added("    - b"), unchanged("    - c")]);
     }
 
     #[test]

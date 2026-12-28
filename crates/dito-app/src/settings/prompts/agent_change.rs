@@ -15,12 +15,13 @@ impl PromptsPage {
             let mut next = drafts.clone();
             let known = next.ids();
             for prompt in config.prompts.ids() {
-                if known.contains(&prompt) && !edited.contains(&prompt) {
+                if known.contains(&prompt) && !edited.contains_key(&prompt) {
                     next.set_text(&prompt, config.prompts.text(&prompt));
                 }
             }
             let stays = |prompt: &PromptId| {
-                !edited.contains(prompt) && prompt.target.as_ref().is_none_or(|target| next.target_enabled(target))
+                edited.get(prompt) != Some(&Edit::Own)
+                    && prompt.target.as_ref().is_none_or(|target| next.target_enabled(target))
             };
             config.agents.kept_prompts.retain(|kept| stays(&kept.prompt));
             config.prompts = next;
@@ -31,26 +32,45 @@ impl PromptsPage {
         });
         if self.save_error.is_none() {
             self.edited.clear();
+            // The page may be out of sight, and then it draws no frame that would say it.
+            self.name_edited(HashSet::new());
         }
+    }
+
+    /// Tells agents which prompts the user is editing: those not saved yet, and `composing`.
+    pub(super) fn name_edited(&self, composing: HashSet<PromptId>) {
+        self.st.confirmations.set_edited_prompts(self.edited.keys().cloned().chain(composing).collect());
+    }
+
+    /// The undo and redo buttons. The line of an agent's change stays until the user's own text is back.
+    pub(super) fn step(&mut self, prompt: &PromptId, to: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match &to {
+            Snapshot::Common(text) => AppRules { instruction: text.clone(), samples: Vec::new() },
+            Snapshot::Application(rules) => rules.clone(),
+        };
+        let decided = self.edited.get(prompt) == Some(&Edit::Own)
+            || self.st.cfg.get().agents.kept_prompt(prompt).is_none_or(|own| *own == text);
+        self.apply_snapshot(to, if decided { Edit::Own } else { Edit::Step }, window, cx);
     }
 
     /// Takes over texts that were changed elsewhere, and tells agents which ones the user is editing.
     pub(super) fn follow_configuration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut busy = self.edited.clone();
+        let mut composing = HashSet::new();
         for editor in [Editor::Common, Editor::Application] {
             if self.composing(editor, window, cx) {
-                busy.insert(self.prompt(editor));
+                composing.insert(self.prompt(editor));
             }
         }
         let saved = self.st.cfg.get();
         for prompt in self.drafts.ids() {
+            let busy = |prompt| self.edited.contains_key(prompt) || composing.contains(prompt);
             let exists = prompt.target.as_ref().is_none_or(|target| saved.prompts.target_enabled(target));
             let text = saved.prompts.text(&prompt);
-            if exists && !busy.contains(&prompt) && self.drafts.text(&prompt) != text {
+            if exists && !busy(&prompt) && self.drafts.text(&prompt) != text {
                 self.take_over(&prompt, text, window, cx);
             }
         }
-        self.st.confirmations.set_edited_prompts(busy);
+        self.name_edited(composing);
     }
 
     /// One step in the history of its editor, so the undo button brings back what was there.
@@ -68,6 +88,14 @@ impl PromptsPage {
         }
     }
 
+    fn put_back(&mut self, prompt: &PromptId, cx: &mut Context<Self>) {
+        self.decide(prompt, cx, Config::undo_agent_change);
+        if self.undo_failed.is_none() {
+            // A step that is not saved yet would overwrite it.
+            self.edited.remove(prompt);
+        }
+    }
+
     fn decide(&mut self, prompt: &PromptId, cx: &mut Context<Self>, decision: fn(&mut Config, &PromptId)) {
         let saved = self.st.cfg.update(|config| decision(config, prompt));
         self.undo_failed = saved.err().map(|error| {
@@ -78,7 +106,7 @@ impl PromptsPage {
     }
 
     fn changed_by_agent(&self, prompt: &PromptId) -> bool {
-        !self.edited.contains(prompt) && self.st.cfg.get().agents.kept_prompt(prompt).is_some()
+        self.edited.get(prompt) != Some(&Edit::Own) && self.st.cfg.get().agents.kept_prompt(prompt).is_some()
     }
 
     pub(super) fn decision_failed(&self, prompt: &PromptId) -> bool {
@@ -92,7 +120,7 @@ impl PromptsPage {
         }
         let p = c.p;
         let (undone, kept) = (prompt.clone(), prompt);
-        let undo = cbk(cx, move |this: &mut Self, _, cx| this.decide(&undone, cx, Config::undo_agent_change));
+        let undo = cbk(cx, move |this: &mut Self, _, cx| this.put_back(&undone, cx));
         let keep = cbk(cx, move |this: &mut Self, _, cx| {
             this.decide(&kept, cx, |config, prompt| config.agents.forget_kept_prompt(prompt));
         });

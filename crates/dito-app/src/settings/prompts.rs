@@ -19,6 +19,14 @@ use crate::services;
 use crate::state::AppState;
 use crate::ui::{self, InputEvent, Textarea, TextareaState};
 
+#[derive(Clone, Copy, PartialEq)]
+enum Edit {
+    /// It decides about an earlier change by an agent.
+    Own,
+    /// A step through the history to another text than the one the user had before the agent.
+    Step,
+}
+
 enum Try {
     Idle,
     Running,
@@ -44,7 +52,7 @@ pub struct PromptsPage {
     preview_revision: u64,
     drafts: Prompts,
     /// With text the user has changed here and Dito has not saved. Every other text follows the configuration.
-    edited: HashSet<PromptId>,
+    edited: HashMap<PromptId, Edit>,
     /// The user's own text of this one could not be brought back or let go.
     undo_failed: Option<PromptId>,
     apps: Vec<AppChoice>,
@@ -138,7 +146,7 @@ impl PromptsPage {
             placeholder_lang: ui_lang,
             try_state: Try::Idle,
             drafts: cfg.prompts.clone(),
-            edited: HashSet::new(),
+            edited: HashMap::new(),
             undo_failed: None,
             apps: app_choices(&cfg.prompts),
             histories: HashMap::new(),
@@ -196,7 +204,7 @@ impl PromptsPage {
             }
         }
         let key = self.prompt(editor);
-        self.edited.insert(key.clone());
+        self.edited.insert(key.clone(), Edit::Own);
         let snapshot = self.snapshot(editor);
         self.histories.get_mut(&key).expect("active editor history").change(snapshot);
         let slot = editor as usize;
@@ -245,18 +253,18 @@ impl PromptsPage {
             history.checkpoint(false);
         }
         self.group_started[editor as usize] = None;
-        if self.edited.contains(&key) {
+        if self.edited.contains_key(&key) {
             self.save(cx);
         }
     }
 
-    fn apply_snapshot(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_snapshot(&mut self, snapshot: Snapshot, edit: Edit, window: &mut Window, cx: &mut Context<Self>) {
         let editor = match snapshot {
             Snapshot::Common(_) => Editor::Common,
             Snapshot::Application(_) => Editor::Application,
         };
-        self.edited.insert(self.prompt(editor));
         self.show(snapshot, window, cx);
+        self.edited.insert(self.prompt(editor), edit);
         self.schedule_save(cx);
     }
 
@@ -303,7 +311,7 @@ impl PromptsPage {
     fn undo(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.prompt(editor);
         if let Some(snapshot) = self.histories.get_mut(&key).and_then(History::undo) {
-            self.apply_snapshot(snapshot, window, cx);
+            self.step(&key, snapshot, window, cx);
         }
         cx.notify();
     }
@@ -311,7 +319,7 @@ impl PromptsPage {
     fn redo(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
         let key = self.prompt(editor);
         if let Some(snapshot) = self.histories.get_mut(&key).and_then(History::redo) {
-            self.apply_snapshot(snapshot, window, cx);
+            self.step(&key, snapshot, window, cx);
         }
         cx.notify();
     }
@@ -323,7 +331,7 @@ impl PromptsPage {
             Editor::Application => Snapshot::Application(self.drafts.default_app_rules(self.lang, &self.target)),
         };
         self.histories.get_mut(&key).unwrap().replace(snapshot.clone());
-        self.apply_snapshot(snapshot, window, cx);
+        self.apply_snapshot(snapshot, Edit::Own, window, cx);
         self.dialog = None;
         self.save(cx);
     }
@@ -441,6 +449,7 @@ impl PromptsPage {
     pub(super) fn reset_motion(&mut self, cx: &mut Context<Self>) {
         self.close_group(Editor::Common, cx);
         self.close_group(Editor::Application, cx);
+        self.name_edited(HashSet::new());
         self.menu_open = false;
         self.copy_menu_open = false;
         self.dialog = None;
