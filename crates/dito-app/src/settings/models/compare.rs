@@ -751,7 +751,10 @@ impl ModelsPage {
         let rows = ranking.iter().enumerate().map(|(index, (contender, tally))| {
             let first = index == 0;
             let average = tally.average_ms().map_or_else(|| "—".to_owned(), seconds);
-            let score = fmt::compare_score(c.lang, &tally.good.to_string(), &tally.poor.to_string(), &average);
+            let score = fmt::compare_score(
+                c.lang,
+                fmt::CompareScore { good: &tally.good.to_string(), poor: &tally.poor.to_string(), seconds: &average },
+            );
             let source = c.t(if contender.is_local() { Tr::ModelsLocal } else { Tr::ModelsProvider });
             let action = if in_use.as_ref() == Some(contender) {
                 Some(text(c.t(Tr::ModelsInUse), 12., FontWeight::MEDIUM, p.success_text).into_any_element())

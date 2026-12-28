@@ -131,7 +131,7 @@ pub(super) fn action_text(lang: Lang, access: &Access) -> String {
     if details.is_empty() {
         return lang.tr(label).to_owned();
     }
-    fmt::label_with_detail(lang, &ui::joined(lang, &details), lang.tr(label))
+    fmt::label_with_detail(lang, fmt::LabelWithDetail { label: lang.tr(label), detail: &ui::joined(lang, &details) })
 }
 
 fn change_text(lang: Lang, SettingChange { setting, old, new }: &SettingChange, done: bool) -> String {
@@ -140,5 +140,5 @@ fn change_text(lang: Lang, SettingChange { setting, old, new }: &SettingChange, 
         return label.to_owned();
     }
     let [old, new] = [old, new].map(|value| ui::setting_value(lang, *setting, value));
-    fmt::agents_changed_values(lang, &new, &old, label)
+    fmt::agents_changed_values(lang, fmt::AgentsChangedValues { setting: label, old: &old, new: &new })
 }

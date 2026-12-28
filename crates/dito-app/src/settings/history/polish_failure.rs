@@ -31,7 +31,10 @@ fn unavailable(engine: &str) -> Option<Tr> {
 
 pub(super) fn line(lang: Lang, message: Tr, reason: Option<Tr>) -> String {
     match reason {
-        Some(reason) => fmt::history_with_reason(lang, lang.tr(message), lang.tr(reason)),
+        Some(reason) => fmt::history_with_reason(
+            lang,
+            fmt::HistoryWithReason { message: lang.tr(message), reason: lang.tr(reason) },
+        ),
         None => lang.tr(message).to_owned(),
     }
 }

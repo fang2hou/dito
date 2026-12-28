@@ -581,7 +581,10 @@ fn line_count(lang: Lang, shown: &Difference) -> String {
     match (shown.added, shown.removed) {
         (added, 0) => fmt::agent_confirm_lines_added(lang, &added.to_string()),
         (0, removed) => fmt::agent_confirm_lines_removed(lang, &removed.to_string()),
-        (added, removed) => fmt::agent_confirm_lines_changed(lang, &added.to_string(), &removed.to_string()),
+        (added, removed) => fmt::agent_confirm_lines_changed(
+            lang,
+            fmt::AgentConfirmLinesChanged { added: &added.to_string(), removed: &removed.to_string() },
+        ),
     }
 }
 

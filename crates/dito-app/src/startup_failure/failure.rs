@@ -83,13 +83,15 @@ impl Failure {
 
     pub fn reason(&self, lang: Lang) -> String {
         match self {
-            Self::UnreadableSettings { position: Some((line, column)), message, .. } => {
-                fmt::line_column_error(lang, &column.to_string(), message, &line.to_string())
-            }
+            Self::UnreadableSettings { position: Some((line, column)), message, .. } => fmt::line_column_error(
+                lang,
+                fmt::LineColumnError { line: &line.to_string(), column: &column.to_string(), detail: message },
+            ),
             Self::UnreadableSettings { message, .. } => message.clone(),
-            Self::NewerData { found, supported, .. } => {
-                fmt::startup_newer_version(lang, &found.to_string(), &supported.to_string())
-            }
+            Self::NewerData { found, supported, .. } => fmt::startup_newer_version(
+                lang,
+                fmt::StartupNewerVersion { found: &found.to_string(), supported: &supported.to_string() },
+            ),
         }
     }
 }

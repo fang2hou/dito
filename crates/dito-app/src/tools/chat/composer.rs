@@ -230,7 +230,7 @@ fn chip(
                 FileKind::Text => Tr::ChatKindText,
                 FileKind::Code => Tr::ChatKindCode,
             };
-            fmt::chat_file_detail(c.lang, c.lang.tr(kind), &size_label(*bytes))
+            fmt::chat_file_detail(c.lang, fmt::ChatFileDetail { kind: c.lang.tr(kind), size: &size_label(*bytes) })
         }
         Attachment::Meeting { .. } if live.is_some() => c.lang.tr(Tr::ChatKindMeeting).to_owned(),
         Attachment::Meeting { duration_ms, .. } => {
