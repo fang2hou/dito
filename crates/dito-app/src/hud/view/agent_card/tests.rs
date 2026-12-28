@@ -1,16 +1,19 @@
 use std::time::Duration;
 
-use dito_core::agents::{Change, NotChanged, PromptChange, PromptName, Recording, Request, Setting, SettingChange};
+use dito_core::agents::{
+    Change, NotChanged, PromptChange, PromptName, Recorded, Recording, Request, Setting, SettingChange,
+};
 use dito_core::config::{CloudAsrConfigurations, Config, DisplayLanguage, InsertMethod, RecordMode, Source};
 use dito_core::controller::{Command, HudState};
 use dito_core::i18n::Lang;
 use dito_core::prompts::{AppRules, PromptId};
-use dito_core::transcription::{NotStarted, SessionState};
+use dito_core::transcription::SessionState;
 use gpui_kit::{
     AnyWindowHandle, Bounds, Context, Entity, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, point,
 };
 use serde_json::json;
+use tokio::sync::oneshot::Receiver;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -35,7 +38,6 @@ const LANGUAGES: [DisplayLanguage; 7] = [
 const LOWEST_ROOM: f32 = 328.;
 
 type Call = JoinHandle<Result<(), NotChanged>>;
-type Started = tokio::sync::oneshot::Receiver<Result<Result<i64, NotStarted>, NotChanged>>;
 
 fn paste_change() -> SettingChange {
     SettingChange { setting: Setting::InsertMethod, old: json!("key_input"), new: json!("paste") }
@@ -108,7 +110,7 @@ impl Rig {
     }
 
     /// An agent asks for a recording.
-    fn ask_to_record(&mut self, title: Option<&str>) -> JoinHandle<Result<Started, NotChanged>> {
+    fn ask_to_record(&mut self, title: Option<&str>) -> JoinHandle<Result<Receiver<Recorded>, NotChanged>> {
         let confirmations = self.app.st.confirmations.clone();
         let recording = Recording::of(&self.app.st.cfg.get(), title.map(str::to_owned));
         let call = self.app.rt().spawn(async move {

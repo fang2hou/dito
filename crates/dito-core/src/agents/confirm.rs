@@ -112,6 +112,9 @@ pub enum NotChanged {
 
 type Answered = Result<(), NotChanged>;
 
+/// The meeting a recording the user allowed became, or why what they allowed no longer held when its audio opened.
+pub type Recorded = Result<Result<i64, NotStarted>, NotChanged>;
+
 pub struct Confirmations {
     cfg: Arc<ConfigStore>,
     hud: watch::Receiver<HudState>,
@@ -211,15 +214,14 @@ impl Confirmations {
         made
     }
 
-    /// Shows the card and starts `recording` once the user allows it. The receiver gets the meeting when its audio is
-    /// open, or why what the user allowed no longer held by then. The start goes on when the agent leaves, because the
-    /// user has allowed it.
+    /// Shows the card and starts `recording` once the user allows it. The receiver is told when its audio is
+    /// open. The start goes on when the agent leaves, because the user has allowed it.
     pub async fn ask_to_record(
         self: &Arc<Self>,
         agent: String,
         recording: Recording,
         cancelled: CancellationToken,
-    ) -> Result<oneshot::Receiver<Result<Result<i64, NotStarted>, NotChanged>>, NotChanged> {
+    ) -> Result<oneshot::Receiver<Recorded>, NotChanged> {
         let Recording { sources, title, .. } = recording.clone();
         let shown = recording.clone();
         let apply = move |cfg: &Config| (Recording::of(cfg, shown.title.clone()) == shown).then(|| cfg.clone());

@@ -364,7 +364,8 @@ fn an_entry_says_what_was_done_and_only_names_what_was_not() {
     assert_eq!(shown(Action::ChangeSettings(Vec::new()), Outcome::Refused), "Changed a setting");
 
     let common_rules = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
-    let actions: [(fn(Option<PromptName>) -> Action, &str); 2] =
+    type OfPrompt = fn(Option<PromptName>) -> Action;
+    let actions: [(OfPrompt, &str); 2] =
         [(Action::ChangePrompt, "Changed a setting"), (Action::UndoPromptChange, "Restored a prompt")];
     for (action, label) in actions {
         assert_eq!(shown(action(Some(common_rules.clone())), done), format!("{label}: Common rules (Japanese)"));

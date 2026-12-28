@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 
 use access::AccessList;
 pub use access::{Access, Action, Outcome, PromptName, shown_text};
-pub use confirm::{ANSWER_TIME, Card, Change, Confirmations, NotChanged, Phase, Request, ScreenLock};
+pub use confirm::{ANSWER_TIME, Card, Change, Confirmations, NotChanged, Phase, Recorded, Request, ScreenLock};
 pub use consequence::Consequence;
 pub use difference::{Difference, Line, PromptChange};
 pub use recording::{Recording, SpeechModel};

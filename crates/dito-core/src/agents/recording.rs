@@ -517,12 +517,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn audio_that_cannot_be_opened_shows_the_reason_for_four_seconds() {
+        type Settings = fn(&mut Config);
         type Event = fn(&Dito);
         let only_microphone = |cfg: &mut Config| {
             cfg.transcription.system = false;
             cfg.transcription.microphone = true;
         };
-        let events: [(fn(&mut Config), Event, Tr); 5] = [
+        let events: [(Settings, Event, Tr); 5] = [
             (
                 |_| {},
                 |d| d.silent.audio.break_down(|| RecorderError::OpenTimeout),
