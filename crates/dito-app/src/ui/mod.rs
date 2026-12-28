@@ -10,6 +10,7 @@ mod typefaces;
 pub use dito_ui::*;
 pub use format::{
     download_error, error_line, error_message, error_summary, fmt_bytes, fmt_eta, history_target_label, joined,
+    model_failed,
 };
 pub use setting_text::{setting_label, setting_value};
 pub use tag::tag;
