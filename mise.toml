@@ -93,8 +93,11 @@ run = [
 ]
 
 [tasks."lint:rust:ci"]
-description = "Clippy without the native runtimes, with mock, screenshots and the managed workers"
-run = "cargo clippy --locked --workspace --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots,nemo,prism --all-targets -- -D warnings"
+description = "Clippy without the native runtimes, with mock and the managed workers, with and without screenshots"
+run = [
+  "cargo clippy --locked --workspace --no-default-features --features dito-app/mock,dito-app/screenshots,dito-ui/screenshots,nemo,prism --all-targets -- -D warnings",
+  "cargo clippy --locked --workspace --no-default-features --features dito-app/mock,dito-ui/screenshots,nemo,prism --all-targets -- -D warnings",
+]
 
 [tasks."lint:actions"]
 description = "Lint the GitHub Actions workflows"

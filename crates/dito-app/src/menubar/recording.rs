@@ -181,21 +181,13 @@ pub fn run(st: Arc<AppState>, icon: TrayIcon, menu: Menu, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    use std::sync::Arc;
-
-    use dito_core::config::ConfigStore;
     use dito_core::store::Sources;
-    use dito_core::transcription::TranscriptionStatus;
-    use gpui_kit::TestAppContext;
-    use tokio::sync::watch;
 
-    use super::{Duration, Lang, Meeting, SessionState, UNIX_EPOCH, follow, until_next_second};
+    use super::{Duration, Lang, Meeting, SessionState, UNIX_EPOCH, until_next_second};
     use crate::assets::TrayGlyph;
     use crate::timefmt::now;
 
-    fn session(recorded_ms: u64, segment_start: Option<i64>) -> SessionState {
+    pub(super) fn session(recorded_ms: u64, segment_start: Option<i64>) -> SessionState {
         SessionState::Recording { id: 1, started_ts: 0, sources: Sources::default(), recorded_ms, segment_start }
     }
 
@@ -218,6 +210,42 @@ mod tests {
         assert_eq!(Meeting::glyph(Some(&meeting(false, "0:01"))), TrayGlyph::Recording);
         assert_eq!(Meeting::glyph(Some(&meeting(true, "0:01"))), TrayGlyph::Paused);
     }
+
+    #[test]
+    fn the_time_is_read_again_when_the_next_second_begins() {
+        let at = |ms| until_next_second(UNIX_EPOCH + Duration::from_millis(ms));
+        assert_eq!(at(5_000), Duration::from_secs(1));
+        assert_eq!(at(5_990), Duration::from_millis(10));
+    }
+
+    #[test]
+    fn the_rows_follow_the_recording_and_the_pause() {
+        let (lang, time) = (Lang::En, "12:34");
+        assert_eq!(
+            meeting(false, time).rows(lang),
+            ["Recording a meeting 12:34", "Open the Meeting Being Recorded", "Pause", "Stop"]
+        );
+        assert_eq!(
+            meeting(true, time).rows(lang),
+            ["Paused 12:34", "Open the Meeting Being Recorded", "Resume", "Stop"]
+        );
+    }
+}
+
+#[cfg(all(test, feature = "screenshots"))]
+mod follow_tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use dito_core::config::ConfigStore;
+    use dito_core::transcription::TranscriptionStatus;
+    use gpui_kit::TestAppContext;
+    use tokio::sync::watch;
+
+    use super::tests::session;
+    use super::{Duration, SessionState, follow};
+    use crate::timefmt::now;
 
     #[test]
     fn only_a_running_time_wakes_the_menu_bar_each_second() {
@@ -252,25 +280,5 @@ mod tests {
         assert_eq!(three_seconds(), [Some(true)]);
         enter(SessionState::Finishing { id: 1 });
         assert_eq!(three_seconds(), [None]);
-    }
-
-    #[test]
-    fn the_time_is_read_again_when_the_next_second_begins() {
-        let at = |ms| until_next_second(UNIX_EPOCH + Duration::from_millis(ms));
-        assert_eq!(at(5_000), Duration::from_secs(1));
-        assert_eq!(at(5_990), Duration::from_millis(10));
-    }
-
-    #[test]
-    fn the_rows_follow_the_recording_and_the_pause() {
-        let (lang, time) = (Lang::En, "12:34");
-        assert_eq!(
-            meeting(false, time).rows(lang),
-            ["Recording a meeting 12:34", "Open the Meeting Being Recorded", "Pause", "Stop"]
-        );
-        assert_eq!(
-            meeting(true, time).rows(lang),
-            ["Paused 12:34", "Open the Meeting Being Recorded", "Resume", "Stop"]
-        );
     }
 }
