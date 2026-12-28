@@ -215,6 +215,7 @@ impl HistoryPage {
             configured_apps,
             disabled_builtin_styles: self.st.cfg.get().prompts.disabled_builtin_styles.clone(),
             limit: Some(500),
+            for_agents: false,
         }
     }
 
