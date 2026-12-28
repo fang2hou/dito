@@ -85,12 +85,17 @@ impl AgentServer {
 
     async fn change_settings(&self, wanted: Vec<Wanted>, caller: &Caller) -> Answer {
         let mut reviewed = None;
+        let mut blocked = false;
         let saved = self.deps.cfg.update(|cfg| {
             let review = settings::review(cfg, wanted.clone());
             if let Ok(review) = &review
                 && !review.needs_click
             {
-                *cfg = review.config.clone();
+                // Also a change without a click, when the user refused it together with others.
+                blocked = self.deps.confirmations.is_blocked(&real(&review.changes));
+                if !blocked {
+                    *cfg = review.config.clone();
+                }
             }
             reviewed = Some(review);
         });
@@ -104,6 +109,8 @@ impl AgentServer {
             if let Err(why) = self.ask_user(wanted, &changes, caller).await {
                 return Answer::listed(Err(why.to_string()), Action::ChangeSettings(changes), why.into());
             }
+        } else if blocked {
+            return refused(NotChanged::Blocked.to_string(), changes);
         } else if let Err(e) = saved {
             tracing::warn!("a change by an agent could not be saved: {e}");
             return refused("Dito could not save its settings, so nothing was changed.".to_owned(), changes);
@@ -122,9 +129,6 @@ impl AgentServer {
         changes: &[SettingChange],
         caller: &Caller,
     ) -> Result<(), NotChanged> {
-        let real = |changes: &[SettingChange]| -> Vec<_> {
-            changes.iter().filter(|change| change.old != change.new).cloned().collect()
-        };
         let shown = real(changes);
         let expected = shown.clone();
         let apply = move |cfg: &Config| {
@@ -136,10 +140,19 @@ impl AgentServer {
     }
 }
 
+/// Without the values that stay as they are.
+fn real(changes: &[SettingChange]) -> Vec<SettingChange> {
+    changes.iter().filter(|change| change.old != change.new).cloned().collect()
+}
+
 impl From<NotChanged> for Outcome {
     fn from(why: NotChanged) -> Self {
         match why {
-            NotChanged::Refused | NotChanged::Blocked | NotChanged::NotAllowed | NotChanged::NotSaved => Self::Refused,
+            NotChanged::Refused
+            | NotChanged::Blocked
+            | NotChanged::NotAllowed
+            | NotChanged::NoRoom
+            | NotChanged::NotSaved => Self::Refused,
             NotChanged::NoAnswer => Self::TimedOut,
             NotChanged::Cancelled | NotChanged::Outdated => Self::Cancelled,
             NotChanged::Busy | NotChanged::AnotherWaits => Self::Busy,

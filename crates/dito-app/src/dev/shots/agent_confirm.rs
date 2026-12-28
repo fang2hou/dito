@@ -13,7 +13,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::capture::{
-    BACKDROP_DARK, BACKDROP_LIGHT, close_window, hud_view, open_hud_window, over_backdrop, render, save, theme_tag,
+    BACKDROP_DARK, BACKDROP_LIGHT, close_window, hud_view, open_card_window, over_backdrop, render, save, theme_tag,
 };
 use crate::hud::{HudView, PreviewHover};
 use crate::services;
@@ -21,9 +21,11 @@ use crate::state::AppState;
 
 const FULL_ROOM: f32 = 600.;
 const LOW_ROOM: f32 = 360.;
+const LOWEST_ROOM: f32 = 280.;
 
 struct Case {
     name: &'static str,
+    agent: &'static str,
     changes: Vec<SettingChange>,
     consequences: Vec<Consequence>,
     seconds_left: u64,
@@ -41,6 +43,7 @@ fn cases() -> Vec<Case> {
     let host = || "eastus2-long-resource-name.openai.azure.com".to_owned();
     let paste = || Case {
         name: "paste",
+        agent: "claude-code",
         changes: vec![change(Setting::InsertMethod, json!("key_input"), json!("paste"))],
         consequences: vec![Consequence::PassesClipboard],
         seconds_left: 45,
@@ -59,7 +62,7 @@ fn cases() -> Vec<Case> {
         consequences: vec![
             Consequence::SendsTextAndCursorText { host: host() },
             Consequence::SendsWords { host: host() },
-            Consequence::SendsMeeting { host: host() },
+            Consequence::SendsMeetings { host: host() },
         ],
         seconds_left: 30,
         ..paste()
@@ -88,6 +91,8 @@ fn cases() -> Vec<Case> {
         },
         Case { name: "nearly-over", seconds_left: 5, ..paste() },
         Case { name: "scrolls", room: LOW_ROOM, ..polish() },
+        Case { name: "lowest", room: LOWEST_ROOM, ..polish() },
+        Case { name: "unnamed", agent: "", ..paste() },
         Case { name: "dictation", state: toggle.clone(), ..paste() },
         Case { name: "stop", state: HudState::Transcribing, hover: PreviewHover::Zone, ..paste() },
         Case { name: "language-row", state: toggle, hover: PreviewHover::Zone, ..paste() },
@@ -119,13 +124,13 @@ pub async fn run(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
             for case in cases().into_iter().filter(|c| only.as_deref().is_none_or(|p| c.name.starts_with(p))) {
                 let card = Card {
                     id: 1,
-                    agent: "claude-code".to_owned(),
+                    agent: case.agent.to_owned(),
                     changes: case.changes,
                     consequences: case.consequences,
                     phase: Phase::Asking { until: Instant::now() + Duration::from_secs(case.seconds_left) },
                 };
                 let (view_st, state, asked) = (st.clone(), case.state, card.clone());
-                let window = open_hud_window(cx, move |cx| {
+                let window = open_card_window(cx, move |cx| {
                     HudView::card_preview(view_st, state, case.hover, asked, case.room, cx)
                 })
                 .expect("HUD window");

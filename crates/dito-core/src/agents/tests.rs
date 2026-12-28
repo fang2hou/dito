@@ -12,7 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 
 use super::*;
-use crate::config::{Config, InsertMethod, LocalTextParams, RecordMode};
+use crate::config::{Appearance, Config, InsertMethod, LocalTextParams, RecordMode};
 use crate::controller::RunKind;
 use crate::error::ProviderResult;
 use crate::health::EngineStatus;
@@ -433,6 +433,49 @@ async fn a_change_with_a_click_waits_for_the_user_and_the_agent_hears_the_answer
             assert_eq!(dito.accesses()[0].1, Outcome::Refused);
         }
         cards.wait_for(Option::is_none).await.unwrap();
+    }
+
+    let mut agent = Agent::connect(dir.path()).await;
+    let hold = json!({ "changes": [{ "name": "general.record_mode", "value": "hold" }] });
+    assert_eq!(agent.call("change_settings", hold).await.unwrap_err(), NotChanged::Blocked.to_string());
+    assert_eq!(dito.cfg.get(), before, "what was refused with others needs no click on its own, but stays refused");
+    let dark = json!({ "changes": [{ "name": "general.appearance", "value": "dark" }] });
+    agent.call("change_settings", dark).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_card_goes_when_its_old_value_or_the_server_it_names_is_no_longer_true() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dito = dito_in(dir.path());
+    dito.cfg
+        .update(|cfg| {
+            *cfg = Config::dev_azure();
+            cfg.polish.enabled = false;
+            cfg.agents.rights.change_settings_and_prompts = true;
+        })
+        .unwrap();
+    dito.turn_on().await;
+    let move_server = |cfg: &mut Config| {
+        let configurations = cfg.text_model.text_configurations_mut(cfg.general.lang());
+        *configurations.active_mut().unwrap().target.address_mut() = "https://elsewhere.example".into();
+    };
+    let paste_and_dark = json!([{ "name": "general.insert_method", "value": "paste" }, { "name": "general.appearance", "value": "dark" }]);
+    for (changes, overtake) in [
+        (paste_and_dark, (|cfg| cfg.general.appearance = Appearance::Light) as fn(&mut Config)),
+        (json!([{ "name": "polish.enabled", "value": true }]), move_server),
+    ] {
+        let mut agent = Agent::connect(dir.path()).await;
+        let mut cards = dito.confirmations.card();
+        let user = async {
+            cards.wait_for(Option::is_some).await.unwrap();
+            dito.cfg.update(overtake).unwrap();
+        };
+        let wanted = json!({ "changes": changes });
+        let (answer, ()) = tokio::join!(agent.call("change_settings", wanted), user);
+        assert_eq!(answer.unwrap_err(), NotChanged::Outdated.to_string(), "{changes}");
+        assert_eq!(dito.accesses()[0].1, Outcome::Cancelled);
+        assert!(dito.confirmations.card().borrow().is_none());
+        assert!(!dito.cfg.get().polish.enabled);
     }
 }
 

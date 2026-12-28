@@ -11,6 +11,7 @@ use gpui_kit::prelude::*;
 
 use crate::hud::capsule::{self, CAPSULE_W};
 use crate::hud::motion::Spring;
+use crate::hud::window::CARD_HEADROOM;
 use crate::state::AppState;
 
 use super::{HudView, POP_MS};
@@ -84,7 +85,7 @@ impl HudView {
     }
 
     pub fn motion_preview(st: Arc<AppState>, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(st, cx);
+        let mut view = Self::new(st, 0., cx);
         view.start_hidden_preview_clock(cx);
         view.state = HudState::Transcribing;
         view.start_processing(super::Fill::default());
@@ -103,8 +104,9 @@ impl HudView {
     ) -> Self {
         let mut view = Self::preview(st, state, 1., hover, None);
         view.start_hidden_preview_clock(cx);
+        view.headroom = CARD_HEADROOM;
         view.set_card(Some(card), cx);
-        view.set_card_room(room, cx);
+        view.card_stands(Some(room), cx);
         view
     }
 
@@ -113,7 +115,7 @@ impl HudView {
     }
 
     pub fn outcome_preview(st: Arc<AppState>, copy: bool, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(st, cx);
+        let mut view = Self::new(st, 0., cx);
         view.start_hidden_preview_clock(cx);
         view.state = if copy { HudState::Copied } else { HudState::Inserted };
         let previous = crate::hud::processing_motion::ProcessingMotion::transcribing(1., false);
@@ -125,7 +127,7 @@ impl HudView {
 
     /// A repeatable input level makes the live filter and renderer verifiable by eye.
     pub fn waveform_preview(st: Arc<AppState>, gain: f32, cx: &mut Context<Self>) -> Self {
-        let mut view = Self::new(st, cx);
+        let mut view = Self::new(st, 0., cx);
         view.start_hidden_preview_clock(cx);
         view.state = HudState::Listening { mode: RecordMode::Toggle };
         view.width_from = Spring { position: CAPSULE_W, velocity: 0. };

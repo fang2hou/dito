@@ -77,9 +77,13 @@ pub enum NotChanged {
     Cancelled,
     #[error("A setting changed while the user was asked. Nothing was changed; read the settings again.")]
     Outdated,
+    #[error("The user's screen has no room to show this change. Nothing was changed.")]
+    NoRoom,
     #[error("Dito could not save its settings. Nothing was changed.")]
     NotSaved,
 }
+
+type Answered = Result<(), NotChanged>;
 
 pub struct Confirmations {
     cfg: Arc<ConfigStore>,
@@ -89,7 +93,7 @@ pub struct Confirmations {
     card: watch::Sender<Option<Card>>,
     /// Held by the one request that waits for its card or for the answer.
     turn: tokio::sync::Mutex<u64>,
-    answer: Mutex<Option<(u64, oneshot::Sender<bool>)>>,
+    answer: Mutex<Option<(u64, oneshot::Sender<Answered>)>>,
     unwanted: Mutex<Vec<Unwanted>>,
 }
 
@@ -126,11 +130,20 @@ impl Confirmations {
     }
 
     pub fn answer(&self, id: u64, allow: bool) {
+        self.end(id, if allow { Ok(()) } else { Err(NotChanged::Refused) });
+    }
+
+    /// The screen is too low to show the change together with the buttons.
+    pub fn cannot_show(&self, id: u64) {
+        self.end(id, Err(NotChanged::NoRoom));
+    }
+
+    fn end(&self, id: u64, answered: Answered) {
         let mut waiting = lock(&self.answer);
         if waiting.as_ref().is_some_and(|(open, _)| *open == id)
             && let Some((_, answer)) = waiting.take()
         {
-            let _ = answer.send(allow);
+            let _ = answer.send(answered);
         }
     }
 
@@ -163,21 +176,21 @@ impl Confirmations {
             phase: Phase::Asking { until: until.into_std() },
         }));
 
-        let allowed = tokio::select! {
+        let answer = tokio::select! {
             biased;
             () = cancelled.cancelled() => return Err(NotChanged::Cancelled),
             why = self.overtaken(&request, &consequences) => {
                 open.unanswered = false;
                 return Err(why);
             }
-            allowed = answered => allowed.unwrap_or(false),
+            answer = answered => answer.unwrap_or(Err(NotChanged::Refused)),
             () = sleep_until(until) => return Err(NotChanged::NoAnswer),
         };
         open.unanswered = false;
-        if !allowed {
+        if answer == Err(NotChanged::Refused) {
             self.block(&request.changes);
-            return Err(NotChanged::Refused);
         }
+        answer?;
         let made = self.make(&request, &consequences);
         match made {
             Ok(()) => self.show_outcome(id, Phase::Changed),
@@ -284,7 +297,8 @@ impl Confirmations {
         });
     }
 
-    fn is_blocked(&self, changes: &[SettingChange]) -> bool {
+    /// Whether the user refused one of `changes` in the last 10 minutes, or left it without an answer twice.
+    pub fn is_blocked(&self, changes: &[SettingChange]) -> bool {
         let mut unwanted = lock(&self.unwanted);
         forget_old(&mut unwanted, Instant::now());
         unwanted.iter().any(|known| known.blocked && known.is_one_of(changes))
@@ -644,6 +658,18 @@ mod tests {
         left.abort();
         dito.card_gone().await;
         assert_eq!(dito.ask(vec![paste_change()]).0.await.unwrap(), Err(NotChanged::Blocked));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_card_without_room_ends_at_once_and_blocks_nothing() {
+        let mut dito = Dito::new();
+        for _ in 0..3 {
+            let (call, _) = dito.ask(vec![paste_change()]);
+            let card = dito.card().await;
+            dito.confirmations.cannot_show(card.id);
+            assert_eq!(call.await.unwrap(), Err(NotChanged::NoRoom));
+            assert!(dito.no_card() && dito.untouched());
+        }
     }
 
     #[tokio::test(start_paused = true)]

@@ -85,13 +85,15 @@ The choice of the speech and text models joins the list after the card exists.
 ### The confirmation card
 
 - One request holds at most three changes and shows them on one card. There is one card at a time.
-- Only a mouse click answers it, and clicks in its first 600 ms are ignored, so that typing or a click meant for another app never agrees to anything. The card never takes the focus ([ADR-0004](0004-hud-out-of-the-way.md)).
+- Only a mouse click answers it, and clicks in its first 600 ms are ignored, so that typing or a click meant for another app never agrees to anything. The 600 ms start again whenever the card moves or changes its size. The card never takes the focus ([ADR-0004](0004-hud-out-of-the-way.md)).
+- The title, the time left and both buttons are always visible, and so are at least two lines of the change. On a low screen the changes scroll, and what follows from them with them. When even that does not fit, no card opens and the agent hears that the screen has no room.
+- The card names every kind of content that starts to go to a cloud model. Turning polishing on sends the text of meetings too, because Dito polishes them while they run.
 - The user has 45 seconds. Without an answer, that call is refused.
 - During a dictation or a command the card waits, for at most 10 seconds. If it cannot open by then, the agent gets "busy, try again" at once. The whole call thus stays within 55 seconds. Codex documents a limit of 60 seconds for a tool call (version 0.180.0 waits 300), Claude Code waits far longer, and progress notifications extend a set limit in neither.
 - When the agent cancels the call or its connection ends, the card closes and nothing changes. Otherwise the user could agree to a change the agent already counts as failed.
 - When one of the old values changes while the card is open, the card closes and nothing changes.
 - Closing agent access, turning the right off, locking the screen or quitting Dito closes the card, and nothing changes. The same happens when another setting changes what the card says about where content goes.
-- After a click on refuse, the same change is refused without a card for 10 minutes. The same change means the same setting and the same new value, whichever agent asks; a request that holds one such change is refused as a whole. A card without an answer does not start this, because the user may have been away: the agent may ask once more. When that second card, within 10 minutes of the first, gets no answer either, it does start it. After those 10 minutes a card counts as the first again. A card counts as unanswered when its 45 seconds ran out, or when the agent cancelled or left. One that Dito closed, because an old value changed or a command started, does not count.
+- After a click on refuse, the same change is refused without a card for 10 minutes. The same change means the same setting and the same new value, whichever agent asks; a request that holds one such change is refused as a whole. This holds for every change of the refused request, also for one that needs no click on its own. A card without an answer does not start this, because the user may have been away: the agent may ask once more. When that second card, within 10 minutes of the first, gets no answer either, it does start it. After those 10 minutes a card counts as the first again. A card counts as unanswered when its 45 seconds ran out, or when the agent cancelled or left. One that Dito closed, because an old value changed or a command started, does not count.
 
 ### Access log
 

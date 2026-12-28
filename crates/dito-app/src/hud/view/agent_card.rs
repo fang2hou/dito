@@ -23,6 +23,11 @@ use super::layout::CARD_BOTTOM;
 
 const CARD_W: f32 = 320.;
 const CARD_MAX_H: f32 = 600.;
+/// With less room, not even two lines of the change would show beside the title, the time and the buttons.
+const CARD_MIN_H: f32 = 280.;
+/// From here on the longest consequences leave the changes less than two lines, so both scroll together.
+const ROOM_FOR_ALL: f32 = 560.;
+const CARD_GAP: f32 = 12.;
 const CARD_PAD: f32 = 14.;
 const CARD_EDGE: f32 = 0.75;
 const INNER_W: f32 = CARD_W - 2. * (CARD_PAD + CARD_EDGE);
@@ -46,12 +51,16 @@ pub(super) struct CardUi {
     asked: Option<Card>,
     outcome_since: Instant,
     drawn: bool,
-    /// When the card first was on the screen.
+    /// The window is where the card belongs. Until then nothing of the card shows.
+    stands: bool,
+    /// Since when the card is on the screen as it is now.
     shown: Option<Instant>,
+    /// Where the last frame had it in the window.
+    place: Option<Bounds<Pixels>>,
     /// The mouse button went down on the card after the first moments.
     pressed: bool,
     scroll: ScrollHandle,
-    /// The card's bounds in the last frame, which the pointer poll reads. Empty while nothing on it can be clicked.
+    /// The card's bounds in the last frame, which the pointer poll reads.
     regions: Regions,
     /// From the card's bottom edge to the highest place its top edge may reach.
     room: f32,
@@ -67,7 +76,9 @@ impl Default for CardUi {
             asked: None,
             outcome_since: Instant::now(),
             drawn: false,
+            stands: false,
             shown: None,
+            place: None,
             pressed: false,
             scroll: ScrollHandle::new(),
             regions: Regions::default(),
@@ -90,13 +101,15 @@ impl CardUi {
 
     /// Called at the start of every frame the window presents.
     pub(super) fn frame_shown(&mut self, now: Instant) {
-        if self.drawn {
-            self.shown.get_or_insert(now);
+        let place = self.regions.borrow().first().copied();
+        if self.drawn && (self.shown.is_none() || self.place != place) {
+            self.place = place;
+            self.shown = Some(now);
         }
     }
 
     pub(super) fn over(&self, x: f32, y: f32) -> bool {
-        self.regions.borrow().iter().any(|region| region.contains(&point(px(x), px(y))))
+        self.stands && self.regions.borrow().iter().any(|region| region.contains(&point(px(x), px(y))))
     }
 
     /// The outcome over the question it answers, from 0 to 1.
@@ -137,6 +150,16 @@ impl HudView {
         cx.notify();
     }
 
+    pub(in crate::hud) fn card_is_open(&self) -> bool {
+        self.card.is_open()
+    }
+
+    /// Whatever the user was about to click before, they have not seen the card here yet.
+    pub(in crate::hud) fn card_moved(&mut self) {
+        self.card.shown = None;
+        self.card.pressed = false;
+    }
+
     /// How far above the window's bottom edge the open card ends.
     pub(in crate::hud) fn card_top(&self) -> Option<f32> {
         self.card.card.as_ref()?;
@@ -144,13 +167,16 @@ impl HudView {
         Some(CARD_BOTTOM + height)
     }
 
-    pub(in crate::hud) fn set_card_room(&mut self, room: f32, cx: &mut Context<Self>) {
-        let room = room.min(CARD_MAX_H);
-        if self.card.room != room {
+    /// The window is in its place, with this much room for the card if the screen is known.
+    pub(in crate::hud) fn card_stands(&mut self, room: Option<f32>, cx: &mut Context<Self>) {
+        let Some(card) = &self.card.card else { return };
+        let room = room.unwrap_or(self.card.room).min(CARD_MAX_H);
+        if room < CARD_MIN_H {
+            self.st.confirmations.cannot_show(card.id);
+        } else if !self.card.stands || self.card.room != room {
+            self.card.stands = true;
             self.card.room = room;
-            if self.card.is_open() {
-                cx.notify();
-            }
+            cx.notify();
         }
     }
 
@@ -169,9 +195,9 @@ impl HudView {
     pub(super) fn card_layer(&mut self, p: &Palette, lang: Lang, cx: &mut Context<Self>) -> Vec<Div> {
         self.card.regions.borrow_mut().clear();
         let Some(card) = self.card.card.clone() else { return Vec::new() };
-        self.card.drawn = true;
+        self.card.drawn = self.card.stands;
         if matches!(card.phase, Phase::Asking { .. }) {
-            return vec![placed(self.question(p, lang, &card, cx))];
+            return vec![placed(self.question(p, lang, &card, cx)).opacity(f32::from(self.card.stands))];
         }
         let fade = self.card.fade();
         if fade >= 1. {
@@ -185,9 +211,7 @@ impl HudView {
             .into_iter()
             .collect();
         let opacity = if layers.is_empty() { 1. } else { fade };
-        layers.push(placed(outcome(p, lang, card.phase)).opacity(opacity));
-        // Nothing of it can be clicked any more.
-        self.card.regions = Regions::default();
+        layers.push(placed(outcome(p, lang, card.phase, &self.card.regions)).opacity(opacity));
         layers
     }
 
@@ -198,53 +222,45 @@ impl HudView {
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, _| view.press_card(now.now())))
             .child(head(p, lang, card))
-            .child(self.changes(p, lang, card, cx))
-            .children((!card.consequences.is_empty()).then(|| {
-                let lines = card.consequences.iter().map(|consequence| {
-                    text(consequence.text(lang), tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H))
-                });
-                div().flex_none().w_full().flex().flex_col().gap(px(4.)).children(lines)
-            }))
+            .child(self.content(p, lang, card, cx))
             .child(self.answers(p, lang, card, cx))
     }
 
     /// The only part that gives way when the card would get too high.
-    fn changes(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
+    fn content(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
+        let column = || div().w_full().min_h(px(0.)).flex().flex_col();
+        let changes = card.changes.iter().map(|change| change_rows(p, lang, change).flex_none());
+        let changes = column().gap(px(CHANGES_PAD)).py(px(CHANGES_PAD - CHANGES_INSET)).children(changes);
+        let boxed =
+            |changes: Div| column().px(px(CHANGES_PAD)).py(px(CHANGES_INSET)).rounded(px(10.)).bg(p.seg).child(changes);
+        let consequences = (!card.consequences.is_empty()).then(|| {
+            let lines = card.consequences.iter().map(|consequence| {
+                text(consequence.text(lang), tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H))
+            });
+            div().flex_none().w_full().flex().flex_col().gap(px(4.)).children(lines)
+        });
+        let content = column().gap(px(CARD_GAP));
+        if self.card.room < ROOM_FOR_ALL {
+            self.scrolling(p, content.child(boxed(changes).flex_none()).children(consequences), cx)
+        } else {
+            content.child(boxed(self.scrolling(p, changes, cx))).children(consequences)
+        }
+    }
+
+    fn scrolling(&self, p: &Palette, list: Div, cx: &mut Context<Self>) -> Div {
         let scroll = &self.card.scroll;
         let extent = ScrollExtent {
             viewport: f32::from(scroll.bounds().size.height),
             max: f32::from(scroll.max_offset().y),
             scrolled: -f32::from(scroll.offset().y),
         };
-        let list = div().w_full().flex().flex_col().gap(px(12.)).py(px(CHANGES_PAD - CHANGES_INSET));
-        div()
-            .w_full()
-            .min_h(px(0.))
-            .px(px(CHANGES_PAD))
-            .py(px(CHANGES_INSET))
-            .rounded(px(10.))
-            .bg(p.seg)
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .min_h(px(0.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id("agent-card-changes")
-                            .w_full()
-                            .min_h(px(0.))
-                            .overflow_y_scroll()
-                            .track_scroll(scroll)
-                            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()))
-                            .child(list.children(card.changes.iter().map(|change| change_rows(p, lang, change)))),
-                    )
-                    .child(ui::overlay_thumb("agent-card-thumb", p, true, extent, 0.)),
-            )
+        let list = list
+            .id("agent-card-changes")
+            .overflow_y_scroll()
+            .track_scroll(scroll)
+            .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()));
+        let thumb = ui::overlay_thumb("agent-card-thumb", p, true, extent, 0.);
+        div().relative().w_full().min_h(px(0.)).flex().flex_col().child(list).child(thumb)
     }
 
     fn answers(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -278,7 +294,13 @@ fn placed(card: Div) -> Div {
 }
 
 fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
-    let from = text(fmt::agent_confirm_from(lang, &card.agent), tx(13.), FontWeight::NORMAL, p.text);
+    let named = !card.agent.is_empty();
+    let from = if named {
+        fmt::agent_confirm_from(lang, &card.agent)
+    } else {
+        lang.tr(Tr::AgentConfirmFromUnnamed).to_owned()
+    };
+    let from = text(from, tx(13.), FontWeight::NORMAL, p.text);
     let note = text(lang.tr(Tr::AgentConfirmNameNote), tx(12.), FontWeight::NORMAL, p.muted);
     div()
         .flex_none()
@@ -294,7 +316,7 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
                 .flex_col()
                 .gap(px(1.))
                 .child(from.w_full().line_height(px(LINE_H)).truncate())
-                .child(note.w_full().line_height(px(18.))),
+                .children(named.then(|| note.w_full().line_height(px(18.)))),
         )
 }
 
@@ -318,13 +340,14 @@ fn change_rows(p: &Palette, lang: Lang, change: &SettingChange) -> Div {
     }
 }
 
-fn outcome(p: &Palette, lang: Lang, phase: Phase) -> Div {
+/// It keeps the clicks for itself: the second one of a double-click must not reach the app below.
+fn outcome(p: &Palette, lang: Lang, phase: Phase, regions: &Regions) -> Div {
     let (glyph, message) = match phase {
         Phase::NotSaved => (Ic::Alert, Tr::ModelsSaveFailed),
         Phase::Changed | Phase::Asking { .. } => (Ic::Check, Tr::AgentConfirmChanged),
     };
     let message = text(lang.tr(message), tx(14.), FontWeight::MEDIUM, p.text).min_w(px(0.)).line_height(px(LINE_H));
-    HudView::window_surface(p, CARD_W, &Regions::default()).py(px(16.)).child(
+    HudView::window_surface(p, CARD_W, regions).occlude().py(px(16.)).child(
         div()
             .w_full()
             .flex()
