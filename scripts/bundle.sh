@@ -49,11 +49,15 @@ if [[ "${DITO_HARDENED_RUNTIME:-}" == 1 ]] || is_developer_id "$CODESIGN_IDENTIT
 fi
 
 profile="${DITO_BUILD_PROFILE:-release}"
-cargo build --locked --profile "$profile" --target-dir target -p dito-app -p dito-updater
+cargo build --locked --profile "$profile" --target-dir target -p dito-app -p dito-updater -p dito-cli
 app=target/bundle/Dito.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp "target/$profile/dito" "$app/Contents/MacOS/dito"
+
+# The `dito` command for agents (ADR-0017). Its crate builds dito-cli, because the app's binary is already called dito.
+command="$app/Contents/Helpers/dito"
+cp "target/$profile/dito-cli" "$command"
 
 scripts/icon.sh compile "$app/Contents/Resources"
 
@@ -109,8 +113,8 @@ fi
 sign=(codesign --force --sign "$CODESIGN_IDENTITY")
 app_sign=()
 if "$hardened"; then
-  # The bundle ships no libraries, so both binaries may link only what every Mac has (a Homebrew libomp would not be).
-  for bin in "$app/Contents/MacOS/dito" "$updater_app/Contents/MacOS/dito-updater"; do
+  # The bundle ships no libraries, so its binaries may link only what every Mac has (a Homebrew libomp would not be).
+  for bin in "$app/Contents/MacOS/dito" "$updater_app/Contents/MacOS/dito-updater" "$command"; do
     foreign=$(otool -L "$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^/(System/Library|usr/lib)/' || true)
     if [[ -n "$foreign" ]]; then
       echo "error: $bin links libraries outside the system, which the bundle does not ship:" >&2
@@ -123,11 +127,12 @@ if "$hardened"; then
   app_sign=(--entitlements assets/entitlements.plist)
 fi
 while IFS= read -r -d '' file; do
-  [[ "$file" != "$app/Contents/MacOS/dito" && "$file" != "$updater_app"/* ]] || continue
+  [[ "$file" != "$app/Contents/MacOS/dito" && "$file" != "$updater_app"/* && "$file" != "$command" ]] || continue
   if [[ $(file -b "$file") == Mach-O* ]]; then
     "${sign[@]}" "$file"
   fi
 done < <(find "$app/Contents" -type f -print0)
+"${sign[@]}" --identifier com.fang2hou.dito.command "$command"
 "${sign[@]}" "$updater_app"
 "${sign[@]}" ${app_sign[@]+"${app_sign[@]}"} "$app"
 codesign --verify --deep --strict --verbose=2 "$app"

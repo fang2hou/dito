@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-use dito_agent::{AgentTool, INSTRUCTIONS, Right, Rights};
+use dito_agent::{AgentTool, Right, Rights};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
+    ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
@@ -65,9 +65,7 @@ fn claimed_name(context: &RequestContext<RoleServer>) -> String {
 
 impl ServerHandler for AgentServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("dito", env!("CARGO_PKG_VERSION")))
-            .with_instructions(INSTRUCTIONS)
+        dito_agent::server_config()
     }
 
     async fn list_tools(
@@ -75,7 +73,7 @@ impl ServerHandler for AgentServer {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(AgentTool::ALL.map(AgentTool::definition).into()))
+        Ok(dito_agent::tool_list())
     }
 
     async fn call_tool(

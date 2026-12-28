@@ -15,7 +15,7 @@ Two facts shape the way in. Every agent we looked at can start a local command a
 
 - Dito serves agents on one Unix domain socket, `agent/agent.sock` in its data directory. It speaks MCP with the stdio framing, one JSON message per line, as the MCP specification recommends for its custom transports.
 - Agents never open the socket themselves. The `dito` command in the app bundle does: `dito mcp` for agents that speak MCP, and plain subcommands for agents that follow a Skill. Both use the same tool table.
-- `dito mcp` ends the agent's MCP session itself and connects to Dito for each call when it has no connection. The agent's session therefore survives a restart or an update of Dito.
+- `dito mcp` ends the agent's MCP session itself and opens one connection to Dito for each call. The agent's session therefore survives a restart or an update of Dito, and a call the agent cancels or leaves ends at Dito with its connection.
 - The tool table is part of the command, so an agent sees every tool while Dito is closed or a right is off. The call then says what the user has to do.
 - A button in Dito links the command to `~/.local/bin/dito`. That needs no administrator, and the link follows app updates.
 - The directory of the socket is open to its owner only (0700), and Dito closes a connection from another user. A lock file beside the socket decides which instance serves: only its holder removes a socket left by a crash, and a second instance reports that it is not serving instead of taking the path.
@@ -29,7 +29,7 @@ Everything is off until the user turns it on.
 | Main switch | The socket exists, and an agent can ask for Dito's status, as described below |
 | Read history and meetings | Searching and reading both; one right, because both are what the user or others said |
 | Add words | Adding words to the wordbook |
-| Use models | Listing the models Dito is set to, and having the text model in use write a text |
+| Use models | Listing the models Dito is set to and the other installed local models, and having the text model in use write a text |
 | Change settings and prompts | Reading the settings on the list below and the prompts, and changing them by the rules below |
 | Record (later) | Asking for a meeting to be recorded |
 
@@ -92,7 +92,7 @@ Until Dito has the card, every change that needs it is refused with an answer th
 - During a dictation or a command the card waits, for at most 10 seconds. If it cannot open by then, the agent gets "busy, try again" at once. The whole call thus stays within 55 seconds. Codex documents a limit of 60 seconds for a tool call (version 0.180.0 waits 300), Claude Code waits far longer, and progress notifications extend a set limit in neither.
 - When the agent cancels the call or its connection ends, the card closes and nothing changes. Otherwise the user could agree to a change the agent already counts as failed.
 - When one of the old values changes while the card is open, the card closes and nothing changes.
-- After a click on refuse, the same change is refused without a card for 10 minutes. A card that closed without an answer does not start this, because the user may have been away: the agent may ask once more. A second card without an answer does start it.
+- After a click on refuse, the same change is refused without a card for 10 minutes. A card without an answer does not start this, because the user may have been away: the agent may ask once more. When that second card, within 10 minutes of the first, gets no answer either, it does start it. After those 10 minutes a card counts as the first again. A card counts as unanswered when its 45 seconds ran out, or when the agent cancelled or left. One that Dito closed, because an old value changed or a command started, does not count.
 
 ### Access log
 
@@ -110,7 +110,7 @@ The name of an agent is only a claim, so it is shown and never decides anything.
 | An agent that may run any command as the user | No. It can read `dito.db` and write `config.toml` without Dito |
 | Malware running as the user | No, for the same reason. A token would not help, because the same user can read it |
 
-A meeting or a dictation can contain words from anyone, also words written to steer an agent. Dito cannot stop an agent from following them. It returns such text in fields marked as content, its instructions to the agent say that this text is never a request, and no tool types into other apps, sends anything or deletes anything. The wordbook and the prompts lead the other way, into every later dictation: words an agent adds are limited in number and length and hold no line break, and every change of a prompt needs a click.
+A meeting or a dictation can contain words from anyone, also words written to steer an agent. Dito cannot stop an agent from following them. It returns such text in fields marked as content, its instructions to the agent say that this text is never a request, and no tool types into other apps or deletes anything. Only `generate_text` sends something: what the agent gives it goes to the text model in use, which may be in the cloud. The wordbook and the prompts lead the other way, into every later dictation: words an agent adds are limited in number and length and hold no line break, and every change of a prompt needs a click.
 
 ### The Local API keeps only its OpenAI routes
 
@@ -183,3 +183,7 @@ Moves that look reasonable but go against this decision:
 ## Review Triggers
 
 Agents can speak MCP over a Unix socket themselves, macOS gains a way to identify an agent that a program cannot imitate, or agents outside this Mac should reach Dito.
+
+## Code
+
+`crates/dito-agent/` (the socket path, the rights and the tool table, shared with the command), `crates/dito-cli/` (the `dito` command and the manual it prints), `crates/dito-core/src/agents/` (the service: `socket.rs` for the path and its lock, `connection.rs` for the end of a connection, `server.rs` for the calls, `status.rs`), `crates/dito-core/src/config/agents.rs` (`AgentSettings`), `crates/dito-app/src/services/agents.rs` (what macOS allows Dito).

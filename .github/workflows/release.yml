@@ -245,6 +245,13 @@ jobs:
           grep -E '^Authority=Developer ID Application: ' <<< "$helper_details"
           grep -E '^Timestamp=' <<< "$helper_details"
           grep -E '^Info.plist entries=' <<< "$helper_details"
+          command="$app/Contents/Helpers/dito"
+          command_details=$(codesign -dv --verbose=4 "$command" 2>&1)
+          grep -Fx 'Identifier=com.fang2hou.dito.command' <<< "$command_details"
+          grep -F 'flags=0x10000(runtime)' <<< "$command_details"
+          grep -E '^Authority=Developer ID Application: ' <<< "$command_details"
+          grep -E '^Timestamp=' <<< "$command_details"
+          "$command" --version
       - name: Check the layered app icons and the deployment target
         run: |
           app=target/bundle/Dito.app
@@ -261,7 +268,7 @@ jobs:
           check_icon "$app" Dito
           check_icon "$app/Contents/Helpers/Dito Updater.app" DitoUpdater
           [[ $(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$app/Contents/Info.plist") == 13.0 ]]
-          for bin in Contents/MacOS/dito "Contents/Helpers/Dito Updater.app/Contents/MacOS/dito-updater"; do
+          for bin in Contents/MacOS/dito "Contents/Helpers/Dito Updater.app/Contents/MacOS/dito-updater" Contents/Helpers/dito; do
             vtool -show-build "$app/$bin"
             vtool -show-build "$app/$bin" | grep -E '^ +minos 11\.0$'
           done
