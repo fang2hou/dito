@@ -28,7 +28,7 @@ const EXEMPT: &[(&str, &str)] = &[
     // The transcripts the model comparison shots show as stand-in results (user content).
     ("dev/shots/compare.rs", "*"),
     // List separator chosen per language in code (the ideographic comma, for Japanese and Chinese).
-    ("settings/models/page.rs", "、"),
+    ("ui/format.rs", "、"),
 ];
 
 fn src_dir() -> PathBuf {

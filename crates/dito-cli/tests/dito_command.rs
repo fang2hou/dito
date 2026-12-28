@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dito_agent::{Permission, Permissions, socket_dir, socket_path};
-use dito_core::agents::{Deps, PermissionStates, ServiceStatus, spawn};
+use dito_core::agents::{Confirmations, Deps, PermissionStates, ScreenLock, ServiceStatus, spawn};
 use dito_core::config::ConfigStore;
-use dito_core::controller::HudState;
+use dito_core::controller::{HudState, RunKind};
 use dito_core::provider::mock::MockLocal;
 use dito_core::transcription::TranscriptionStatus;
 use serde_json::{Value, json};
@@ -27,6 +27,14 @@ impl PermissionStates for Granted {
     }
 }
 
+struct Unlocked;
+
+impl ScreenLock for Unlocked {
+    fn locked(&self) -> bool {
+        false
+    }
+}
+
 /// Dito's agent service on a runtime of its own, which takes everything with it like the end of the app.
 struct Dito {
     cfg: Arc<ConfigStore>,
@@ -37,10 +45,13 @@ struct Dito {
 impl Dito {
     fn start(data_dir: &Path) -> Self {
         let cfg = Arc::new(ConfigStore::open(data_dir.join("config.toml")).unwrap());
+        let hud = watch::channel(HudState::Hidden).1;
+        let run_kind = watch::channel(RunKind::Dictation).1;
         let deps = Deps {
             cfg: cfg.clone(),
             data_dir: data_dir.to_owned(),
-            hud: watch::channel(HudState::Hidden).1,
+            confirmations: Confirmations::new(cfg.clone(), hud.clone(), run_kind, Arc::new(Unlocked)),
+            hud,
             transcription: watch::channel(TranscriptionStatus::default()).1,
             local: Arc::new(MockLocal),
             permissions: Arc::new(Granted),

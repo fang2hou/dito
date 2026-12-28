@@ -35,7 +35,6 @@ mod opening;
 mod probe;
 #[cfg(feature = "screenshots")]
 pub use probe::PreviewHover;
-mod setting_text;
 
 const HOVER_MS: u64 = 140;
 pub(crate) const POP_MS: u64 = 300;

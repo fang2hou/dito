@@ -20,7 +20,6 @@ use crate::ui::{self, BtnKind, Motion, ScrollExtent, text};
 
 use super::HudView;
 use super::layout::CARD_BOTTOM;
-use super::setting_text::{setting_label, setting_value};
 
 const CARD_W: f32 = 320.;
 const CARD_MAX_H: f32 = 600.;
@@ -301,9 +300,9 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
 
 /// Short values share a line; otherwise the new one goes below the old one.
 fn change_rows(p: &Palette, lang: Lang, change: &SettingChange) -> Div {
-    let label = text(setting_label(lang, change.setting), tx(12.), FontWeight::NORMAL, p.muted);
+    let label = text(ui::setting_label(lang, change.setting), tx(12.), FontWeight::NORMAL, p.muted);
     let (old, new) =
-        (setting_value(lang, change.setting, &change.old), setting_value(lang, change.setting, &change.new));
+        (ui::setting_value(lang, change.setting, &change.old), ui::setting_value(lang, change.setting, &change.new));
     let width = ui::text_width(&old, 13., FontWeight::NORMAL) + ui::text_width(&new, 13., FontWeight::MEDIUM);
     let one_line = width + ARROW + 2. * VALUE_GAP <= CHANGE_W;
     let old = text(old, tx(13.), FontWeight::NORMAL, p.muted).line_height(px(LINE_H));

@@ -46,11 +46,13 @@ pub enum Phase {
     NotSaved,
 }
 
+/// The configuration with all changes, or `None` once an old value is no longer the one the card shows.
+pub type Apply = Box<dyn Fn(&Config) -> Option<Config> + Send + Sync>;
+
 pub struct Request {
     pub agent: String,
     pub changes: Vec<SettingChange>,
-    /// The configuration with all changes, or `None` once an old value is no longer the one in `changes`.
-    pub apply: Box<dyn Fn(&Config) -> Option<Config> + Send + Sync>,
+    pub apply: Apply,
 }
 
 /// Why nothing was changed, in the words the agent gets.

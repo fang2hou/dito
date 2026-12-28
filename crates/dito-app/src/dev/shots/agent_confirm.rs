@@ -69,9 +69,9 @@ fn cases() -> Vec<Case> {
         changes: vec![
             change(Setting::ConfirmBeforeReplace, json!(true), json!(false)),
             change(Setting::AutoCheckUpdates, json!(true), json!(false)),
-            change(Setting::WordbookSuggestions, json!(false), json!(true)),
+            change(Setting::HudLanguages, json!(["ja", "en", "zh"]), json!(["auto", "ja", "en"])),
         ],
-        consequences: vec![Consequence::DropsReplaceCheck, Consequence::DropsUpdateCheck, Consequence::ReadsBack],
+        consequences: vec![Consequence::DropsReplaceCheck, Consequence::DropsUpdateCheck],
         seconds_left: 20,
         ..paste()
     };
@@ -80,6 +80,12 @@ fn cases() -> Vec<Case> {
     vec![
         polish(),
         checks,
+        Case {
+            name: "suggestions",
+            changes: vec![change(Setting::WordbookSuggestions, json!(false), json!(true))],
+            consequences: vec![Consequence::ReadsBack],
+            ..paste()
+        },
         Case { name: "nearly-over", seconds_left: 5, ..paste() },
         Case { name: "scrolls", room: LOW_ROOM, ..polish() },
         Case { name: "dictation", state: toggle.clone(), ..paste() },
