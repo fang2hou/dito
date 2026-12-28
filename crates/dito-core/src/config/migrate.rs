@@ -12,7 +12,7 @@ use crate::prompts::{
 
 /// Version of the persisted shape that this build reads and writes. Raise it together with appending one function to
 /// `MIGRATIONS`, and never edit or renumber a shipped migration: files in the field have already passed through it.
-pub const SCHEMA_VERSION: u32 = 28;
+pub const SCHEMA_VERSION: u32 = 29;
 
 const VERSION_KEY: &str = "schema_version";
 
@@ -47,6 +47,7 @@ const MIGRATIONS: [fn(&mut Table); SCHEMA_VERSION as usize] = [
     wordbook_suggestions,
     agent_access,
     kept_prompts,
+    remove_mcp_any_token,
 ];
 
 /// The title instruction version 9 shipped as its default, kept here because the migrations that wrote it and
@@ -519,6 +520,13 @@ fn agent_access(_table: &mut Table) {}
 
 fn kept_prompts(_table: &mut Table) {}
 
+/// 28 to 29: the Local API no longer serves MCP (ADR-0017), so whether MCP took any token says nothing any more.
+fn remove_mcp_any_token(table: &mut Table) {
+    if let Some(settings) = table.get_mut("local_api").and_then(Value::as_table_mut) {
+        settings.remove("mcp_any_token");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use dito_agent::Rights;
@@ -884,13 +892,22 @@ samples = ["my sample"]
         assert_eq!(legacy["local_api"]["enabled"].as_bool(), Some(false));
         assert_eq!(legacy["local_api"]["port"].as_integer(), Some(17841));
         assert_eq!(legacy["local_api"]["api_any_token"].as_bool(), Some(false));
-        assert_eq!(legacy["local_api"]["mcp_any_token"].as_bool(), Some(true));
         assert_eq!(legacy.try_into::<Config>().unwrap().local_api, crate::config::LocalApiSettings::default());
 
         let mut partial = parse("schema_version = 11\n[local_api]\nport = 9000\n");
         assert_eq!(upgrade(&mut partial), Ok(11));
         assert_eq!(partial["local_api"]["port"].as_integer(), Some(9000), "a value already there is kept");
-        assert_eq!(partial["local_api"]["mcp_any_token"].as_bool(), Some(true));
+        assert_eq!(partial["local_api"]["api_any_token"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn version_twenty_eight_loses_the_mcp_token_switch_and_keeps_the_rest_of_the_local_api() {
+        let mut legacy = parse(
+            "schema_version = 28\n[local_api]\nenabled = true\nport = 9000\napi_any_token = true\nmcp_any_token = false\n",
+        );
+        assert_eq!(upgrade(&mut legacy), Ok(28));
+        let kept = parse("enabled = true\nport = 9000\napi_any_token = true\n");
+        assert_eq!(legacy["local_api"].as_table(), Some(&kept));
     }
 
     #[test]

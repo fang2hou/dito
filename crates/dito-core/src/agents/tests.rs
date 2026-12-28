@@ -88,8 +88,7 @@ struct Fixture {
     store: Arc<Store>,
     hud: watch::Sender<HudState>,
     transcription: watch::Sender<TranscriptionStatus>,
-    status: watch::Receiver<ServiceStatus>,
-    recent: watch::Receiver<Vec<Access>>,
+    access: AgentAccess,
 }
 
 pub(super) fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<TranscriptionStatus>) {
@@ -115,19 +114,23 @@ pub(super) fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch:
 fn dito_in(data_dir: &Path) -> Fixture {
     let (deps, hud, transcription) = deps_in(data_dir);
     let (cfg, store, confirmations) = (deps.cfg.clone(), deps.store.clone(), deps.confirmations.clone());
-    let AgentAccess { status, recent } = spawn(deps, &tokio::runtime::Handle::current());
-    Fixture { confirmations, cfg, store, hud, transcription, status, recent }
+    let access = spawn(deps, &tokio::runtime::Handle::current());
+    Fixture { confirmations, cfg, store, hud, transcription, access }
 }
 
 impl Fixture {
     async fn set(&mut self, change: impl FnOnce(&mut Config), reached: fn(&ServiceStatus) -> bool) {
         self.cfg.update(change).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), self.status.wait_for(reached)).await.unwrap().unwrap();
+        self.reaches(reached).await;
+    }
+
+    async fn reaches(&mut self, reached: fn(&ServiceStatus) -> bool) {
+        tokio::time::timeout(Duration::from_secs(5), self.access.status.wait_for(reached)).await.unwrap().unwrap();
     }
 
     /// What agents did, newest first.
     fn accesses(&self) -> Vec<(Action, Outcome)> {
-        self.recent.borrow().iter().map(|access| (access.action.clone(), access.outcome)).collect()
+        self.access.recent.borrow().iter().map(|access| (access.action.clone(), access.outcome)).collect()
     }
 
     async fn turn_off(&mut self) {
@@ -374,7 +377,7 @@ async fn a_call_without_its_right_is_refused_and_listed() {
         assert_eq!(dito.accesses()[0], (action, Outcome::NoRight));
     }
     assert_eq!(dito.store.word_count().unwrap(), 0);
-    assert_eq!(dito.recent.borrow()[0].agent, "test-agent");
+    assert_eq!(dito.access.recent.borrow()[0].agent, "test-agent");
     assert_eq!(dito.cfg.get().general, Config::default().general);
 
     agent.status().await;
@@ -673,6 +676,36 @@ async fn a_data_directory_with_a_long_path_only_leaves_agent_access_off() {
     let mut dito = dito_in(&long);
     let failed = |status: &ServiceStatus| matches!(status, ServiceStatus::Failed(ClaimError::PathTooLong(_)));
     dito.set(|cfg| cfg.agents.enabled = true, failed).await;
+}
+
+#[tokio::test]
+async fn dito_serves_agents_by_itself_once_the_other_one_has_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let other = Socket::claim(dir.path()).unwrap();
+    let mut dito = dito_in(dir.path());
+    let blocked = |status: &ServiceStatus| matches!(status, ServiceStatus::Failed(ClaimError::AnotherInstance));
+    dito.set(|cfg| cfg.agents.enabled = true, blocked).await;
+    dito.access.status.mark_unchanged();
+    tokio::time::sleep(TAKE_OVER_CHECK + Duration::from_millis(500)).await;
+    assert!(!dito.access.status.has_changed().unwrap(), "waiting for the other one is not news");
+
+    drop(other);
+    dito.reaches(|status| matches!(status, ServiceStatus::Running)).await;
+    assert_eq!(Agent::connect(dir.path()).await.status().await["dictation"], "idle");
+}
+
+#[tokio::test]
+async fn a_connection_that_could_not_open_opens_on_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_the_way = socket_dir(dir.path());
+    std::fs::write(&in_the_way, "").unwrap();
+    let mut dito = dito_in(dir.path());
+    let failed = |status: &ServiceStatus| matches!(status, ServiceStatus::Failed(ClaimError::Io(_)));
+    dito.set(|cfg| cfg.agents.enabled = true, failed).await;
+
+    std::fs::remove_file(&in_the_way).unwrap();
+    dito.access.retry();
+    dito.reaches(|status| matches!(status, ServiceStatus::Running)).await;
 }
 
 /// Dito with every right on, and an agent.

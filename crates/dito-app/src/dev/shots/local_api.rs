@@ -1,5 +1,4 @@
-//! The Local API page against `design:tools/local-api` and `design:tools/mcp`, in both appearances. Opt-in:
-//! `DITO_SHOTS_ONLY=localapi`.
+//! The Local API page against `design:tools/local-api`, in both appearances. Opt-in: `DITO_SHOTS_ONLY=localapi`.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -30,19 +29,17 @@ pub async fn local_api_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) 
         tools_page_shot(cx, dir, &format!("local-api-off-{tag}.png")).await;
         services::save_config(st, |c| c.local_api.enabled = true);
         for (name, pose) in [
-            ("api", LocalApiPose::Api),
+            ("page", LocalApiPose::Page),
             ("settings", LocalApiPose::Settings),
             ("reference-chat", LocalApiPose::Reference(1)),
             ("hover-first", LocalApiPose::Hover(0)),
             ("hover-last", LocalApiPose::Hover(2)),
-            ("mcp", LocalApiPose::Mcp),
-            ("reference-generate", LocalApiPose::Reference(3)),
         ] {
             on_tools_window(cx, |w, cx, view| view.update(cx, |t, cx| t.pose_local_api(pose, w, cx)));
             tools_page_shot(cx, dir, &format!("local-api-{name}-{tag}.png")).await;
         }
         services::save_config(st, |c| c.local_api.api_any_token = true);
-        on_tools_window(cx, |w, cx, view| view.update(cx, |t, cx| t.pose_local_api(LocalApiPose::Api, w, cx)));
+        on_tools_window(cx, |w, cx, view| view.update(cx, |t, cx| t.pose_local_api(LocalApiPose::Page, w, cx)));
         tools_page_shot(cx, dir, &format!("local-api-any-token-{tag}.png")).await;
         services::save_config(st, |c| c.local_api.api_any_token = false);
         if let Some((window, _)) = cx.update(|cx| tools::handle(cx)) {

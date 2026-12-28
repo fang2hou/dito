@@ -11,12 +11,10 @@ pub struct LocalApiSettings {
     pub port: u16,
     /// The OpenAI-compatible API answers without checking the token.
     pub api_any_token: bool,
-    /// MCP clients run on this Mac and connect with the URL alone, so MCP defaults to any token.
-    pub mcp_any_token: bool,
 }
 
 impl Default for LocalApiSettings {
     fn default() -> Self {
-        Self { enabled: false, port: DEFAULT_LOCAL_API_PORT, api_any_token: false, mcp_any_token: true }
+        Self { enabled: false, port: DEFAULT_LOCAL_API_PORT, api_any_token: false }
     }
 }

@@ -62,22 +62,14 @@ struct Endless {
 }
 
 impl Endless {
-    async fn until(&self, reached: impl Fn(&ChatCancel) -> bool) {
+    async fn cancelled(&self) {
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !self.cancel.lock().unwrap().as_ref().is_some_and(&reached) {
+            while !self.cancel.lock().unwrap().as_ref().is_some_and(ChatCancel::is_cancelled) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
         .await
-        .expect("the model gets there");
-    }
-
-    async fn started(&self) {
-        self.until(|_| true).await;
-    }
-
-    async fn cancelled(&self) {
-        self.until(ChatCancel::is_cancelled).await;
+        .expect("the model is cancelled");
     }
 }
 
@@ -168,8 +160,6 @@ async fn a_request_from_a_browser_or_a_foreign_host_is_refused_even_with_the_tok
     assert_eq!(wrong_port.status(), 403);
     let browser = f.get("/v1/models").header("Origin", "https://attacker.example").send().await.unwrap();
     assert_eq!(browser.status(), 403);
-    let mcp = f.post("/mcp").header("Origin", "https://attacker.example").send().await.unwrap();
-    assert_eq!(mcp.status(), 403, "the guard covers MCP too");
     assert_eq!(f.get("/v1/models").send().await.unwrap().status(), 200);
 }
 
@@ -391,101 +381,23 @@ async fn a_port_another_app_holds_is_reported_not_fatal() {
     running(&f.api, free).await;
 }
 
-fn mcp_call(f: &Fixture, session: Option<&str>, body: Value) -> reqwest::RequestBuilder {
-    let request = f
-        .post("/mcp")
-        .header("Accept", "application/json, text/event-stream")
-        .header("Content-Type", "application/json")
-        .header("MCP-Protocol-Version", "2025-03-26")
-        .body(body.to_string());
-    match session {
-        Some(id) => request.header("Mcp-Session-Id", id),
-        None => request,
-    }
-}
-
-async fn mcp_session(f: &Fixture) -> String {
-    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } });
-    let response = mcp_call(f, None, init).send().await.unwrap();
-    assert_eq!(response.status(), 200);
-    let session = response.headers()["mcp-session-id"].to_str().unwrap().to_owned();
-    assert!(response.text().await.unwrap().contains("serverInfo"));
-    let ready = mcp_call(f, Some(&session), json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-    assert_eq!(ready.send().await.unwrap().status(), 202);
-    session
-}
-
 #[tokio::test]
-async fn a_cancelled_mcp_call_cancels_the_reply() {
-    let model = Arc::new(Endless::default());
-    let f = fixture(model.clone(), Arc::new(MockTranscriber::new(""))).await;
-    let session = mcp_session(&f).await;
-    let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": { "name": "generate_text", "arguments": { "prompt": "go" } } });
-    let _open = mcp_call(&f, Some(&session), call).send().await.unwrap();
-    model.started().await;
-    let cancel = json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2 } });
-    assert_eq!(mcp_call(&f, Some(&session), cancel).send().await.unwrap().status(), 202);
-    model.cancelled().await;
-}
-
-#[tokio::test]
-async fn mcp_lists_its_tools_and_resource_and_runs_them() {
-    let model = Arc::new(Streaming { seen: Mutex::default(), pieces: vec!["generated"] });
-    let f = fixture(model, Arc::new(MockTranscriber::new(""))).await;
-    let session = mcp_session(&f).await;
-
-    let call = |id: u32, method: &str, params: Value| {
-        mcp_call(&f, Some(&session), json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
-    };
-    let tools = call(2, "tools/list", json!({})).send().await.unwrap().text().await.unwrap();
-    assert!(tools.contains("generate_text") && tools.contains("list_local_models"), "{tools}");
-    let resources = call(3, "resources/list", json!({})).send().await.unwrap().text().await.unwrap();
-    assert!(resources.contains("dito://models"), "{resources}");
-    let generated = call(4, "tools/call", json!({ "name": "generate_text", "arguments": { "prompt": "hi" } }))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(generated.contains("generated"), "{generated}");
-    let listed = call(5, "tools/call", json!({ "name": "list_local_models", "arguments": {} }))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(listed.contains("spare-model"), "{listed}");
-    let read = call(6, "resources/read", json!({ "uri": "dito://models" })).send().await.unwrap().text().await.unwrap();
-    assert!(read.contains("spare-model"), "{read}");
-}
-
-#[tokio::test]
-async fn mcp_accepts_any_token_by_default_and_wants_the_token_when_that_is_switched_off() {
+async fn the_old_mcp_address_says_where_agents_connect_now() {
     let f = plain().await;
-    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-        "protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": { "name": "t", "version": "1" } } });
-    let anonymous = || {
-        f.client
-            .post(f.url("/mcp"))
-            .header("Accept", "application/json, text/event-stream")
-            .header("Content-Type", "application/json")
-            .body(init.to_string())
-    };
-    assert_eq!(anonymous().send().await.unwrap().status(), 200);
-    f.cfg.update(|c| c.local_api.mcp_any_token = false).unwrap();
-    assert_eq!(anonymous().send().await.unwrap().status(), 401);
-    assert_eq!(anonymous().bearer_auth(&f.token).send().await.unwrap().status(), 200);
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }).to_string();
+    let without_token = f.client.post(f.url("/mcp")).body(hello).send().await.unwrap();
+    assert_eq!(without_token.status(), 410);
+    let answer: Value = without_token.json().await.unwrap();
+    let message = answer["error"]["message"].as_str().unwrap();
+    let steps = ["claude mcp remove dito", "Agents", "connect this agent again"].map(|step| message.find(step));
+    assert!(steps[0].is_some() && steps.is_sorted(), "Claude Code takes no second entry named dito: {message}");
+    assert_eq!(f.get("/mcp").send().await.unwrap().status(), 410, "a client may open its stream first");
 }
 
 #[tokio::test]
 async fn the_connection_check_reports_what_a_client_would_meet() {
     let f = plain().await;
-    assert_eq!(check_connection(f.port, &f.token, Surface::Api).await, Ok(()));
-    assert_eq!(check_connection(f.port, &f.token, Surface::Mcp).await, Ok(()));
-    assert_eq!(check_connection(f.port, "wrong", Surface::Api).await, Err(CheckFailure::Unauthorized));
-    assert_eq!(check_connection(free_port(), &f.token, Surface::Api).await, Err(CheckFailure::Unreachable));
+    assert_eq!(check_connection(f.port, &f.token).await, Ok(()));
+    assert_eq!(check_connection(f.port, "wrong").await, Err(CheckFailure::Unauthorized));
+    assert_eq!(check_connection(free_port(), &f.token).await, Err(CheckFailure::Unreachable));
 }

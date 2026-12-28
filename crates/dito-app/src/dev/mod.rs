@@ -1,6 +1,8 @@
 pub mod demo_run;
 pub mod log_sink;
 #[cfg(feature = "mock")]
+pub mod mock_command;
+#[cfg(feature = "mock")]
 pub mod mock_router;
 #[cfg(feature = "mock")]
 pub mod mock_selection;

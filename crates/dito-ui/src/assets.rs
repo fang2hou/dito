@@ -69,7 +69,7 @@ mod tests {
     /// GPUI draws nothing for a missing icon and another face for a missing font, both without an error.
     #[test]
     fn the_kit_serves_its_icons_and_fonts() {
-        for icon in [crate::Ic::Check, crate::Ic::Cable, crate::Ic::ArrowThin] {
+        for icon in [crate::Ic::Check, crate::Ic::Cable, crate::Ic::Bot, crate::Ic::ArrowThin] {
             assert!(Assets.load(icon.path()).is_ok_and(|file| file.is_some()), "{icon:?}");
         }
         assert_eq!([outfit().len(), mplus_1p().len(), plex_sans_sc().len()], [4, 3, 3]);

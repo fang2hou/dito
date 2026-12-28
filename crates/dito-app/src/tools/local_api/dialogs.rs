@@ -1,5 +1,5 @@
 //! The two dialogs of the page: the service settings from the gear (`design:tools/local-api`, 23.06.3) and the
-//! reference of one endpoint, tool or resource (23.06.4).
+//! reference of one endpoint (23.06.4).
 
 use std::rc::Rc;
 
@@ -91,18 +91,7 @@ impl LocalApiPage {
             Tr::LocalApiApiAnyToken,
             Tr::LocalApiApiAnyTokenHint,
             cfg.local_api.api_any_token,
-            Rc::new({
-                let st = st.clone();
-                move |on, _, _| crate::services::save_config(&st, move |cfg| cfg.local_api.api_any_token = on)
-            }),
-        );
-        let mcp = self.switch_row(
-            c,
-            "local-api-mcp-any-token",
-            Tr::LocalApiMcpAnyToken,
-            Tr::LocalApiMcpAnyTokenHint,
-            cfg.local_api.mcp_any_token,
-            Rc::new(move |on, _, _| crate::services::save_config(&st, move |cfg| cfg.local_api.mcp_any_token = on)),
+            Rc::new(move |on, _, _| crate::services::save_config(&st, move |cfg| cfg.local_api.api_any_token = on)),
         );
         div()
             .w_full()
@@ -113,7 +102,6 @@ impl LocalApiPage {
             .child(token)
             .child(div().w_full().h(px(1.)).bg(p.border))
             .child(api)
-            .child(mcp)
     }
 
     fn switch_row(&self, c: &Ctx, id: &'static str, title: Tr, hint: Tr, on: bool, toggle: ui::ToggleCb) -> Div {
@@ -181,7 +169,7 @@ impl LocalApiPage {
                 true
             }),
         );
-        let leading = ui::method_label(&p, item.kind(), reference.kind.clone(), MethodSize::Title).into_any_element();
+        let leading = ui::method_label(&p, item.kind(), item.method(), MethodSize::Title).into_any_element();
         let header = ToolDialogHeader {
             width: 620.,
             title: SharedString::from(item.path()),
