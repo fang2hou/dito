@@ -7,6 +7,7 @@ use core_foundation::data::{CFData, CFDataRef};
 use core_foundation::string::CFStringRef;
 
 use dito_core::i18n::Lang;
+use objc2::MainThreadMarker;
 
 use crate::hotkey::Shortcut;
 
@@ -33,7 +34,8 @@ unsafe extern "C" {
 const KEY_ACTION_DISPLAY: u16 = 3;
 const NO_DEAD_KEYS: u32 = 1;
 
-fn current_layout_source() -> Option<CFType> {
+/// macOS ends the process when two threads ask at once, and an app may ask on its main thread only.
+fn current_layout_source(_: MainThreadMarker) -> Option<CFType> {
     let source = TISCopyCurrentKeyboardLayoutInputSource();
     // SAFETY: the Copy function returns a +1 retained input source or null; ownership passes to the wrapper.
     (!source.is_null()).then(|| unsafe { CFType::wrap_under_create_rule(source) })
@@ -69,13 +71,24 @@ fn translate(layout: &CFData, keycode: u16) -> Option<String> {
     (status == 0 && len > 0).then(|| String::from_utf16_lossy(&buf[..len]))
 }
 
-/// Call from the main thread only (the Text Input Sources API asserts on it).
+/// `None` on any other thread than the main one, such as the thread of a test.
 pub fn layout_char(keycode: u16) -> Option<String> {
-    let source = current_layout_source()?;
+    let source = current_layout_source(MainThreadMarker::new()?)?;
     let printed = translate(&layout_data(&source)?, keycode)?;
     (!printed.trim().is_empty() && !printed.chars().any(char::is_control)).then_some(printed)
 }
 
 pub fn label(shortcut: &Shortcut, lang: Lang) -> String {
     shortcut.label_with(lang, layout_char)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_main_thread_asks_macos_for_the_layout() {
+        let printed = std::thread::spawn(|| layout_char(0)).join().unwrap();
+        assert_eq!(printed, None);
+    }
 }
