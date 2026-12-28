@@ -31,6 +31,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("dev/shots/compare.rs", "*"),
     // List separator chosen per language in code (the ideographic comma, for Japanese and Chinese).
     ("ui/format.rs", "、"),
+    // The sign of an added line, as wide as the minus sign beside it.
+    ("hud/view/agent_card.rs", "＋"),
 ];
 
 fn src_dir() -> PathBuf {
