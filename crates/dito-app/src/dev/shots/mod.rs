@@ -15,6 +15,7 @@ mod onboarding;
 mod pages;
 mod readme_film;
 mod runner;
+mod speaker_names;
 mod startup;
 mod text_model_form;
 mod tile_row;

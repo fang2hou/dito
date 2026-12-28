@@ -427,7 +427,7 @@ prompts.sample_button = { ja = "試してみる", en = "Try it", zh = "试一试
 
 history.search = { ja = "履歴を検索", en = "Search history", zh = "搜索历史", zh_hant = "搜尋歷史記錄", ko = "기록 검색", mn = "Түүх хайх", fr = "Rechercher dans l'historique" }
 history.all = { ja = "すべて", en = "All", zh = "全部", zh_hant = "全部", ko = "전체", mn = "Бүгд", fr = "Tout" }
-history.today = { ja = "今日", en = "Today", zh = "今天", zh_hant = "今天", ko = "오늘", mn = "Өнөөдө르", fr = "Aujourd'hui" }
+history.today = { ja = "今日", en = "Today", zh = "今天", zh_hant = "今天", ko = "오늘", mn = "Өнөөдөр", fr = "Aujourd'hui" }
 history.yesterday = { ja = "昨日", en = "Yesterday", zh = "昨天", zh_hant = "昨天", ko = "어제", mn = "Өчигдөр", fr = "Hier" }
 history.this_week = { ja = "今週", en = "This week", zh = "本周", zh_hant = "本週", ko = "이번 주", mn = "Энэ долоо хоног", fr = "Cette semaine" }
 history.this_month = { ja = "今月", en = "This month", zh = "本月", zh_hant = "本月", ko = "이번 달", mn = "Энэ сар", fr = "Ce mois-ci" }
