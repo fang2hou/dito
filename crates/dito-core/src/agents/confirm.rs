@@ -444,7 +444,8 @@ mod tests {
         }
 
         async fn card(&mut self) -> Card {
-            self.card.wait_for(Option::is_some).await.unwrap().clone().unwrap()
+            let card = timeout(MAX_WAIT * 2, self.card.wait_for(Option::is_some)).await.expect("a card opens");
+            card.unwrap().clone().unwrap()
         }
 
         async fn answered(&mut self, changes: Vec<SettingChange>, allow: bool) -> Result<(), NotChanged> {
