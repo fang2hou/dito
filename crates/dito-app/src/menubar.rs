@@ -1,4 +1,7 @@
-//! The menu bar item (`design:hud/menu-bar`). It reports status and opens pages, and never changes settings.
+//! The menu bar item (`design:hud/menu-bar`). It reports status, opens pages, and pauses and stops a meeting recording.
+//! It never changes settings.
+
+mod recording;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -26,9 +29,6 @@ const ID_STATUS: &str = "status";
 const ID_UPDATE: &str = "update";
 const ID_SETTINGS: &str = "settings";
 const ID_QUIT: &str = "quit";
-
-/// Position directly above Settings (after status, today, sep, tools, history, wordbook, status_page, sep).
-const UPDATE_MENU_INDEX: usize = 8;
 
 /// Whether a local engine runs has no change signal, so it is read this often while one is configured.
 const ENGINE_POLL: Duration = Duration::from_secs(2);
@@ -66,7 +66,6 @@ struct Items {
 }
 
 struct Tray {
-    _icon: TrayIcon,
     menu: Menu,
     items: Items,
     update_visible: bool,
@@ -94,7 +93,7 @@ fn tools_accelerator(id: &str) -> Option<Accelerator> {
     accel(&shortcut.id())
 }
 
-fn build() -> Tray {
+fn build_menu() -> Tray {
     let menu = Menu::new();
     let status = MenuItem::new("…", false, None);
     let today = MenuItem::new("…", false, None);
@@ -123,12 +122,6 @@ fn build() -> Tray {
         &quit,
     ])
     .expect("menu");
-    let icon = TrayIconBuilder::new()
-        .with_menu(Box::new(menu.clone()))
-        .with_icon_templated(tray_glyph())
-        .with_tooltip("Dito")
-        .build()
-        .expect("tray icon");
     let items = Items {
         status: Label::new(status),
         today: Label::new(today),
@@ -140,7 +133,21 @@ fn build() -> Tray {
         settings: Label::new(settings),
         quit: Label::new(quit),
     };
-    Tray { _icon: icon, menu, items, update_visible: false, tools_accelerator }
+    Tray { menu, items, update_visible: false, tools_accelerator }
+}
+
+fn build_icon(menu: &Menu) -> TrayIcon {
+    TrayIconBuilder::new()
+        .with_menu(Box::new(menu.clone()))
+        .with_icon_templated(tray_glyph())
+        .with_tooltip("Dito")
+        .build()
+        .expect("tray icon")
+}
+
+/// The update item stands directly above Settings, wherever the recording group has moved that.
+fn update_position(menu: &Menu) -> usize {
+    menu.items().iter().position(|item| item.id() == ID_SETTINGS).expect("menu")
 }
 
 /// `chars` is the count of the day, `None` until the store has answered once.
@@ -171,7 +178,7 @@ fn refresh(tray: &mut Tray, cfg: &Config, health: &Health, chars: Option<u64>, a
     match available_version {
         Some(version) => {
             tray.items.update.set(fmt::menubar_update_available(lang, version));
-            if !tray.update_visible && tray.menu.insert(&tray.items.update.item, UPDATE_MENU_INDEX).is_ok() {
+            if !tray.update_visible && tray.menu.insert(&tray.items.update.item, update_position(&tray.menu)).is_ok() {
                 tray.update_visible = true;
             }
         }
@@ -231,7 +238,8 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
     // The toolkit settles on its own channel at the first event it sends without a handler, so the handlers go in
     // before the icon exists.
     forward_tray_events(tx.clone());
-    let mut tray = build();
+    let mut tray = build_menu();
+    recording::run(st.clone(), build_icon(&tray.menu), tray.menu.clone(), cx);
     announce_new_days(tx, cx);
     let mut config = st.cfg.subscribe();
     let mut hud = st.dictation.hud();
@@ -268,6 +276,9 @@ pub fn run(st: Arc<AppState>, cx: &mut App) {
                             ID_UPDATE => st2.updater.open_updater(),
                             ID_SETTINGS => settings::open(st2, Page::General, cx),
                             ID_QUIT => cx.quit(),
+                            recording::ID_OPEN => crate::tools::open_recording(st2, cx),
+                            recording::ID_PAUSE => st2.transcription.toggle_pause(),
+                            recording::ID_STOP => st2.transcription.stop(),
                             _ => {}
                         });
                     }

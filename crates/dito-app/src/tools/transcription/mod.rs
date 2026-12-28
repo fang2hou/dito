@@ -811,3 +811,50 @@ impl TranscriptionPage {
         ))
     }
 }
+
+#[cfg(all(test, feature = "screenshots"))]
+mod recording_tests {
+    use dito_core::store::Sources;
+    use dito_core::transcription::{SessionState, TranscriptionStatus};
+
+    use super::View;
+    use crate::app_shell::NavHost as _;
+    use crate::dev::test_app::TestApp;
+    use crate::tools::{self, ToolsPage};
+
+    #[test]
+    fn the_menu_bar_leads_from_another_tool_to_the_meeting_being_recorded() {
+        let mut app = TestApp::new();
+        let st = app.st.clone();
+        let id = st.store.create_transcript(crate::timefmt::now(), Sources::default()).unwrap();
+        let state = SessionState::Recording {
+            id,
+            started_ts: crate::timefmt::now(),
+            sources: Sources::default(),
+            recorded_ms: 0,
+            segment_start: None,
+        };
+        app.cx.update(|cx| tools::open(st.clone(), cx));
+        let (window, view) = app.cx.update(|cx| tools::handle(cx)).unwrap();
+        window
+            .update(&mut app.cx, |_, window, cx| {
+                view.update(cx, |tools, cx| {
+                    let status = TranscriptionStatus { state, ..TranscriptionStatus::default() };
+                    tools.sync_transcription(status, window, cx);
+                    tools.transcription().update(cx, |page, cx| page.close_detail(cx));
+                    tools.show_chat(cx);
+                });
+            })
+            .unwrap();
+
+        app.cx.update(|cx| tools::open_recording(st, cx));
+
+        app.cx.update(|cx| {
+            let tools = view.read(cx);
+            assert!(tools.nav_page() == ToolsPage::Transcription);
+            let page = tools.transcription().read(cx);
+            assert!(page.view == View::Detail);
+            assert_eq!(page.open.as_ref().map(|open| open.summary.id), Some(id));
+        });
+    }
+}

@@ -105,10 +105,7 @@ impl Tools {
         let chat = cx.new(|cx| ChatPage::new(st.clone(), window, cx));
         // The pages hold no handles to each other: what one asks of the other goes through this window.
         cx.subscribe_in(&chat, window, |this: &mut Self, _, event: &ChatEvent, window, cx| match event {
-            ChatEvent::ReturnToRecording => {
-                this.select_page(ToolsPage::Transcription, cx);
-                this.transcription.update(cx, |page, cx| page.show_active_recording(window, cx));
-            }
+            ChatEvent::ReturnToRecording => this.show_recording(window, cx),
         })
         .detach();
         cx.subscribe(&transcription, |this: &mut Self, _, event: &TranscriptionEvent, cx| match event {
@@ -135,6 +132,11 @@ impl Tools {
     #[cfg(feature = "screenshots")]
     pub(crate) fn transcription(&self) -> &Entity<TranscriptionPage> {
         &self.transcription
+    }
+
+    pub(super) fn show_recording(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_page(ToolsPage::Transcription, cx);
+        self.transcription.update(cx, |page, cx| page.show_active_recording(window, cx));
     }
 
     /// The window is being opened or brought forward: read the session's latest list into the page.
