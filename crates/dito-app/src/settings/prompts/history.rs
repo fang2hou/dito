@@ -66,6 +66,13 @@ impl History {
         self.cursor = self.entries.len() - 1;
     }
 
+    /// A step of its own, whatever was typed before.
+    pub fn replace(&mut self, value: Snapshot) {
+        self.checkpoint(true);
+        self.change(value);
+        self.checkpoint(true);
+    }
+
     pub fn undo(&mut self) -> Option<Snapshot> {
         self.checkpoint(true);
         if self.cursor == 0 {

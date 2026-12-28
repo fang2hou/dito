@@ -1,11 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dito_core::i18n::{Lang, Tr};
-use dito_core::prompts::{AppTarget, BUILTIN_APP_RULES, Prompts};
+use dito_core::prompts::{AppRules, AppTarget, BUILTIN_APP_RULES, PromptId, Prompts};
 use dito_platform::system::{InstalledApplication, installed_application};
 
+mod agent_change;
 mod application_ui;
 mod history;
 use history::{Editor, History, Snapshot};
@@ -36,12 +37,16 @@ pub struct PromptsPage {
     try_out: Entity<TextareaState>,
     placeholder_lang: Lang,
     try_state: Try,
-    histories: HashMap<(Lang, Option<AppTarget>), History>,
+    histories: HashMap<PromptId, History>,
     save_revision: u64,
     save_error: Option<String>,
     group_started: [Option<Instant>; 2],
     preview_revision: u64,
     drafts: Prompts,
+    /// With text the user has changed here and Dito has not saved. Every other text follows the configuration.
+    edited: HashSet<PromptId>,
+    /// The user's own text of this one could not be brought back or let go.
+    undo_failed: Option<PromptId>,
     apps: Vec<AppChoice>,
     menu_open: bool,
     copy_menu_open: bool,
@@ -102,6 +107,11 @@ impl PromptsPage {
             async {}
         })
         .detach();
+        cx.on_release(|this, _| {
+            this.write_edits();
+            this.st.confirmations.set_edited_prompts(HashSet::new());
+        })
+        .detach();
         cx.subscribe_in(&try_in, window, |this: &mut Self, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Change) {
                 this.preview_revision += 1;
@@ -128,6 +138,8 @@ impl PromptsPage {
             placeholder_lang: ui_lang,
             try_state: Try::Idle,
             drafts: cfg.prompts.clone(),
+            edited: HashSet::new(),
+            undo_failed: None,
             apps: app_choices(&cfg.prompts),
             histories: HashMap::new(),
             save_revision: 0,
@@ -153,8 +165,8 @@ impl PromptsPage {
         page
     }
 
-    fn history_key(&self, editor: Editor) -> (Lang, Option<AppTarget>) {
-        (self.lang, (editor == Editor::Application).then(|| self.target.clone()))
+    fn prompt(&self, editor: Editor) -> PromptId {
+        PromptId { language: self.lang, target: (editor == Editor::Application).then(|| self.target.clone()) }
     }
 
     fn snapshot(&self, editor: Editor) -> Snapshot {
@@ -167,7 +179,7 @@ impl PromptsPage {
 
     fn ensure_histories(&mut self) {
         for editor in [Editor::Common, Editor::Application] {
-            let key = self.history_key(editor);
+            let key = self.prompt(editor);
             let initial = self.snapshot(editor);
             self.histories.entry(key).or_insert_with(|| History::new(initial));
         }
@@ -183,7 +195,8 @@ impl PromptsPage {
                 prompt.samples = self.samples.iter().map(|s| s.state.read(cx).value().to_string()).collect();
             }
         }
-        let key = self.history_key(editor);
+        let key = self.prompt(editor);
+        self.edited.insert(key.clone());
         let snapshot = self.snapshot(editor);
         self.histories.get_mut(&key).expect("active editor history").change(snapshot);
         let slot = editor as usize;
@@ -227,25 +240,27 @@ impl PromptsPage {
     }
 
     fn close_group(&mut self, editor: Editor, cx: &mut Context<Self>) {
-        let key = self.history_key(editor);
+        let key = self.prompt(editor);
         if let Some(history) = self.histories.get_mut(&key) {
             history.checkpoint(false);
         }
         self.group_started[editor as usize] = None;
-        let saved = self.st.cfg.get();
-        let dirty = match editor {
-            Editor::Common => self.drafts.set(self.lang).base != saved.prompts.set(self.lang).base,
-            Editor::Application => {
-                self.drafts.set(self.lang).app_rules(&self.target)
-                    != saved.prompts.set(self.lang).app_rules(&self.target)
-            }
-        };
-        if dirty {
+        if self.edited.contains(&key) {
             self.save(cx);
         }
     }
 
     fn apply_snapshot(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = match snapshot {
+            Snapshot::Common(_) => Editor::Common,
+            Snapshot::Application(_) => Editor::Application,
+        };
+        self.edited.insert(self.prompt(editor));
+        self.show(snapshot, window, cx);
+        self.schedule_save(cx);
+    }
+
+    fn show(&mut self, snapshot: Snapshot, window: &mut Window, cx: &mut Context<Self>) {
         match snapshot {
             Snapshot::Common(value) => {
                 self.drafts.set_mut(self.lang).base = value.clone();
@@ -283,11 +298,10 @@ impl PromptsPage {
         }
         self.preview_revision += 1;
         self.try_state = Try::Idle;
-        self.schedule_save(cx);
     }
 
     fn undo(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.history_key(editor);
+        let key = self.prompt(editor);
         if let Some(snapshot) = self.histories.get_mut(&key).and_then(History::undo) {
             self.apply_snapshot(snapshot, window, cx);
         }
@@ -295,7 +309,7 @@ impl PromptsPage {
     }
 
     fn redo(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.history_key(editor);
+        let key = self.prompt(editor);
         if let Some(snapshot) = self.histories.get_mut(&key).and_then(History::redo) {
             self.apply_snapshot(snapshot, window, cx);
         }
@@ -303,15 +317,12 @@ impl PromptsPage {
     }
 
     fn restore(&mut self, editor: Editor, window: &mut Window, cx: &mut Context<Self>) {
-        let key = self.history_key(editor);
+        let key = self.prompt(editor);
         let snapshot = match editor {
             Editor::Common => Snapshot::Common(Prompts::default().set(self.lang).base.clone()),
             Editor::Application => Snapshot::Application(self.drafts.default_app_rules(self.lang, &self.target)),
         };
-        let history = self.histories.get_mut(&key).unwrap();
-        history.checkpoint(true);
-        history.change(snapshot.clone());
-        history.checkpoint(true);
+        self.histories.get_mut(&key).unwrap().replace(snapshot.clone());
         self.apply_snapshot(snapshot, window, cx);
         self.dialog = None;
         self.save(cx);
@@ -341,11 +352,7 @@ impl PromptsPage {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let prompts = self.drafts.clone();
-        self.save_error = self.st.cfg.update(|config| config.prompts = prompts).err().map(|error| {
-            tracing::warn!("could not save prompt drafts: {error}");
-            error.to_string()
-        });
+        self.write_edits();
         cx.notify();
     }
 
@@ -451,6 +458,7 @@ impl Render for PromptsPage {
         // Own scope: after a page switch the controls mount statically instead of sliding to values remembered from an
         // earlier visit.
         self.sync_result_placeholder(window, cx);
+        self.follow_configuration(window, cx);
         ui::render_with_scope(self.motion.handle(), || self.view(window, cx))
     }
 }
@@ -631,7 +639,7 @@ impl PromptsPage {
             "reset" => self.open_dialog(Dialog::Reset(Editor::Common), window, cx),
             "reset-app" => self.open_dialog(Dialog::Reset(Editor::Application), window, cx),
             "history" => {
-                let key = self.history_key(Editor::Application);
+                let key = self.prompt(Editor::Application);
                 self.histories.get_mut(&key).unwrap().checkpoint(true);
                 let initial = self.snapshot(Editor::Application);
                 self.instruction.update(cx, |state, cx| {

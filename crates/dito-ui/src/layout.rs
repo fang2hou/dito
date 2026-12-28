@@ -196,7 +196,26 @@ pub fn drag_area(id: impl Into<ElementId>) -> Stateful<Div> {
 
 /// An underlined accent link that opens something outside the window, as in `design:settings/about`.
 pub fn text_link(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedString>, on_click: Cb) -> Stateful<Div> {
-    let label: SharedString = label.into();
+    link(id, p, label.into(), [13., 20.], on_click)
+}
+
+/// The same beside a line of small text, where it acts on the page itself.
+pub fn small_text_link(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    label: impl Into<SharedString>,
+    on_click: Cb,
+) -> Stateful<Div> {
+    link(id, p, label.into(), [12., 18.], on_click)
+}
+
+fn link(
+    id: impl Into<ElementId>,
+    p: &Palette,
+    label: SharedString,
+    [size, line_height]: [f32; 2],
+    on_click: Cb,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -204,5 +223,5 @@ pub fn text_link(id: impl Into<ElementId>, p: &Palette, label: impl Into<SharedS
         .role(Role::Link)
         .aria_label(label.clone())
         .on_click(click_cb(on_click))
-        .child(text(label, 13., FontWeight::MEDIUM, p.accent_text).line_height(px(20.)).underline())
+        .child(text(label, size, FontWeight::MEDIUM, p.accent_text).line_height(px(line_height)).underline())
 }
