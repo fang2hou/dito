@@ -2726,6 +2726,12 @@ fn context_rig(asr: MockTranscriber, contexts: Vec<Option<Surrounding>>) -> (Rig
     (rig(asr, spy.clone(), options), spy)
 }
 
+/// Reads run on the blocking pool in any order and take the texts of the rig in the order they run, so a test with
+/// several of them lets each one take its text before the next one starts.
+async fn reads_started(r: &Rig, count: usize) {
+    wait_until(|| r.cursor_reads.load(Ordering::SeqCst) == count).await;
+}
+
 fn polish_turns(spy: &SpyTextModel) -> Vec<String> {
     spy.seen.lock().unwrap().iter().map(|(_, user)| user.clone()).collect()
 }
@@ -2753,10 +2759,12 @@ async fn a_cancelled_or_handed_over_recording_drops_its_cursor_context() {
     let (r, spy) = context_rig(MockTranscriber::new("see you at noon"), contexts);
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    reads_started(&r, 1).await;
     r.h.send(Command::Cancel);
     wait_for(&r.h, |s| *s == HudState::Hidden).await;
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    reads_started(&r, 2).await;
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| *s == HudState::Inserted).await;
     let turns = polish_turns(&spy);
@@ -2766,10 +2774,12 @@ async fn a_cancelled_or_handed_over_recording_drops_its_cursor_context() {
     // Into a command and back: the read of the first dictation is dropped and the second one reads again.
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| matches!(s, HudState::Listening { .. })).await;
+    reads_started(&r, 3).await;
     r.h.send(Command::KeyToCommand);
     wait_for_run_kind(&r, RunKind::Command).await;
     r.h.send(Command::CommandToKey);
     wait_for_run_kind(&r, RunKind::Dictation).await;
+    reads_started(&r, 4).await;
     r.h.send(Command::KeyDown);
     wait_for(&r.h, |s| *s == HudState::Inserted).await;
     let turns = polish_turns(&spy);
