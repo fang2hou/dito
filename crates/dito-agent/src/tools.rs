@@ -83,7 +83,8 @@ impl AgentTool {
             Self::ChangeSettings => Spec {
                 name: "change_settings",
                 description: "Changes up to three settings of Dito, all of them or none, and answers with the old \
-                              and the new values. Change only what the user asked for.",
+                              and the new values. For a value the user has to confirm, Dito asks them, and the \
+                              answer takes up to 55 seconds. Change only what the user asked for.",
                 right: Some(Right::ChangeSettingsAndPrompts),
                 read_only: false,
                 input: json!({

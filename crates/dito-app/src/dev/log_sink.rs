@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use dito_core::agents::ScreenLock;
 use dito_core::config::InsertMethod;
 use dito_core::controller::{CorrectionSource, Delivery, InsertedSpan, Sink};
 use dito_core::i18n::Lang;
@@ -42,6 +43,15 @@ impl Linguist for NoCorrections {
     }
 
     fn is_dictionary_word(&self, _: &str) -> bool {
+        false
+    }
+}
+
+/// Goes with `--mock`: an automated run shows confirmation cards on a locked Mac too.
+pub struct UnlockedScreen;
+
+impl ScreenLock for UnlockedScreen {
+    fn locked(&self) -> bool {
         false
     }
 }

@@ -78,6 +78,7 @@ const GROUPS: &[ShotGroup] = &[
     opt_in("hudtooltip", |st, dir, cx| Box::pin(hud::hud_tooltip_shots(st, dir, cx))),
     opt_in("hudlive", |st, dir, cx| Box::pin(hud::hud_live_shots(st, dir, cx))),
     opt_in("hudcommand", |st, dir, cx| Box::pin(hud::hud_command_live_shots(st, dir, cx))),
+    opt_in("agentconfirm", |st, dir, cx| Box::pin(super::agent_confirm::run(st, dir, cx))),
     opt_in("hudchord", |st, dir, cx| Box::pin(hud::hud_chord_live_shots(st, dir, cx))),
     opt_in("demolive", |_, dir, cx| Box::pin(demo::demo_live_shots(dir, cx))),
     opt_in("appearance", |st, dir, cx| Box::pin(pages::appearance_hover_shots(st, dir, cx))),

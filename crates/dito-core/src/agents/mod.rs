@@ -2,7 +2,9 @@
 //! command. It follows `ConfigStore` as the Local API does, and asks for the rights at every call.
 
 mod access;
+mod confirm;
 mod connection;
+mod consequence;
 mod generate;
 mod history;
 mod meetings;
@@ -24,6 +26,8 @@ use tokio_util::sync::CancellationToken;
 
 use access::AccessList;
 pub use access::{Access, Action, Outcome, shown_text};
+pub use confirm::{ANSWER_TIME, Card, Confirmations, NotChanged, Phase, Request, ScreenLock};
+pub use consequence::Consequence;
 use server::AgentServer;
 pub use settings::{Setting, SettingChange};
 pub use socket::ClaimError;
@@ -53,6 +57,7 @@ pub struct Deps {
     pub transcription: watch::Receiver<TranscriptionStatus>,
     pub local: Arc<dyn LocalBackend>,
     pub permissions: Arc<dyn PermissionStates>,
+    pub confirmations: Arc<Confirmations>,
     pub store: Arc<Store>,
     pub models: Arc<dyn Backend>,
     pub installed: Arc<dyn InstalledModels>,
