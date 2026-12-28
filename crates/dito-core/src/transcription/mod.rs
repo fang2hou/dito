@@ -6,6 +6,7 @@
 mod context;
 mod energy_vad;
 mod engines;
+mod gate;
 mod live;
 mod paragraphs;
 mod prompt;
@@ -17,6 +18,7 @@ mod wordbook;
 pub(crate) use context::BLOCK_GAP;
 pub use context::{ActiveRecording, MeetingContext, RecordingPhase, SpeakerNames, Utterance};
 pub use energy_vad::EnergyDetectors;
+pub use gate::{Readiness, RecordingGate, RecordingNeeds};
 pub use live::LiveText;
 pub use paragraphs::{PARAGRAPH_GAP_MS, PARAGRAPH_MAX_CHARS, PARAGRAPH_MIN_CHARS};
 pub use session::{SessionState, TranscriptionDeps, TranscriptionHandle, TranscriptionStatus, spawn};

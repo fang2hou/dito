@@ -1,8 +1,9 @@
 //! The pre-flight gate: while a permission or the speech detector is missing, the page shows what a session needs
 //! and the one action that gets it.
 
+use dito_agent::Permission as Answer;
 use dito_core::i18n::Tr;
-use dito_platform::{Permission, Status, permissions};
+use dito_platform::{Permission, permissions};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -27,27 +28,35 @@ pub(super) fn view(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<Transcrip
         .child(text(c.t(Tr::NavTranscription), 24., FontWeight::BOLD, p.text))
         .child(lead);
 
+    let needs = page.readiness;
     let rows = vec![
-        row(p, page.mic_ready(), Ic::Mic, c.t(Tr::GeneralMicrophone), c.t(Tr::TranscriptionReadinessMic), {
-            match page.perms.microphone {
-                Status::Granted => pill(p, c.t(Tr::StatusAllowed)),
-                Status::NotDetermined => allow_button("readiness-allow-mic", c, cx, Permission::Microphone),
-                Status::Denied => settings_button("readiness-settings-mic", c, cx, Permission::Microphone),
-            }
-        }),
         row(
             p,
-            page.system_audio_ready(),
+            needs.microphone == Answer::Granted,
+            Ic::Mic,
+            c.t(Tr::GeneralMicrophone),
+            c.t(Tr::TranscriptionReadinessMic),
+            {
+                match needs.microphone {
+                    Answer::Granted => pill(p, c.t(Tr::StatusAllowed)),
+                    Answer::NotDetermined => allow_button("readiness-allow-mic", c, cx, Permission::Microphone),
+                    Answer::Denied => settings_button("readiness-settings-mic", c, cx, Permission::Microphone),
+                }
+            },
+        ),
+        row(
+            p,
+            needs.system_audio == Answer::Granted,
             Ic::Headphones,
             c.t(Tr::StatusSystemAudio),
             c.t(Tr::TranscriptionReadinessSystemAudio),
             {
-                match page.perms.system_audio {
-                    Status::Granted => pill(p, c.t(Tr::StatusAllowed)),
-                    Status::NotDetermined => {
+                match needs.system_audio {
+                    Answer::Granted => pill(p, c.t(Tr::StatusAllowed)),
+                    Answer::NotDetermined => {
                         allow_button("readiness-allow-system-audio", c, cx, Permission::SystemAudio)
                     }
-                    Status::Denied => {
+                    Answer::Denied => {
                         settings_button("readiness-settings-system-audio", c, cx, Permission::SystemAudio)
                     }
                 }
@@ -55,11 +64,11 @@ pub(super) fn view(page: &TranscriptionPage, c: &Ctx, cx: &mut Context<Transcrip
         ),
         row(
             p,
-            page.vad_ready(),
+            needs.voice_detector,
             Ic::Cpu,
             c.t(Tr::TranscriptionReadinessVadTitle),
             c.t(Tr::TranscriptionReadinessVad),
-            if page.vad_ready() {
+            if needs.voice_detector {
                 pill(p, c.t(Tr::ModelsDownloaded))
             } else {
                 ui::button(

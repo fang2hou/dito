@@ -15,11 +15,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dito_agent::Permission as Answer;
 use dito_core::i18n::Tr;
 use dito_core::store::{ParagraphState, Sources, Speaker, Transcript, TranscriptParagraph, TranscriptSummary};
-use dito_core::transcription::{SessionState, TranscriptionStatus};
-use dito_local::SILERO_VAD;
-use dito_platform::{Permission, Status, permissions};
+use dito_core::transcription::{Readiness, SessionState, TranscriptionStatus};
+use dito_platform::{Permission, permissions};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 
@@ -66,26 +66,6 @@ pub(super) struct OpenTranscript {
     paragraphs: Vec<ParagraphView>,
 }
 
-/// The permissions a session needs, polled while the gate is visible: macOS changes them outside the app.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Perms {
-    microphone: Status,
-    system_audio: Status,
-}
-
-impl Perms {
-    fn read() -> Self {
-        Self {
-            microphone: permissions::status(Permission::Microphone),
-            system_audio: permissions::status(Permission::SystemAudio),
-        }
-    }
-
-    fn ready(self) -> bool {
-        self.microphone == Status::Granted && self.system_audio == Status::Granted
-    }
-}
-
 pub(crate) use self::notes::TranscriptionEvent;
 
 pub struct TranscriptionPage {
@@ -98,7 +78,8 @@ pub struct TranscriptionPage {
     delete_armed: bool,
     /// The runtime error the user closed; a different one shows again.
     dismissed: Option<String>,
-    perms: Perms,
+    /// Polled while the gate is visible: macOS changes the permissions outside the app.
+    readiness: Readiness,
     /// Only a visible page polls the permissions and keeps its live words moving.
     active: bool,
     born: Instant,
@@ -166,7 +147,11 @@ impl TranscriptionPage {
         let mut models = st.models.subscribe();
         cx.spawn(async move |this, cx| {
             while models.changed().await.is_ok() {
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let alive = this.update(cx, |page, cx| {
+                    page.readiness.voice_detector = page.st.recording.voice_detector();
+                    cx.notify();
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -180,9 +165,9 @@ impl TranscriptionPage {
                     if !page.active {
                         return;
                     }
-                    let perms = Perms::read();
-                    if perms != page.perms {
-                        page.perms = perms;
+                    let readiness = page.st.recording.readiness();
+                    if readiness != page.readiness {
+                        page.readiness = readiness;
                         cx.notify();
                     }
                 });
@@ -205,6 +190,7 @@ impl TranscriptionPage {
             }
         });
         let status = st.transcription.status();
+        let readiness = st.recording.readiness();
         let lang = st.cfg.get().general.lang();
         let instruction = st.cfg.get().transcription.title_instruction().to_owned();
         let placeholder = lang.tr(Tr::TranscriptionNotesAskPlaceholder).to_owned();
@@ -217,7 +203,7 @@ impl TranscriptionPage {
             view: View::List,
             delete_armed: false,
             dismissed: None,
-            perms: Perms::read(),
+            readiness,
             active: false,
             born: Instant::now(),
             sweep: None,
@@ -249,7 +235,7 @@ impl TranscriptionPage {
         self.sync_notes(cx);
         if active {
             if !was {
-                self.perms = Perms::read();
+                self.readiness = self.st.recording.readiness();
             }
             self.reload_list();
             cx.notify();
@@ -563,28 +549,17 @@ impl TranscriptionPage {
 
     fn begin(&mut self, resume: Option<i64>, cx: &mut Context<Self>) {
         self.dismissed = None;
-        self.perms = Perms::read();
-        if !self.perms.ready() {
-            tracing::warn!(?self.perms, "start held: permissions not ready");
-            if self.perms.microphone == Status::NotDetermined {
-                permissions::request(Permission::Microphone);
-            }
-            if self.perms.system_audio == Status::NotDetermined {
-                permissions::request(Permission::SystemAudio);
-            }
-            cx.notify();
-            return;
-        }
-        if !self.vad_ready() {
-            tracing::warn!("start held: silero vad not installed");
-            cx.notify();
-            return;
-        }
         let sources = self.st.cfg.get().transcription.sources();
-        match resume {
-            Some(id) => self.st.transcription.resume(id, sources),
-            None => self.st.transcription.start(sources),
+        let Err(readiness) = self.st.recording.start(resume, sources) else { return };
+        tracing::warn!(?readiness, "start held: something a recording needs is missing");
+        self.readiness = readiness;
+        if readiness.microphone == Answer::NotDetermined {
+            permissions::request(Permission::Microphone);
         }
+        if readiness.system_audio == Answer::NotDetermined {
+            permissions::request(Permission::SystemAudio);
+        }
+        cx.notify();
     }
 
     /// The open transcript may take another session now: the page is idle on its detail and its last session
@@ -654,27 +629,13 @@ impl TranscriptionPage {
         }
     }
 
-    fn mic_ready(&self) -> bool {
-        self.perms.microphone == Status::Granted
-    }
-
-    fn system_audio_ready(&self) -> bool {
-        self.perms.system_audio == Status::Granted
-    }
-
-    /// Under a build without the local runtimes the detector is not part of the path, so it never blocks a start.
-    fn vad_ready(&self) -> bool {
-        !cfg!(feature = "runtimes") || self.st.models.is_installed(SILERO_VAD)
-    }
-
     /// A running session is never hidden behind the gate, even if a permission is revoked mid-session.
     fn gate_visible(&self) -> bool {
         #[cfg(feature = "screenshots")]
         if self.assume_ready {
             return false;
         }
-        matches!(self.status.state, SessionState::Idle)
-            && (!self.mic_ready() || !self.system_audio_ready() || !self.vad_ready())
+        matches!(self.status.state, SessionState::Idle) && !self.readiness.ready()
     }
 
     /// Starts or stops the timer that redraws the sweep.
