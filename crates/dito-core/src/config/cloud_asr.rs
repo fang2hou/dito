@@ -108,6 +108,12 @@ impl CloudAsrConfigurations {
             .map(|configuration| &mut configuration.config)
     }
 
+    /// The selected configuration as its model, or as its name while it has none. Empty when nothing is selected.
+    pub fn active_model(&self) -> &str {
+        let model = self.active().and_then(|active| active.config["connection"]["model"].as_str());
+        model.filter(|model| !model.is_empty()).or(self.active_name()).unwrap_or_default()
+    }
+
     pub fn active_name(&self) -> Option<&str> {
         self.active().map(|configuration| configuration.name.as_str())
     }

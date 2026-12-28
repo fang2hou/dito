@@ -125,6 +125,8 @@ pub(super) fn action_text(lang: Lang, access: &Access) -> String {
         Action::ChangePrompt(prompt) | Action::UndoPromptChange(prompt) => {
             (Tr::AgentsDidChangeSetting, prompt.iter().map(|prompt| ui::prompt_name(lang, prompt)).collect())
         }
+        Action::StartRecording => (Tr::AgentsDidStartRecording, Vec::new()),
+        Action::StopRecording => (Tr::AgentsDidStopRecording, Vec::new()),
     };
     if details.is_empty() {
         return lang.tr(label).to_owned();

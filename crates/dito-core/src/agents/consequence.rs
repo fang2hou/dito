@@ -9,6 +9,9 @@ use crate::i18n::{Lang, Tr, fmt};
 /// A place the user's content goes to, or a check that is dropped. One line on the card each.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Consequence {
+    SendsAudio {
+        host: String,
+    },
     SendsText {
         host: String,
     },
@@ -33,24 +36,32 @@ pub enum Consequence {
     ReadsBack,
     DropsReplaceCheck,
     DropsUpdateCheck,
+    /// The user has to ask the others in a meeting first.
+    RecordsOthers,
 }
 
 impl Consequence {
     /// The server that gets the user's content.
     pub fn host(&self) -> Option<&str> {
         match self {
-            Self::SendsText { host }
+            Self::SendsAudio { host }
+            | Self::SendsText { host }
             | Self::SendsTextAndCursorText { host }
             | Self::SendsCursorText { host }
             | Self::SendsWords { host }
             | Self::SendsMeetings { host }
             | Self::SendsMeetingOpening { host } => Some(host),
-            Self::PassesClipboard | Self::ReadsBack | Self::DropsReplaceCheck | Self::DropsUpdateCheck => None,
+            Self::PassesClipboard
+            | Self::ReadsBack
+            | Self::DropsReplaceCheck
+            | Self::DropsUpdateCheck
+            | Self::RecordsOthers => None,
         }
     }
 
     pub fn text(&self, lang: Lang) -> String {
         match self {
+            Self::SendsAudio { host } => fmt::agent_confirm_sends_audio(lang, host),
             Self::SendsText { host } => fmt::agent_confirm_sends_text(lang, host),
             Self::SendsTextAndCursorText { host } => fmt::agent_confirm_sends_text_and_cursor_text(lang, host),
             Self::SendsCursorText { host } => fmt::agent_confirm_sends_cursor_text(lang, host),
@@ -61,6 +72,7 @@ impl Consequence {
             Self::ReadsBack => lang.tr(Tr::AgentConfirmReadsBack).to_owned(),
             Self::DropsReplaceCheck => lang.tr(Tr::AgentConfirmDropsReplaceCheck).to_owned(),
             Self::DropsUpdateCheck => lang.tr(Tr::AgentConfirmDropsUpdateCheck).to_owned(),
+            Self::RecordsOthers => lang.tr(Tr::AgentConfirmOthersRecorded).to_owned(),
         }
     }
 }
@@ -108,20 +120,35 @@ pub(super) fn consequences(before: &Config, after: &Config) -> Vec<Consequence> 
 
 /// The name of a configuration without a usable address stands in for its server, and the word for the cloud when the
 /// selected configuration is gone.
-fn text_model_host(cfg: &Config) -> String {
+pub(super) fn text_model_host(cfg: &Config) -> String {
     let host = cfg.text_model.active_text().and_then(|active| match &active.target {
         CloudTextTarget::Bedrock { region, .. } => {
             Some(region.trim()).filter(|region| !region.is_empty()).map(bedrock_host)
         }
         CloudTextTarget::Azure { endpoint: address, .. } | CloudTextTarget::Compat { base_url: address, .. } => {
-            Url::parse(address.trim()).ok()?.host_str().map(str::to_owned)
+            host_of(address)
         }
     });
+    let lang = cfg.general.lang();
     host.unwrap_or_else(|| {
-        let lang = cfg.general.lang();
-        let name = cfg.text_model.text_configurations(lang).active().map(|active| active.name.trim().to_owned());
-        name.filter(|name| !name.is_empty()).unwrap_or_else(|| lang.tr(Tr::ModelsProvider).to_owned())
+        stand_in(lang, cfg.text_model.text_configurations(lang).active().map(|active| active.name.as_str()))
     })
+}
+
+/// As [`text_model_host`].
+pub(super) fn speech_model_host(cfg: &Config) -> String {
+    let configurations = cfg.asr.speech_configurations();
+    let address = configurations.active().and_then(|active| active.config["connection"]["base_url"].as_str());
+    address.and_then(host_of).unwrap_or_else(|| stand_in(cfg.general.lang(), configurations.active_name()))
+}
+
+fn host_of(address: &str) -> Option<String> {
+    Url::parse(address.trim()).ok()?.host_str().map(str::to_owned)
+}
+
+fn stand_in(lang: Lang, name: Option<&str>) -> String {
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
+    name.unwrap_or_else(|| lang.tr(Tr::ModelsProvider)).to_owned()
 }
 
 fn bedrock_host(region: &str) -> String {

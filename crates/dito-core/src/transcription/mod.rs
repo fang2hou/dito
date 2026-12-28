@@ -12,6 +12,8 @@ mod paragraphs;
 mod prompt;
 mod recognizer;
 mod session;
+#[cfg(test)]
+pub(crate) mod silent_session;
 mod source;
 mod wordbook;
 
@@ -21,7 +23,9 @@ pub use energy_vad::EnergyDetectors;
 pub use gate::{Readiness, RecordingGate, RecordingNeeds};
 pub use live::LiveText;
 pub use paragraphs::{PARAGRAPH_GAP_MS, PARAGRAPH_MAX_CHARS, PARAGRAPH_MIN_CHARS};
-pub use session::{SessionState, TranscriptionDeps, TranscriptionHandle, TranscriptionStatus, spawn};
+pub use session::{
+    NotStarted, NotStopped, SessionState, TranscriptionDeps, TranscriptionHandle, TranscriptionStatus, spawn,
+};
 
 pub use crate::store::{Sources, Speaker};
 

@@ -16,7 +16,7 @@ pub(super) fn current(deps: &Deps) -> Status {
     Status {
         version: env!("CARGO_PKG_VERSION"),
         dictation: dictation(&deps.hud.borrow()),
-        meeting: meeting(&deps.transcription.borrow()),
+        meeting: meeting(&deps.recordings.session().status()),
         speech_model: model(&health.asr),
         text_model: if cfg.polish.enabled { model(&health.polish) } else { Model::Off },
         permissions: deps.permissions.current(),

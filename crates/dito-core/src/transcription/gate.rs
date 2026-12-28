@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dito_agent::Permission;
 
-use super::{Sources, TranscriptionHandle};
+use super::{NotStarted, Sources, TranscriptionHandle};
 
 /// What a meeting recording needs. The user can take each away outside Dito, so it is asked anew every time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +59,19 @@ impl RecordingGate {
         }
         Ok(())
     }
+
+    /// A new meeting for an agent, once the user has allowed it. The answer comes when the audio is open.
+    pub async fn start_for_agent(&self, sources: Sources, title: Option<String>) -> Result<i64, NotStarted> {
+        let readiness = self.readiness();
+        if !readiness.ready() {
+            return Err(NotStarted::NotReady(readiness));
+        }
+        self.session.start_for_agent(sources, title).await
+    }
+
+    pub fn session(&self) -> &TranscriptionHandle {
+        &self.session
+    }
 }
 
 #[cfg(test)]
@@ -66,52 +79,19 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::ConfigStore;
-    use crate::controller::RecorderError;
-    use crate::factory::FixedEngines;
-    use crate::store::Store;
-    use crate::transcription::{
-        AudioSource, ChunkSink, EnergyDetectors, LiveAudio, LiveInput, SessionState, TranscriptionDeps, spawn,
-    };
-
-    struct Quiet;
-
-    impl LiveInput for Quiet {}
-
-    impl LiveAudio for Quiet {
-        fn open(&self, _: AudioSource, _: ChunkSink) -> Result<Box<dyn LiveInput>, RecorderError> {
-            Ok(Box::new(Self))
-        }
-    }
-
-    impl RecordingNeeds for Readiness {
-        fn current(&self) -> Readiness {
-            *self
-        }
-
-        fn voice_detector(&self) -> bool {
-            self.voice_detector
-        }
-    }
+    use crate::transcription::SessionState;
+    use crate::transcription::silent_session::{READY, SilentSession};
 
     #[tokio::test]
     async fn a_recording_starts_or_goes_on_only_when_nothing_is_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Arc::new(Store::open_in_memory().unwrap());
         let sources = Sources { system: true, microphone: false };
+        let (silent, store) = SilentSession::in_dir(dir.path());
         let earlier = store.create_transcript(1_000, sources).unwrap();
         store.end_transcript(earlier, 500, 2_000).unwrap();
-        let session = spawn(TranscriptionDeps {
-            audio: Arc::new(Quiet),
-            detectors: Arc::new(EnergyDetectors),
-            engines: Arc::new(FixedEngines::demo()),
-            config: Arc::new(ConfigStore::open(dir.path().join("config.toml")).unwrap()),
-            store,
-        });
+        let session = silent.session().clone();
         let mut status = session.subscribe();
-        let start = |readiness: Readiness, resume| {
-            RecordingGate::new(session.clone(), Arc::new(readiness)).start(resume, sources)
-        };
+        let allow = |readiness| *silent.needs.lock().unwrap() = readiness;
 
         let answers = [Permission::Granted, Permission::Denied, Permission::NotDetermined];
         let every = answers.into_iter().flat_map(|microphone| {
@@ -119,16 +99,18 @@ mod tests {
                 [true, false].map(|voice_detector| Readiness { microphone, system_audio, voice_detector })
             })
         });
-        let ready = Readiness { microphone: answers[0], system_audio: answers[0], voice_detector: true };
-        for missing in every.filter(|readiness| *readiness != ready) {
-            assert_eq!(start(missing, None), Err(missing));
-            assert_eq!(start(missing, Some(earlier)), Err(missing));
+        for missing in every.filter(|readiness| *readiness != READY) {
+            allow(missing);
+            assert_eq!(silent.gate.start(None, sources), Err(missing));
+            assert_eq!(silent.gate.start(Some(earlier), sources), Err(missing));
+            assert_eq!(silent.gate.start_for_agent(sources, None).await, Err(NotStarted::NotReady(missing)));
         }
         let nothing = tokio::time::timeout(Duration::from_millis(200), status.changed()).await;
         assert!(nothing.is_err(), "a start went past the gate: {:?}", session.status());
 
+        allow(READY);
         for resume in [Some(earlier), None] {
-            assert_eq!(start(ready, resume), Ok(()));
+            assert_eq!(silent.gate.start(resume, sources), Ok(()));
             let recording = status.wait_for(|status| matches!(status.state, SessionState::Recording { .. }));
             let state = tokio::time::timeout(Duration::from_secs(5), recording).await.unwrap().unwrap().state.clone();
             let SessionState::Recording { id, sources: recorded, .. } = state else { unreachable!() };

@@ -24,8 +24,13 @@ use crate::state::AppState;
 use crate::tools::agents::AgentsPage;
 use crate::tools::{self, ToolsPage};
 
-const ALL_RIGHTS: Rights =
-    Rights { read_history_and_meetings: true, add_words: true, use_models: true, change_settings_and_prompts: true };
+const ALL_RIGHTS: Rights = Rights {
+    read_history_and_meetings: true,
+    add_words: true,
+    use_models: true,
+    change_settings_and_prompts: true,
+    record_meetings: true,
+};
 
 pub async fn agents_shots(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
     let original = st.cfg.get();
@@ -81,15 +86,15 @@ impl Shots<'_> {
         self.take(cx, "off").await;
 
         services::save_config(self.st, |c| c.agents.enabled = true);
-        size(cx, 1120., 1060.);
+        size(cx, 1120., 1122.);
         self.pose(cx, |page, cx| page.set_active(true, cx));
         self.take(cx, "first-on").await;
-        size(cx, 900., 984.);
+        size(cx, 900., 1046.);
         self.take(cx, "rail").await;
 
         let _ = self.st.command.install();
         services::save_config(self.st, |c| c.agents.rights = ALL_RIGHTS);
-        size(cx, 1120., 1330.);
+        size(cx, 1120., 1530.);
         self.pose(cx, |page, cx| {
             page.set_active(true, cx);
             page.show_recent(sample_accesses(), cx);
@@ -166,6 +171,8 @@ fn sample_accesses() -> Vec<Access> {
     let common_rules = PromptName { id: PromptId { language: Lang::Ja, target: None }, app: None };
     let long = ["Contoso", "gpui-kit", "Fabrikam", "Northwind", "Tailspin", "Litware", "Proseware", "Adventure Works"];
     [
+        ("claude-code", Action::StopRecording, done),
+        ("claude-code", Action::StartRecording, done),
         ("claude-code", Action::SearchHistory, count(5)),
         ("claude-code", Action::ReadMeetings, count(1)),
         ("codex", Action::GenerateText, count(1)),

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::engines::CurrentEngines;
@@ -24,7 +24,7 @@ use super::prompt::{CONTEXT_PARAGRAPHS, ContextParagraph, build_prompt, repeats_
 use super::recognizer::{Job, Recognized, Recognizer, Utterance};
 use super::source::{SourceEvent, detect};
 use super::wordbook::SessionWordbook;
-use super::{AudioSource, LiveAudio, LiveInput, Sources, Speaker, VoiceDetectors};
+use super::{AudioSource, LiveAudio, LiveInput, Readiness, Sources, Speaker, VoiceDetectors};
 use crate::config::ConfigStore;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
@@ -96,6 +96,38 @@ pub struct TranscriptionStatus {
     /// How many paragraphs of the running session's transcript have closed, as of `live`, counting those a resumed
     /// transcript already held. Paragraphs close in the order they started.
     pub closed: usize,
+    /// An agent asked for the running session. Set at every start and cleared at its end, so a meeting the user goes on
+    /// with is theirs.
+    pub by_agent: bool,
+}
+
+/// Why an agent's recording did not start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotStarted {
+    /// Something it needs was taken away.
+    NotReady(Readiness),
+    /// Another recording runs or is being finished.
+    Running,
+    /// The user stopped it before the audio was open.
+    Stopped,
+    /// In the words the user gets.
+    Failed(String),
+}
+
+/// Why an agent's stop changed nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotStopped {
+    NothingRuns,
+    ByUser,
+    Starting,
+    Finishing,
+}
+
+/// A recording an agent asked for and the user allowed.
+struct ForAgent {
+    title: Option<String>,
+    /// Answered once the audio is open, with the id of the meeting.
+    started: oneshot::Sender<Result<i64, NotStarted>>,
 }
 
 enum Cmd {
@@ -103,12 +135,16 @@ enum Cmd {
     Start {
         sources: Sources,
         resume: Option<i64>,
+        agent: Option<ForAgent>,
     },
     SetSources {
         sources: Sources,
     },
     TogglePause,
     Stop,
+    StopForAgent {
+        answer: oneshot::Sender<Result<i64, NotStopped>>,
+    },
 }
 
 #[derive(Clone)]
@@ -121,13 +157,28 @@ pub struct TranscriptionHandle {
 impl TranscriptionHandle {
     /// Ignored unless idle.
     pub fn start(&self, sources: Sources) {
-        let _ = self.tx.send(Cmd::Start { sources, resume: None });
+        let _ = self.tx.send(Cmd::Start { sources, resume: None, agent: None });
     }
 
     /// Records another session into the finished transcript `id`: its paragraphs follow the earlier ones on the
     /// meeting's own clock. Ignored unless idle; a transcript that is gone or still recording fails the start.
     pub fn resume(&self, id: i64, sources: Sources) {
-        let _ = self.tx.send(Cmd::Start { sources, resume: Some(id) });
+        let _ = self.tx.send(Cmd::Start { sources, resume: Some(id), agent: None });
+    }
+
+    /// Starts a new meeting, and answers once its audio is open. Agents get here through
+    /// [`RecordingGate`](super::RecordingGate).
+    pub(super) async fn start_for_agent(&self, sources: Sources, title: Option<String>) -> Result<i64, NotStarted> {
+        let (started, answer) = oneshot::channel();
+        let _ = self.tx.send(Cmd::Start { sources, resume: None, agent: Some(ForAgent { title, started }) });
+        answer.await.unwrap_or(Err(NotStarted::Stopped))
+    }
+
+    /// Stops the running session if an agent asked for it, also a paused one, and answers which meeting it was.
+    pub async fn stop_for_agent(&self) -> Result<i64, NotStopped> {
+        let (answer, answered) = oneshot::channel();
+        let _ = self.tx.send(Cmd::StopForAgent { answer });
+        answered.await.unwrap_or(Err(NotStopped::NothingRuns))
     }
 
     /// The session finishes the utterances it already heard before it ends.
@@ -159,6 +210,12 @@ impl TranscriptionHandle {
 
     pub fn subscribe(&self) -> watch::Receiver<TranscriptionStatus> {
         self.status.clone()
+    }
+
+    /// Shows whatever a test puts into `status`, and starts nothing.
+    #[cfg(test)]
+    pub(crate) fn showing(status: watch::Receiver<TranscriptionStatus>) -> Self {
+        Self { tx: mpsc::unbounded_channel().0, status, quit: CancellationToken::new() }
     }
 }
 
@@ -199,8 +256,11 @@ async fn actor(
     let mut running: Option<Running> = None;
     while let Some(cmd) = rx.recv().await {
         match cmd {
-            Cmd::Start { sources, resume } => {
+            Cmd::Start { sources, resume, agent } => {
                 if status.borrow().state != SessionState::Idle {
+                    if let Some(agent) = agent {
+                        let _ = agent.started.send(Err(NotStarted::Running));
+                    }
                     continue;
                 }
                 let stop = CancellationToken::new();
@@ -210,9 +270,11 @@ async fn actor(
                 status.send_modify(|s| {
                     s.state = SessionState::Starting;
                     s.error = None;
+                    s.by_agent = agent.is_some();
                 });
                 let end = End { stop, quit: quit.clone() };
-                tokio::spawn(run(deps.clone(), sources, resume, end, status.clone(), source_rx, paused));
+                let wanted = Wanted { sources, resume, agent };
+                tokio::spawn(run(deps.clone(), wanted, end, status.clone(), source_rx, paused));
             }
             Cmd::SetSources { sources } => {
                 if let Some(running) = running.as_ref()
@@ -231,7 +293,25 @@ async fn actor(
                     running.stop.cancel();
                 }
             }
+            Cmd::StopForAgent { answer } => {
+                let stoppable = stoppable_by_agents(&status.borrow());
+                let stopped = stoppable.and_then(|id| {
+                    running.take().ok_or(NotStopped::Finishing)?.stop.cancel();
+                    Ok(id)
+                });
+                let _ = answer.send(stopped);
+            }
         }
+    }
+}
+
+fn stoppable_by_agents(status: &TranscriptionStatus) -> Result<i64, NotStopped> {
+    match status.state {
+        SessionState::Idle => Err(NotStopped::NothingRuns),
+        SessionState::Finishing { .. } => Err(NotStopped::Finishing),
+        _ if !status.by_agent => Err(NotStopped::ByUser),
+        SessionState::Starting => Err(NotStopped::Starting),
+        SessionState::Recording { id, .. } => Ok(id),
     }
 }
 
@@ -397,27 +477,40 @@ fn open_sources(open: &[(AudioSource, Box<dyn LiveInput>)]) -> Sources {
     }
 }
 
-async fn run(
-    deps: Arc<TranscriptionDeps>,
+struct Wanted {
     sources: Sources,
     resume: Option<i64>,
+    /// Taken once the session records.
+    agent: Option<ForAgent>,
+}
+
+async fn run(
+    deps: Arc<TranscriptionDeps>,
+    mut wanted: Wanted,
     end: End,
     status: Status,
     source_rx: watch::Receiver<Sources>,
     paused: Arc<AtomicBool>,
 ) {
-    let result = record(&deps, sources, resume, &end, &status, source_rx, &paused).await;
+    let result = record(&deps, &mut wanted, &end, &status, source_rx, &paused).await;
     if let Err(e) = &result {
         tracing::warn!("transcription failed: {e}");
     }
+    let unstarted = wanted.agent.map(|agent| {
+        (agent.started, result.as_ref().map_or_else(|e| NotStarted::Failed(e.clone()), |()| NotStarted::Stopped))
+    });
     status.send_modify(|s| {
         s.state = SessionState::Idle;
+        s.by_agent = false;
         s.revision += 1;
         s.live.clear();
         if let Err(e) = result {
             s.error = Some(e);
         }
     });
+    if let Some((started, why)) = unstarted {
+        let _ = started.send(Err(why));
+    }
 }
 
 /// A paragraph that waits for its polish. `lang` is the language the engine reported for it, which its spoken forms
@@ -461,13 +554,13 @@ fn on(sources: Sources, source: AudioSource) -> bool {
 
 async fn record(
     deps: &TranscriptionDeps,
-    sources: Sources,
-    resume: Option<i64>,
+    Wanted { sources, resume, agent }: &mut Wanted,
     end: &End,
     status: &Status,
     mut source_rx: watch::Receiver<Sources>,
     paused: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let (sources, resume) = (*sources, *resume);
     let cfg = deps.config.get();
     let engines = Arc::new(CurrentEngines::new(deps.engines.clone(), deps.config.clone()));
     // Speech that nothing can recognize is not recorded. The engine itself is asked for again by every utterance.
@@ -514,6 +607,11 @@ async fn record(
         }
         None => (deps.store.create_transcript(session_ts, sources).map_err(|e| e.to_string())?, session_ts, sources, 0),
     };
+    if let Some(title) = agent.as_ref().and_then(|agent| agent.title.as_deref())
+        && let Err(e) = deps.store.set_transcript_title(id, title)
+    {
+        tracing::warn!("could not store the title of transcript {id}: {e}");
+    }
     let offset_ms = (session_ts - started_ts).max(0) as u64 * 1000;
     status.send_modify(|s| {
         s.state = SessionState::Recording { id, started_ts, sources, recorded_ms: 0, segment_start: Some(session_ts) };
@@ -521,6 +619,9 @@ async fn record(
         s.live.clear();
         s.closed = earlier;
     });
+    if let Some(agent) = agent.take() {
+        let _ = agent.started.send(Ok(id));
+    }
 
     let (job_tx, job_rx) = mpsc::unbounded_channel::<Job>();
     let (text_tx, mut text_rx) = mpsc::unbounded_channel::<Recognized>();
@@ -958,6 +1059,7 @@ mod tests {
     use crate::provider::mock::{MockTextModel, MockTranscriber};
     use crate::store::{ParagraphState, Speaker};
     use crate::transcription::engines::tests::{StubModels, current};
+    use crate::transcription::silent_session::SilentSession;
     use crate::transcription::{ChunkSink, EnergyDetectors, LiveInput};
 
     fn polishing_with(model: impl TextModel + 'static) -> Arc<CurrentEngines> {
@@ -1551,6 +1653,54 @@ mod tests {
         let done = wait_until(&handle, |s| s.state == SessionState::Idle && s.error.is_some()).await;
         assert_eq!(done.error.as_deref(), Some(config().get().general.lang().tr(Tr::TranscriptionAudioOpenFailed)));
         assert!(store.list_transcripts().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn agents_stop_what_an_agent_started_and_nothing_the_user_started_or_continued() {
+        let dir = tempfile::tempdir().unwrap();
+        let (silent, store) = SilentSession::in_dir(dir.path());
+        let handle = silent.session().clone();
+        let sources = Sources { system: true, microphone: false };
+        let start = |title: Option<&str>| {
+            let (handle, title) = (handle.clone(), title.map(str::to_owned));
+            async move { handle.start_for_agent(sources, title).await }
+        };
+        let idle = || wait_until(&handle, |s| s.state == SessionState::Idle && !s.by_agent);
+        let recording = || wait_until(&handle, |s| matches!(s.state, SessionState::Recording { .. }));
+        assert_eq!(handle.stop_for_agent().await, Err(NotStopped::NothingRuns));
+
+        silent.audio.hold(true);
+        let starting = tokio::spawn(start(Some("Weekly planning")));
+        wait_until(&handle, |s| s.state == SessionState::Starting && s.by_agent).await;
+        assert_eq!(handle.stop_for_agent().await, Err(NotStopped::Starting));
+        silent.audio.hold(false);
+        let id = starting.await.unwrap().unwrap();
+        assert_eq!(handle.status().state.transcript_id(), Some(id));
+        assert_eq!(store.get_transcript(id).unwrap().unwrap().summary.title, "Weekly planning");
+        assert_eq!(start(None).await, Err(NotStarted::Running));
+        assert!(handle.status().by_agent, "a refused start changes nothing");
+        handle.toggle_pause();
+        wait_until(&handle, |s| matches!(s.state, SessionState::Recording { segment_start: None, .. })).await;
+        assert_eq!(handle.stop_for_agent().await, Ok(id), "also a paused one");
+        idle().await;
+
+        handle.resume(id, sources);
+        recording().await;
+        assert_eq!(handle.stop_for_agent().await, Err(NotStopped::ByUser), "the user went on with it");
+        handle.stop();
+        idle().await;
+
+        handle.start(sources);
+        recording().await;
+        assert_eq!(handle.stop_for_agent().await, Err(NotStopped::ByUser));
+        handle.stop();
+        idle().await;
+
+        silent.audio.break_down();
+        let meetings = store.list_transcripts().unwrap().len();
+        let Err(NotStarted::Failed(reason)) = start(Some("Never")).await else { panic!("nothing can record") };
+        assert_eq!(handle.status().error, Some(reason));
+        assert_eq!(store.list_transcripts().unwrap().len(), meetings);
     }
 
     #[tokio::test]

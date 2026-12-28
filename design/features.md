@@ -71,7 +71,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 
 ## Agents
 
-- An AI agent on this Mac, such as Claude Code or Codex, can use Dito over MCP or with the `dito` command. Everything is off by default: the user turns on agent access, and then each of the four rights (read history and meetings, add to the wordbook, change settings and prompts, use the models).
+- An AI agent on this Mac, such as Claude Code or Codex, can use Dito over MCP or with the `dito` command. Everything is off by default: the user turns on agent access, and then each of the five rights (read history and meetings, add to the wordbook, change settings and prompts, record meetings, use the models).
 - The Agents page also installs, repairs and removes the `dito` command (the link `~/.local/bin/dito`), gives the commands that connect Claude Code, Codex and the Skill, and lists the last 50 accesses until Dito quits. It is implemented under `crates/dito-core/src/agents` and `crates/dito-app/src/tools/agents` and is traced to `design:tools/agents`.
 
 ## HUD
@@ -82,6 +82,7 @@ What the app is for and what it does, from the user's side. How it looks and mov
 - Hovering shows the speech language selector, button tooltips and the Stop button.
 - Its appearance (system, light or dark; dark by default) is set separately from the settings window.
 - When an AI agent asks for a change that needs the user's consent, a card above the place of the capsule names the agent, the old and new values and where content would go. Only the mouse answers it, the app in front keeps the keyboard, and after 45 seconds without an answer nothing changes (`design:hud/agent-confirm`). For a prompt the card shows the changed lines. The Prompts page then says エージェントが変更しました, with 元に戻す for the user's own text and × to keep the change (`design:settings/prompts/agent-change`).
+- An AI agent with the right 会議の録音 can ask for a meeting to be recorded. The card names the sources, the speech model and where audio and text would go, and nothing is recorded before the click on 録音を開始 (`design:hud/agent-confirm/recording`). An agent can stop only a recording that an agent asked for; 録音を停止しました then says for 4 seconds which one did it (`design:hud/agent-confirm/recording-result`).
 
 ## Settings
 

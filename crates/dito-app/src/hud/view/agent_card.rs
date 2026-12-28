@@ -10,7 +10,10 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dito_core::agents::{ANSWER_TIME, Card, Change, Consequence, Difference, Line, Phase, PromptChange, SettingChange};
+use dito_core::agents::{
+    ANSWER_TIME, Card, Change, Consequence, Difference, Line, Phase, PromptChange, Recording, SettingChange,
+    SpeechModel,
+};
 use dito_core::i18n::{Lang, Tr, fmt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -18,7 +21,7 @@ use gpui_kit::*;
 use crate::assets::Ic;
 use crate::hud::{px, tx};
 use crate::theme::Palette;
-use crate::ui::{self, BtnKind, Motion, ScrollExtent, text};
+use crate::ui::{self, BtnKind, BtnSize, Motion, ScrollExtent, text};
 
 use super::HudView;
 use super::layout::CARD_BOTTOM;
@@ -144,7 +147,9 @@ impl CardUi {
     }
 
     pub(super) fn over(&self, x: f32, y: f32) -> bool {
-        self.drawn && self.regions.borrow().iter().any(|region| region.contains(&point(px(x), px(y))))
+        // The message about a stop leaves every click to the app below it.
+        let clickable = !self.card.as_ref().is_some_and(|card| card.change == Change::RecordingStopped);
+        self.drawn && clickable && self.regions.borrow().iter().any(|region| region.contains(&point(px(x), px(y))))
     }
 
     /// The outcome over the question it answers, from 0 to 1.
@@ -160,9 +165,9 @@ impl CardUi {
         rows.iter().zip(places.iter()).filter(|(row, place)| matches!(row, Row::Line(_)) && place.end > end).count()
     }
 
-    /// The part of the list that is in view.
+    /// The part of the list that is in view. A hard scroll goes past the end until the next layout limits it.
     fn in_view(&self) -> Range<Pixels> {
-        let start = -self.scroll.offset().y;
+        let start = (-self.scroll.offset().y).clamp(px(0.), self.scroll.max_offset().y);
         start..start + self.scroll.bounds().size.height
     }
 
@@ -207,7 +212,7 @@ impl CardUi {
         }
         let tick = self.card.as_ref().and_then(|card| match card.phase {
             Phase::Asking { until } => Some((time_left(until) * INNER_W * 2.).round() as i32),
-            Phase::Changed | Phase::NotSaved => None,
+            _ => None,
         });
         let below = self.lines_below();
         let counted = std::mem::replace(&mut self.below, below) != below;
@@ -229,12 +234,15 @@ impl HudView {
             let closed = known.map(|_| Instant::now()).or(self.card.closed);
             let difference = match card.as_ref().map(|card| &card.change) {
                 Some(Change::Prompt(change)) => change.difference(),
-                Some(Change::Settings(_)) | None => Difference::default(),
+                _ => Difference::default(),
             };
             self.card = CardUi { card, difference, closed, ..CardUi::default() };
         } else {
-            self.card.asked = std::mem::replace(&mut self.card.card, card);
-            self.card.outcome_since = Instant::now();
+            let before = std::mem::replace(&mut self.card.card, card);
+            if self.card.card.as_ref().is_some_and(|card| card.phase != Phase::Starting) {
+                self.card.asked = before;
+                self.card.outcome_since = Instant::now();
+            }
         }
         cx.notify();
     }
@@ -287,7 +295,7 @@ impl HudView {
     pub(super) fn card_layer(&mut self, p: &Palette, lang: Lang, cx: &mut Context<Self>) -> Vec<Div> {
         self.card.regions.borrow_mut().clear();
         let Some(card) = self.card.card.clone() else { return Vec::new() };
-        if matches!(card.phase, Phase::Asking { .. }) {
+        if matches!(card.phase, Phase::Asking { .. } | Phase::Starting) {
             if self.card.stands && !self.card.fit() {
                 self.st.confirmations.cannot_show(card.id);
             }
@@ -305,7 +313,9 @@ impl HudView {
             .map(|asked| placed(self.question(p, lang, &asked, cx)).opacity(1. - fade))
             .into_iter()
             .collect();
-        let opacity = if layers.is_empty() { 1. } else { fade };
+        self.card.fits = true;
+        self.card.drawn = self.card.stands;
+        let opacity = if layers.is_empty() { f32::from(self.card.stands) } else { fade };
         layers.push(placed(outcome(p, lang, &card, &self.card.regions)).opacity(opacity));
         layers
     }
@@ -318,7 +328,14 @@ impl HudView {
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, _| view.press_card(now.now())))
             .child(head(p, lang, card))
             .child(match &card.change {
-                Change::Settings(changes) => self.settings(p, lang, changes, &card.consequences, cx),
+                Change::Settings(changes) => {
+                    let changes = changes.iter().map(|change| change_rows(p, lang, change)).collect();
+                    self.facts(p, lang, changes, &card.consequences, cx)
+                }
+                Change::Recording(recording) => {
+                    self.facts(p, lang, self.recording_rows(p, lang, recording), &card.consequences, cx)
+                }
+                Change::RecordingStopped => div(),
                 Change::Prompt(change) => self.prompt(p, lang, change, cx),
             })
             .child(self.answers(p, lang, card, cx))
@@ -326,15 +343,15 @@ impl HudView {
 
     /// The changes are the part that gives way when the card would get too high. The user is asked because of the servers
     /// their content goes to, so these never scroll out of view.
-    fn settings(
+    fn facts(
         &self,
         p: &Palette,
         lang: Lang,
-        changes: &[SettingChange],
+        rows: Vec<Div>,
         consequences: &[Consequence],
         cx: &mut Context<Self>,
     ) -> Div {
-        let changes = changes.iter().map(|change| change_rows(p, lang, change).flex_none());
+        let changes = rows.into_iter().map(|row| row.flex_none());
         let changes = column().gap(px(CHANGES_PAD)).py(px(CHANGES_PAD - BOX_INSET)).children(changes);
         let boxed = |list: Div| changes_box(p, list, [CHANGES_PAD; 2]);
         let lines = |consequences: Vec<&Consequence>| {
@@ -352,6 +369,31 @@ impl HudView {
             boxed(self.scrolling(p, changes, cx))
         };
         column().gap(px(CARD_GAP)).child(list).children(lines(stay))
+    }
+
+    fn recording_rows(&self, p: &Palette, lang: Lang, recording: &Recording) -> Vec<Div> {
+        let value = |value: String| text(value, tx(13.), FontWeight::MEDIUM, p.text).w_full().line_height(px(LINE_H));
+        let fact = |label: Tr, values: Vec<Div>| {
+            let label = text(lang.tr(label), tx(12.), FontWeight::NORMAL, p.muted);
+            column().gap(px(3.)).child(label.w_full().line_height(px(SMALL_LINE_H))).children(values)
+        };
+        let sources = [
+            (recording.sources.system, Tr::TranscriptionSourceSystemTip),
+            (recording.sources.microphone, Tr::TranscriptionSourceMicTip),
+        ];
+        let sources = sources.into_iter().filter(|(on, _)| *on).map(|(_, name)| value(lang.tr(name).to_owned()));
+        let model = match &recording.speech_model {
+            SpeechModel::Cloud(name) => fmt::status_cloud_model(lang, name),
+            SpeechModel::Local(id) => {
+                let name = self.st.models.spec(id).map_or_else(|| id.clone(), |spec| spec.name.clone());
+                fmt::status_local_model(lang, &name)
+            }
+        };
+        let title = recording.title.clone();
+        let title = title.map(|title| fact(Tr::TranscriptionTitlePlaceholder, vec![value(title).truncate()]));
+        let sources = fact(Tr::AgentConfirmRecordSources, sources.collect());
+        let model = fact(Tr::GeneralSpeechRecognition, vec![value(model)]);
+        [sources, model].into_iter().chain(title).collect()
     }
 
     /// Its lines scroll below its name.
@@ -436,7 +478,7 @@ impl HudView {
     fn answers(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
         let left = match card.phase {
             Phase::Asking { until } => time_left(until),
-            Phase::Changed | Phase::NotSaved => 0.,
+            _ => 0.,
         };
         let line = div()
             .w_full()
@@ -445,16 +487,24 @@ impl HudView {
             .bg(p.border)
             .child(div().h_full().w(px(INNER_W * left)).rounded(px(TIME_LINE_H / 2.)).bg(p.muted));
         let answer = |id: &'static str, label: Tr, allow: bool, cx: &mut Context<Self>| {
-            let click = ui::cbk(cx, move |view: &mut Self, _, _| view.answer_card(allow));
-            ui::button(id, p, lang.tr(label), BtnKind::Secondary, None, click).flex_1().min_w(px(0.))
+            let label = lang.tr(label);
+            let button = if card.phase == Phase::Starting {
+                ui::disabled_button(id, p, label, BtnKind::Secondary, BtnSize::Regular, None, None)
+            } else {
+                let click = ui::cbk(cx, move |view: &mut Self, _, _| view.answer_card(allow));
+                ui::button(id, p, label, BtnKind::Secondary, None, click)
+            };
+            button.flex_1().min_w(px(0.))
         };
+        let allow =
+            if matches!(card.change, Change::Recording(_)) { Tr::AgentConfirmRecordStart } else { Tr::GeneralAllow };
         // Both look the same, so neither is suggested.
         let buttons = div()
             .w_full()
             .flex()
             .gap(px(8.))
             .child(answer("agent-card-deny", Tr::AgentConfirmDeny, false, cx))
-            .child(answer("agent-card-allow", Tr::GeneralAllow, true, cx));
+            .child(answer("agent-card-allow", allow, true, cx));
         div().flex_none().w_full().flex().flex_col().gap(px(12.)).child(line).child(buttons)
     }
 }
@@ -482,15 +532,22 @@ fn undoes(card: &Card) -> bool {
     matches!(&card.change, Change::Prompt(change) if change.undo)
 }
 
+fn requested_by(lang: Lang, agent: &str) -> String {
+    if agent.is_empty() {
+        lang.tr(Tr::AgentConfirmFromUnnamed).to_owned()
+    } else {
+        fmt::agent_confirm_from(lang, agent)
+    }
+}
+
 fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
     let named = !card.agent.is_empty();
-    let from = if named {
-        fmt::agent_confirm_from(lang, &card.agent)
-    } else {
-        lang.tr(Tr::AgentConfirmFromUnnamed).to_owned()
+    let from = text(requested_by(lang, &card.agent), tx(13.), FontWeight::NORMAL, p.text);
+    let title = match card.change {
+        Change::Recording(_) => Tr::AgentConfirmRecordTitle,
+        _ if undoes(card) => Tr::AgentConfirmUndoTitle,
+        _ => Tr::AgentConfirmTitle,
     };
-    let from = text(from, tx(13.), FontWeight::NORMAL, p.text);
-    let title = if undoes(card) { Tr::AgentConfirmUndoTitle } else { Tr::AgentConfirmTitle };
     let note = text(lang.tr(Tr::AgentConfirmNameNote), tx(12.), FontWeight::NORMAL, p.muted);
     div()
         .flex_none()
@@ -577,24 +634,41 @@ fn change_rows(p: &Palette, lang: Lang, change: &SettingChange) -> Div {
     }
 }
 
-/// It keeps the clicks for itself: the second one of a double-click must not reach the app below.
+/// It keeps the clicks for itself: the second one of a double-click must not reach the app below. Only the message about
+/// a stop, which nobody clicked for, lets them through.
 fn outcome(p: &Palette, lang: Lang, card: &Card, regions: &Regions) -> Div {
-    let (glyph, message) = match card.phase {
-        Phase::NotSaved => (Ic::Alert, Tr::ModelsSaveFailed),
-        Phase::Changed | Phase::Asking { .. } if undoes(card) => (Ic::Check, Tr::AgentConfirmUndone),
-        Phase::Changed | Phase::Asking { .. } => (Ic::Check, Tr::AgentConfirmChanged),
+    let stopped = card.change == Change::RecordingStopped;
+    let done = match card.change {
+        Change::Recording(_) => Tr::AgentConfirmRecordingStarted,
+        Change::RecordingStopped => Tr::AgentConfirmRecordingStopped,
+        _ if undoes(card) => Tr::AgentConfirmUndone,
+        _ => Tr::AgentConfirmChanged,
     };
-    let message = text(lang.tr(message), tx(14.), FontWeight::MEDIUM, p.text).min_w(px(0.)).line_height(px(LINE_H));
-    HudView::window_surface(p, CARD_W, regions).occlude().py(px(16.)).child(
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(VALUE_GAP))
-            .child(ui::icon(glyph, tx(18.), p.text).flex_none())
-            .child(message),
-    )
+    let (glyph, message) = match &card.phase {
+        Phase::NotSaved => (Ic::Alert, lang.tr(Tr::ModelsSaveFailed).to_owned()),
+        Phase::NotRecorded(reason) => (Ic::Alert, ui::error_line(lang, reason)),
+        Phase::Changed | Phase::Starting | Phase::Asking { .. } => (Ic::Check, lang.tr(done).to_owned()),
+    };
+    let message = text(message, tx(14.), FontWeight::MEDIUM, p.text).min_w(px(0.)).line_height(px(LINE_H));
+    let from = stopped.then(|| {
+        let from = text(requested_by(lang, &card.agent), tx(12.), FontWeight::NORMAL, p.muted);
+        from.w_full().text_center().line_height(px(SMALL_LINE_H)).truncate()
+    });
+    HudView::window_surface(p, CARD_W, regions)
+        .when(!stopped, |surface| surface.occlude())
+        .py(px(16.))
+        .gap(px(4.))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(VALUE_GAP))
+                .child(ui::icon(glyph, tx(18.), p.text).flex_none())
+                .child(message),
+        )
+        .children(from)
 }
 
 #[cfg(all(test, feature = "screenshots"))]

@@ -2,6 +2,7 @@
 //! long, and what ends it. The HUD draws [`Card`] and sends the user's click back.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -13,16 +14,21 @@ use tokio_util::sync::CancellationToken;
 
 use super::consequence::{Consequence, consequences};
 use super::difference::PromptChange;
+use super::recording::Recording;
 use super::settings::{Setting, SettingChange};
 use crate::config::{Config, ConfigStore};
 use crate::controller::{HudState, RunKind};
+use crate::i18n::Tr;
 use crate::prompts::{AppRules, PromptId};
+use crate::transcription::{NotStarted, RecordingGate, SessionState};
 
 /// With the wait for a dictation this stays within the 60 seconds an agent waits for a tool.
 pub const ANSWER_TIME: Duration = Duration::from_secs(45);
 const MAX_WAIT: Duration = Duration::from_secs(10);
 const BLOCK_TIME: Duration = Duration::from_secs(10 * 60);
 const OUTCOME_TIME: Duration = Duration::from_millis(1200);
+/// Of a failed start and of the message about a stop.
+const MESSAGE_TIME: Duration = Duration::from_secs(4);
 const LOCK_POLL: Duration = Duration::from_millis(500);
 
 pub trait ScreenLock: Send + Sync {
@@ -34,6 +40,9 @@ pub trait ScreenLock: Send + Sync {
 pub enum Change {
     Settings(Vec<SettingChange>),
     Prompt(PromptChange),
+    Recording(Recording),
+    /// Asks nothing: an agent has stopped a recording.
+    RecordingStopped,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -46,14 +55,18 @@ pub struct Card {
     pub phase: Phase,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     Asking {
         until: std::time::Instant,
     },
+    /// The user allowed a recording, and its audio is not open yet.
+    Starting,
     Changed,
     /// Nothing was changed, because the settings could not be written.
     NotSaved,
+    /// Nothing is recorded, for this reason.
+    NotRecorded(String),
 }
 
 /// The configuration with the change, or `None` once an old value is no longer the one the card shows.
@@ -89,6 +102,8 @@ pub enum NotChanged {
     Outdated,
     #[error("The user is editing this prompt in Dito. Nothing was changed; try again later.")]
     UserEdits,
+    #[error("The user started a meeting. Nothing was changed.")]
+    MeetingRuns,
     #[error("The user's screen has no room to show this change. Nothing was changed.")]
     NoRoom,
     #[error("Dito could not save its settings. Nothing was changed.")]
@@ -102,9 +117,11 @@ pub struct Confirmations {
     hud: watch::Receiver<HudState>,
     run_kind: watch::Receiver<RunKind>,
     screen: Arc<dyn ScreenLock>,
+    recordings: Arc<RecordingGate>,
     card: watch::Sender<Option<Card>>,
+    last_id: AtomicU64,
     /// Held by the one request that waits for its card or for the answer.
-    turn: tokio::sync::Mutex<u64>,
+    turn: tokio::sync::Mutex<()>,
     answer: Mutex<Option<(u64, oneshot::Sender<Answered>)>>,
     unwanted: Mutex<Vec<Unwanted>>,
     edited: watch::Sender<HashSet<PromptId>>,
@@ -115,6 +132,8 @@ pub struct Confirmations {
 enum Wish {
     Setting(Setting, Value),
     Prompt(PromptId, AppRules),
+    /// Whatever the title.
+    Recording,
 }
 
 /// A change the user did not allow.
@@ -131,14 +150,17 @@ impl Confirmations {
         hud: watch::Receiver<HudState>,
         run_kind: watch::Receiver<RunKind>,
         screen: Arc<dyn ScreenLock>,
+        recordings: Arc<RecordingGate>,
     ) -> Arc<Self> {
         Arc::new(Self {
             cfg,
             hud,
             run_kind,
             screen,
+            recordings,
             card: watch::Sender::new(None),
-            turn: tokio::sync::Mutex::new(0),
+            last_id: AtomicU64::default(),
+            turn: tokio::sync::Mutex::default(),
             answer: Mutex::default(),
             unwanted: Mutex::default(),
             edited: watch::Sender::default(),
@@ -179,59 +201,176 @@ impl Confirmations {
     /// Shows the card and makes the change of `request` once the user allows it. `cancelled` says that the agent
     /// no longer waits.
     pub async fn ask(self: &Arc<Self>, request: Request, cancelled: CancellationToken) -> Result<(), NotChanged> {
-        let wishes = request.change.wishes();
-        if self.is_blocked(&request.change) {
-            return Err(NotChanged::Blocked);
-        }
-        let Ok(mut last_id) = self.turn.try_lock() else { return Err(NotChanged::AnotherWaits) };
-        tokio::select! {
-            biased;
-            () = cancelled.cancelled() => return Err(NotChanged::Cancelled),
-            free = timeout(MAX_WAIT, self.room_for_a_card()) => free.map_err(|_| NotChanged::Busy)?,
-        }
-        let (_, consequences) = self.judge(&request, &self.cfg.get())?;
-
-        *last_id += 1;
-        let id = *last_id;
-        let (answer, answered) = oneshot::channel();
-        *lock(&self.answer) = Some((id, answer));
-        let mut open = OpenCard { owner: self, id, wishes: &wishes, opened: Instant::now(), unanswered: true };
-        let until = open.opened + ANSWER_TIME;
-        self.card.send_replace(Some(Card {
-            id,
-            agent: request.agent.clone(),
-            change: request.change.clone(),
-            consequences: consequences.clone(),
-            phase: Phase::Asking { until: until.into_std() },
-        }));
-
-        let answer = tokio::select! {
-            biased;
-            () = cancelled.cancelled() => return Err(NotChanged::Cancelled),
-            why = self.overtaken(&request, &consequences) => {
-                open.unanswered = false;
-                return Err(why);
-            }
-            answer = answered => answer.unwrap_or(Err(NotChanged::Refused)),
-            () = sleep_until(until) => return Err(NotChanged::NoAnswer),
-        };
-        open.unanswered = false;
-        if answer == Err(NotChanged::Refused) {
-            self.block(wishes.clone());
-        }
-        answer?;
-        let made = self.make(&request, &consequences);
+        let card = self.allowed(&request, cancelled).await?;
+        let made = self.make(&request, &card.consequences);
         match made {
-            Ok(()) => self.show_outcome(id, Phase::Changed),
-            Err(NotChanged::NotSaved) => self.show_outcome(id, Phase::NotSaved),
+            Ok(()) => self.show_outcome(card.id, Phase::Changed, OUTCOME_TIME),
+            Err(NotChanged::NotSaved) => self.show_outcome(card.id, Phase::NotSaved, OUTCOME_TIME),
             Err(_) => {}
         }
         made
     }
 
+    /// Shows the card and starts `recording` once the user allows it. The receiver gets the meeting when its audio is
+    /// open. The start goes on when the agent leaves, because the user has allowed it.
+    pub async fn ask_to_record(
+        self: &Arc<Self>,
+        agent: String,
+        recording: Recording,
+        cancelled: CancellationToken,
+    ) -> Result<oneshot::Receiver<Result<i64, NotStarted>>, NotChanged> {
+        let Recording { sources, title, .. } = recording.clone();
+        let shown = recording.clone();
+        let apply = move |cfg: &Config| (Recording::of(cfg, shown.title.clone()) == shown).then(|| cfg.clone());
+        let request = Request { agent, change: Change::Recording(recording), apply: Box::new(apply) };
+        let card = self.allowed(&request, cancelled).await?;
+        self.judge_again(&request, &self.cfg.get(), &card.consequences)?;
+        self.set_phase(card.id, Phase::Starting);
+        let (tell, started) = oneshot::channel();
+        let (this, id) = (self.clone(), card.id);
+        tokio::spawn(async move {
+            let start = this.recordings.start_for_agent(sources, title);
+            tokio::pin!(start);
+            // Loading a model can take long, and a command needs the place of the card.
+            let answer = tokio::select! {
+                answer = &mut start => answer,
+                () = this.command_started() => {
+                    this.take_down(id);
+                    start.await
+                }
+            };
+            match &answer {
+                Ok(_) => this.show_outcome(id, Phase::Changed, OUTCOME_TIME),
+                Err(NotStarted::Failed(reason)) => {
+                    this.show_outcome(id, Phase::NotRecorded(reason.clone()), MESSAGE_TIME);
+                }
+                Err(NotStarted::NotReady(_)) => {
+                    let reason = this.cfg.get().general.lang().tr(Tr::TranscriptionAudioOpenFailed).to_owned();
+                    this.show_outcome(id, Phase::NotRecorded(reason), MESSAGE_TIME);
+                }
+                // The user did it, so there is nothing to tell them.
+                Err(NotStarted::Running | NotStarted::Stopped) => this.take_down(id),
+            }
+            let _ = tell.send(answer);
+        });
+        Ok(started)
+    }
+
+    /// Tells the user that `agent` has stopped the recording, as soon as no other card and no command is on the screen.
+    pub fn show_stopped(self: &Arc<Self>, agent: String) {
+        let card = Card {
+            id: self.next_id(),
+            agent,
+            change: Change::RecordingStopped,
+            consequences: Vec::new(),
+            phase: Phase::Changed,
+        };
+        let this = self.clone();
+        tokio::spawn(async move {
+            loop {
+                this.room_for_a_message().await;
+                if !this.put(&card) {
+                    continue;
+                }
+                let interrupted = tokio::select! {
+                    () = sleep(MESSAGE_TIME) => false,
+                    () = this.command_started() => true,
+                };
+                this.take_down(card.id);
+                if !interrupted {
+                    return;
+                }
+            }
+        });
+    }
+
+    fn next_id(&self) -> u64 {
+        self.last_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Never takes the place of another card.
+    fn put(&self, card: &Card) -> bool {
+        self.card.send_if_modified(|open| {
+            let free = open.is_none();
+            if free {
+                *open = Some(card.clone());
+            }
+            free
+        })
+    }
+
+    fn take_down(&self, id: u64) {
+        self.card.send_if_modified(|card| card.take_if(|card| card.id == id).is_some());
+    }
+
+    fn set_phase(&self, id: u64, phase: Phase) {
+        self.card.send_if_modified(|card| match card {
+            Some(card) if card.id == id => {
+                card.phase = phase;
+                true
+            }
+            _ => false,
+        });
+    }
+
+    /// Returns with the card still open once the user has allowed `request`.
+    async fn allowed(&self, request: &Request, cancelled: CancellationToken) -> Result<OpenCard<'_>, NotChanged> {
+        if self.is_blocked(&request.change) {
+            return Err(NotChanged::Blocked);
+        }
+        let Ok(turn) = self.turn.try_lock() else { return Err(NotChanged::AnotherWaits) };
+        let (mut card, answered) = tokio::select! {
+            biased;
+            () = cancelled.cancelled() => return Err(NotChanged::Cancelled),
+            open = timeout(MAX_WAIT, self.open(request, turn)) => open.map_err(|_| NotChanged::Busy)??,
+        };
+        let answer = tokio::select! {
+            biased;
+            () = cancelled.cancelled() => return Err(NotChanged::Cancelled),
+            why = self.overtaken(request, &card.consequences) => {
+                card.unanswered = false;
+                return Err(why);
+            }
+            answer = answered => answer.unwrap_or(Err(NotChanged::Refused)),
+            () = sleep_until(card.opened + ANSWER_TIME) => return Err(NotChanged::NoAnswer),
+        };
+        card.unanswered = false;
+        if answer == Err(NotChanged::Refused) {
+            self.block(card.wishes.clone());
+        }
+        answer.map(|()| card)
+    }
+
+    async fn open<'a>(
+        &'a self,
+        request: &Request,
+        turn: tokio::sync::MutexGuard<'a, ()>,
+    ) -> Result<(OpenCard<'a>, oneshot::Receiver<Answered>), NotChanged> {
+        let id = self.next_id();
+        loop {
+            self.room_for_a_card().await;
+            let (_, consequences) = self.judge(request, &self.cfg.get())?;
+            let (answer, answered) = oneshot::channel();
+            *lock(&self.answer) = Some((id, answer));
+            let opened = Instant::now();
+            let shown = self.put(&Card {
+                id,
+                agent: request.agent.clone(),
+                change: request.change.clone(),
+                consequences: consequences.clone(),
+                phase: Phase::Asking { until: (opened + ANSWER_TIME).into_std() },
+            });
+            if shown {
+                let wishes = request.change.wishes();
+                let card = OpenCard { owner: self, id, wishes, consequences, opened, unanswered: true, _turn: turn };
+                return Ok((card, answered));
+            }
+        }
+    }
+
     /// The configuration `request` leads to and what follows from it, if the user may be asked now.
     fn judge(&self, request: &Request, cfg: &Config) -> Result<(Config, Vec<Consequence>), NotChanged> {
-        let allowed = cfg.agents.enabled && cfg.agents.rights.allow(Right::ChangeSettingsAndPrompts);
+        let allowed = cfg.agents.enabled && cfg.agents.rights.allow(request.change.right());
         if !allowed || self.screen.locked() {
             return Err(NotChanged::NotAllowed);
         }
@@ -240,8 +379,15 @@ impl Confirmations {
         {
             return Err(NotChanged::UserEdits);
         }
+        let records = matches!(request.change, Change::Recording(_));
+        if records && self.recordings.session().status().state != SessionState::Idle {
+            return Err(NotChanged::MeetingRuns);
+        }
         let changed = (request.apply)(cfg).ok_or(NotChanged::Outdated)?;
-        let consequences = consequences(cfg, &changed);
+        let consequences = match &request.change {
+            Change::Recording(recording) => recording.consequences(cfg),
+            _ => consequences(cfg, &changed),
+        };
         Ok((changed, consequences))
     }
 
@@ -268,10 +414,13 @@ impl Confirmations {
     /// Returns when something other than an answer closes the card.
     async fn overtaken(&self, request: &Request, shown: &[Consequence]) -> NotChanged {
         let (mut config, mut edited) = (self.cfg.subscribe(), self.edited.subscribe());
+        let mut meetings = self.recordings.session().subscribe();
+        let records = matches!(request.change, Change::Recording(_));
         let settings = async {
             loop {
                 let cfg = config.borrow_and_update().clone();
                 edited.mark_unchanged();
+                meetings.mark_unchanged();
                 if let Err(why) = self.judge_again(request, &cfg, shown) {
                     return why;
                 }
@@ -279,6 +428,7 @@ impl Confirmations {
                 tokio::select! {
                     () = changed(&mut config) => {}
                     () = changed(&mut edited) => {}
+                    () = changed(&mut meetings), if records => {}
                     () = sleep(LOCK_POLL) => {}
                 }
             }
@@ -293,8 +443,9 @@ impl Confirmations {
     async fn command_started(&self) {
         let (mut hud, mut kind) = (self.hud.clone(), self.run_kind.clone());
         loop {
-            let runs = *hud.borrow_and_update() != HudState::Hidden;
-            if runs && *kind.borrow_and_update() == RunKind::Command {
+            hud.mark_unchanged();
+            kind.mark_unchanged();
+            if self.command_runs() {
                 return;
             }
             tokio::select! {
@@ -302,6 +453,10 @@ impl Confirmations {
                 () = changed(&mut kind) => {}
             }
         }
+    }
+
+    fn command_runs(&self) -> bool {
+        *self.hud.borrow() != HudState::Hidden && *self.run_kind.borrow() == RunKind::Command
     }
 
     async fn room_for_a_card(&self) {
@@ -317,22 +472,35 @@ impl Confirmations {
         }
     }
 
-    /// The agent gets its answer at once; only the user sees this.
-    fn show_outcome(self: &Arc<Self>, id: u64, phase: Phase) {
-        self.card.send_if_modified(|card| match card {
-            Some(card) if card.id == id => {
-                card.phase = phase;
-                true
+    /// Needs no room beside a dictation, which only tells the user something else at the same time.
+    async fn room_for_a_message(&self) {
+        let (mut hud, mut kind, mut card) = (self.hud.clone(), self.run_kind.clone(), self.card.subscribe());
+        loop {
+            hud.mark_unchanged();
+            kind.mark_unchanged();
+            let free = card.borrow_and_update().is_none();
+            if free && !self.command_runs() && !self.screen.locked() {
+                return;
             }
-            _ => false,
-        });
+            tokio::select! {
+                () = changed(&mut hud) => {}
+                () = changed(&mut kind) => {}
+                () = changed(&mut card) => {}
+                () = sleep(LOCK_POLL) => {}
+            }
+        }
+    }
+
+    /// Only the user sees this.
+    fn show_outcome(self: &Arc<Self>, id: u64, phase: Phase, time: Duration) {
+        self.set_phase(id, phase);
         let this = self.clone();
         tokio::spawn(async move {
             tokio::select! {
-                () = sleep(OUTCOME_TIME) => {}
+                () = sleep(time) => {}
                 () = this.command_started() => {}
             }
-            this.card.send_replace(None);
+            this.take_down(id);
         });
     }
 
@@ -362,12 +530,21 @@ impl Confirmations {
 }
 
 impl Change {
+    fn right(&self) -> Right {
+        match self {
+            Self::Settings(_) | Self::Prompt(_) => Right::ChangeSettingsAndPrompts,
+            Self::Recording(_) | Self::RecordingStopped => Right::RecordMeetings,
+        }
+    }
+
     fn wishes(&self) -> Vec<Wish> {
         match self {
             Self::Settings(changes) => {
                 changes.iter().map(|change| Wish::Setting(change.setting, change.new.clone())).collect()
             }
             Self::Prompt(change) => vec![Wish::Prompt(change.prompt.id.clone(), change.new.clone())],
+            Self::Recording(_) => vec![Wish::Recording],
+            Self::RecordingStopped => Vec::new(),
         }
     }
 }
@@ -380,10 +557,12 @@ fn forget_old(unwanted: &mut Vec<Unwanted>, now: Instant) {
 struct OpenCard<'a> {
     owner: &'a Confirmations,
     id: u64,
-    wishes: &'a [Wish],
+    wishes: Vec<Wish>,
+    consequences: Vec<Consequence>,
     opened: Instant,
     /// Neither the user nor Dito ended it: the time ran out, or the agent cancelled or left.
     unanswered: bool,
+    _turn: tokio::sync::MutexGuard<'a, ()>,
 }
 
 impl Drop for OpenCard<'_> {
@@ -397,7 +576,7 @@ impl Drop for OpenCard<'_> {
             asks
         });
         if self.unanswered {
-            self.owner.left_unanswered(self.wishes, self.opened);
+            self.owner.left_unanswered(&self.wishes, self.opened);
         }
     }
 }
@@ -424,6 +603,7 @@ mod tests {
     use crate::agents::PromptName;
     use crate::config::{InsertMethod, RecordMode};
     use crate::i18n::Lang;
+    use crate::transcription::silent_session::SilentSession;
 
     #[derive(Default)]
     struct Screen(AtomicBool);
@@ -488,7 +668,9 @@ mod tests {
             let (hud, hud_rx) = watch::channel(HudState::Hidden);
             let (run_kind, run_kind_rx) = watch::channel(RunKind::Dictation);
             let screen = Arc::new(Screen::default());
-            let confirmations = Confirmations::new(cfg.clone(), hud_rx, run_kind_rx, screen.clone());
+            let (silent, _) = SilentSession::in_dir(dir.path());
+            let confirmations =
+                Confirmations::new(cfg.clone(), hud_rx, run_kind_rx, screen.clone(), silent.gate.clone());
             let card = confirmations.card();
             Self { cfg, hud, run_kind, screen, confirmations, card, dir }
         }
@@ -579,6 +761,7 @@ mod tests {
         let (first, cancel) = dito.ask(vec![paste_change()]);
         let old = dito.card().await;
         assert_eq!(dito.ask(vec![updates_change()]).0.await.unwrap(), Err(NotChanged::AnotherWaits));
+        assert!(!dito.confirmations.put(&Card { id: old.id + 1, ..old.clone() }), "no card takes the place of another");
         cancel.cancel();
         assert_eq!(first.await.unwrap(), Err(NotChanged::Cancelled));
         assert!(dito.no_card());

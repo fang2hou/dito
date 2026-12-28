@@ -28,6 +28,8 @@ Usage: dito <command>
                                        Find recorded meetings, newest first
   meeting read <id|current> [--notes] [--page <n>]
                                        Show the notes and the transcript, or only the notes
+  meeting record [--title <title>]     Ask the user to let Dito record a meeting
+  meeting stop                         Stop a recording that an agent started
   words add <word> ...                 Add up to 20 words to the wordbook
   text generate [--system <text>] <prompt>
                                        Have the text model of Dito write a text
@@ -97,6 +99,9 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Command, App), Str
         ["history", "read", id] => Command::Call(AgentTool::ReadHistory, json!({ "id": number(id)? })),
         ["meeting", "list", rest @ ..] => Command::Call(AgentTool::ListMeetings, search(rest)?),
         ["meeting", "read", meeting, rest @ ..] => Command::Call(AgentTool::ReadMeeting, read_meeting(meeting, rest)?),
+        ["meeting", "record"] => Command::Call(AgentTool::StartRecording, json!({})),
+        ["meeting", "record", "--title", title] => Command::Call(AgentTool::StartRecording, json!({ "title": title })),
+        ["meeting", "stop"] => Command::Call(AgentTool::StopRecording, json!({})),
         ["words", "add", words @ ..] => Command::Call(AgentTool::AddWords, json!({ "words": words })),
         ["text", "generate", "--system", system, prompt] => {
             Command::Call(AgentTool::GenerateText, json!({ "system": system, "prompt": prompt }))
@@ -221,6 +226,9 @@ mod tests {
                 AgentTool::ReadMeeting,
                 json!({ "meeting": "current", "notes_only": true }),
             ),
+            ("meeting record", AgentTool::StartRecording, json!({})),
+            ("meeting record --title Weekly", AgentTool::StartRecording, json!({ "title": "Weekly" })),
+            ("meeting stop", AgentTool::StopRecording, json!({})),
             (
                 "text generate --system Short. Hello",
                 AgentTool::GenerateText,

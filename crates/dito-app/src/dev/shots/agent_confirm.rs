@@ -5,12 +5,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use dito_core::agents::{Card, Change, Consequence, Phase, PromptChange, PromptName, Setting, SettingChange};
+use dito_core::agents::{
+    Card, Change, Consequence, Phase, PromptChange, PromptName, Recording, Setting, SettingChange, SpeechModel,
+};
 use dito_core::config::{Appearance, DisplayLanguage, RecordMode};
 use dito_core::controller::{ErrorAction, HudState};
 use dito_core::error::ErrorKind;
-use dito_core::i18n::Lang;
+use dito_core::i18n::{Lang, Tr};
 use dito_core::prompts::{AppRules, AppTarget, PromptId};
+use dito_core::transcription::Sources;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
@@ -115,7 +118,12 @@ fn slack_rules() -> Change {
     })
 }
 
-fn cases() -> Vec<Case> {
+fn recording(system: bool, speech_model: SpeechModel, title: Option<&str>) -> Change {
+    let sources = Sources { system, microphone: true };
+    Change::Recording(Recording { sources, speech_model, title: title.map(str::to_owned) })
+}
+
+fn cases(lang: Lang) -> Vec<Case> {
     let host = || "eastus2-long-resource-name.openai.azure.com".to_owned();
     let paste = || Case {
         name: "paste",
@@ -159,6 +167,24 @@ fn cases() -> Vec<Case> {
         "要点が三つ以上あるときだけ箇条書きにします。\n箇条書きの項目は、それぞれ一文で書きます。",
     );
     let prompt = |name, change| Case { name, change, consequences: Vec::new(), ..paste() };
+    let cloud = || Case {
+        name: "record-cloud",
+        change: recording(true, SpeechModel::Cloud("Qwen ASR".to_owned()), Some("週次定例")),
+        consequences: vec![
+            Consequence::SendsAudio { host: "api.example.com".to_owned() },
+            Consequence::SendsText { host: "llm.example.net".to_owned() },
+            Consequence::RecordsOthers,
+        ],
+        ..paste()
+    };
+    let local = || Case {
+        name: "record-local",
+        change: recording(false, SpeechModel::Local("sensevoice-small".to_owned()), None),
+        consequences: Vec::new(),
+        ..paste()
+    };
+    let long_title = "週次定例と来月のリリース計画についての打ち合わせ、および残っている課題の確認";
+    let cannot_open = lang.tr(Tr::TranscriptionAudioOpenFailed).to_owned();
     let toggle = HudState::Listening { mode: RecordMode::Toggle };
     let error = HudState::Error { kind: ErrorKind::Mic, detail: String::new(), action: ErrorAction::OpenSettings };
     vec![
@@ -187,6 +213,27 @@ fn cases() -> Vec<Case> {
         Case { room: LOWEST_ROOM, ..prompt("prompt-low", common_rules(false, COMMON, REWRITTEN)) },
         Case { room: LOWEST_ROOM, ..prompt("prompt-undo-low", common_rules(true, &small, COMMON)) },
         Case { outcome: Some(Phase::Changed), ..prompt("prompt-undone", common_rules(true, &small, COMMON)) },
+        cloud(),
+        Case {
+            name: "record-same-host",
+            change: recording(
+                true,
+                SpeechModel::Cloud("gpt-6-transcribe-diarize-preview".to_owned()),
+                Some(long_title),
+            ),
+            consequences: vec![
+                Consequence::SendsAudio { host: host() },
+                Consequence::SendsText { host: host() },
+                Consequence::RecordsOthers,
+            ],
+            ..cloud()
+        },
+        Case { name: "record-low", room: LOWEST_ROOM, ..cloud() },
+        local(),
+        Case { name: "record-starting", outcome: Some(Phase::Starting), ..local() },
+        Case { name: "record-started", outcome: Some(Phase::Changed), ..local() },
+        Case { name: "record-failed", outcome: Some(Phase::NotRecorded(cannot_open)), ..local() },
+        Case { name: "record-stopped", change: Change::RecordingStopped, consequences: Vec::new(), ..paste() },
         paste(),
     ]
 }
@@ -209,13 +256,18 @@ pub async fn run(st: &Arc<AppState>, dir: &Path, cx: &mut AsyncApp) {
                 c.general.hud_appearance = appearance;
                 c.general.display_language = language;
             });
-            for case in cases().into_iter().filter(|c| only.as_deref().is_none_or(|p| c.name.starts_with(p))) {
+            for case in cases(st.cfg.get().general.lang())
+                .into_iter()
+                .filter(|c| only.as_deref().is_none_or(|p| c.name.starts_with(p)))
+            {
+                let asks = case.change != Change::RecordingStopped;
+                let until = Instant::now() + Duration::from_secs(case.seconds_left);
                 let card = Card {
                     id: 1,
                     agent: case.agent.to_owned(),
                     change: case.change,
                     consequences: case.consequences,
-                    phase: Phase::Asking { until: Instant::now() + Duration::from_secs(case.seconds_left) },
+                    phase: if asks { Phase::Asking { until } } else { Phase::Changed },
                 };
                 let (view_st, state, asked) = (st.clone(), case.state, card.clone());
                 let window = open_card_window(cx, move |cx| {

@@ -359,15 +359,12 @@ fn value_text(value: SharedString, color: Hsla) -> Div {
 fn cloud_model_name(c: &Ctx, role: Role, engine: &EngineConfig) -> String {
     let asr = role::cloud_asr_configurations(role, engine);
     let polish = engine.text_configurations(c.lang);
-    let (model, name) = match asr.as_deref() {
-        Some(asr) => (
-            asr.active().and_then(|active| active.config["connection"]["model"].as_str()).unwrap_or(""),
-            asr.active_name(),
-        ),
-        None => {
-            let active = polish.active();
-            (active.map_or("", |active| active.target.model()), active.map(|active| active.name.as_str()))
-        }
+    let name = match asr.as_deref() {
+        Some(asr) => asr.active_model(),
+        None => polish.active().map_or("", |active| {
+            let model = active.target.model();
+            if model.is_empty() { active.name.as_str() } else { model }
+        }),
     };
-    if model.is_empty() { name.unwrap_or("—") } else { model }.to_owned()
+    if name.is_empty() { "—" } else { name }.to_owned()
 }

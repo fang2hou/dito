@@ -11,6 +11,7 @@ mod history;
 mod meetings;
 mod moment;
 mod prompts;
+mod recording;
 mod server;
 mod settings;
 mod socket;
@@ -30,6 +31,7 @@ pub use access::{Access, Action, Outcome, PromptName, shown_text};
 pub use confirm::{ANSWER_TIME, Card, Change, Confirmations, NotChanged, Phase, Request, ScreenLock};
 pub use consequence::Consequence;
 pub use difference::{Difference, Line, PromptChange};
+pub use recording::{Recording, SpeechModel};
 use server::AgentServer;
 pub use settings::{Setting, SettingChange};
 pub use socket::ClaimError;
@@ -41,7 +43,7 @@ use crate::controller::HudState;
 use crate::factory::LocalBackend;
 use crate::local_api::{Backend, InstalledModels};
 use crate::store::{Store, StoreError};
-use crate::transcription::TranscriptionStatus;
+use crate::transcription::RecordingGate;
 
 /// Accepting fails when the process has no file descriptor left, so the next try waits.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
@@ -56,7 +58,7 @@ pub struct Deps {
     pub cfg: Arc<ConfigStore>,
     pub data_dir: PathBuf,
     pub hud: watch::Receiver<HudState>,
-    pub transcription: watch::Receiver<TranscriptionStatus>,
+    pub recordings: Arc<RecordingGate>,
     pub local: Arc<dyn LocalBackend>,
     pub permissions: Arc<dyn PermissionStates>,
     pub confirmations: Arc<Confirmations>,

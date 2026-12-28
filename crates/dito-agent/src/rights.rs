@@ -7,6 +7,7 @@ pub enum Right {
     AddWords,
     UseModels,
     ChangeSettingsAndPrompts,
+    RecordMeetings,
 }
 
 /// One set for every agent, because an agent's name is only a claim. All off by default.
@@ -17,6 +18,7 @@ pub struct Rights {
     pub add_words: bool,
     pub use_models: bool,
     pub change_settings_and_prompts: bool,
+    pub record_meetings: bool,
 }
 
 impl Rights {
@@ -26,6 +28,7 @@ impl Rights {
             Right::AddWords => self.add_words,
             Right::UseModels => self.use_models,
             Right::ChangeSettingsAndPrompts => self.change_settings_and_prompts,
+            Right::RecordMeetings => self.record_meetings,
         }
     }
 }
