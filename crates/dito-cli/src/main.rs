@@ -35,6 +35,10 @@ Usage: dito <command>
   settings read                        List the settings agents may change
   settings change <name>=<value> ...   Change up to three settings, all of them or none
   prompts read <ja|en|zh>              Show the prompts for one language
+  prompts change <ja|en|zh> <common|app id> <text> [--example <text>] ...
+                                       Replace a prompt, and its examples if any are given
+  prompts undo <ja|en|zh> <common|app id>
+                                       Bring back the prompt the user had before agents changed it
   open                                 Start Dito in the background
   mcp                                  Serve MCP over stdio, for the configuration of an agent
   skill                                Print the manual for agents
@@ -102,6 +106,12 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<(Command, App), Str
         ["settings", "read"] => Command::Call(AgentTool::ReadSettings, json!({})),
         ["settings", "change", changes @ ..] => Command::Call(AgentTool::ChangeSettings, wanted(changes)?),
         ["prompts", "read", language] => Command::Call(AgentTool::ReadPrompts, json!({ "language": language })),
+        ["prompts", "change", language, target, instruction, examples @ ..] => {
+            Command::Call(AgentTool::ChangePrompt, new_prompt(language, target, instruction, examples)?)
+        }
+        ["prompts", "undo", language, target] => {
+            Command::Call(AgentTool::UndoPromptChange, json!({ "language": language, "target": target }))
+        }
         ["open"] => Command::Open,
         ["mcp"] => Command::Mcp,
         ["skill"] => Command::Print(MANUAL.to_owned()),
@@ -156,6 +166,21 @@ fn wanted(changes: &[&str]) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({ "changes": changes? }))
+}
+
+fn new_prompt(language: &str, target: &str, instruction: &str, examples: &[&str]) -> Result<Value, String> {
+    let mut wanted = json!({ "language": language, "target": target, "instruction": instruction });
+    if !examples.is_empty() {
+        let examples: Result<Vec<_>, _> = examples
+            .chunks(2)
+            .map(|pair| match pair {
+                ["--example", example] => Ok(*example),
+                _ => Err("each example is written as --example <text>".to_owned()),
+            })
+            .collect();
+        wanted["examples"] = json!(examples?);
+    }
+    Ok(wanted)
 }
 
 async fn run(command: Command, app: App) -> Result<(), Unavailable> {

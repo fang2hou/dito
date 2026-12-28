@@ -303,10 +303,14 @@ pub(super) fn circle_shell(id: impl Into<ElementId>, size: CircleSize, appearanc
 }
 
 pub fn close_button(id: impl Into<ElementId>, p: &Palette, on_click: Cb) -> Stateful<Div> {
+    close_button_with(id, p, CircleSize::Small, on_click)
+}
+
+pub fn close_button_with(id: impl Into<ElementId>, p: &Palette, size: CircleSize, on_click: Cb) -> Stateful<Div> {
     circle_control(
         id,
         Ic::X,
-        CircleSize::Small,
+        size,
         CircleAppearance { background: None, foreground: p.text, border: None, hover: Some(p.sub) },
     )
     .cursor_pointer()

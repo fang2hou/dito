@@ -3,6 +3,7 @@ use std::time::SystemTime;
 use tokio::sync::watch;
 
 use super::settings::SettingChange;
+use crate::prompts::PromptId;
 
 const MAX_ENTRIES: usize = 50;
 const MAX_NAME: usize = 32;
@@ -28,6 +29,16 @@ pub enum Action {
     ReadPrompts,
     /// Empty when the request named a setting that agents cannot change.
     ChangeSettings(Vec<SettingChange>),
+    /// `None` when the request named a prompt Dito does not have, or was turned away before Dito looked.
+    ChangePrompt(Option<PromptName>),
+    UndoPromptChange(Option<PromptName>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptName {
+    pub id: PromptId,
+    /// `None` for the common rules and for the rules of all other apps, which the app calls by their own names.
+    pub app: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +50,7 @@ pub enum Outcome {
     /// By the user or by Dito.
     Refused,
     TimedOut,
-    /// By the agent, or because a setting changed meanwhile.
+    /// By the agent, or because the old value changed meanwhile.
     Cancelled,
     Busy,
 }
@@ -71,34 +82,43 @@ pub(super) fn shown_name(claimed: &str) -> String {
     one_line(&seen).chars().take(MAX_NAME).collect()
 }
 
-/// Text an agent chose, as one line that looks like what it is. Characters that hide or reorder text could make the
-/// user agree to something else than they read, so each becomes a space, and one that shapes another character stays only
-/// where it does: a row of them, or one behind every letter, can carry a whole text.
+/// Text an agent chose, as one line that looks like what it is.
 pub fn shown_text(text: &str) -> String {
-    let mut seen = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if hides_text(c) {
-            seen.push(' ');
-        } else if !shapes_letters(c) || has_effect(c, seen.chars().next_back(), chars.peek().copied()) {
-            seen.push(c);
-        }
-    }
-    one_line(&seen)
+    one_line(&readable(text))
 }
 
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Characters that hide or reorder text could make the user agree to something else than they read, so each becomes a
+/// space, and one that shapes another character stays only where it does: a row of them, or one behind every letter, can
+/// carry a whole text. A tab keeps its level only where it indents a line.
+pub(super) fn readable(text: &str) -> String {
+    let mut seen = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    let mut indents = true;
+    while let Some(c) = chars.next() {
+        indents &= c.is_whitespace();
+        if indents && c == '\t' {
+            seen.push_str("    ");
+        } else if hides_text(c) {
+            seen.push(' ');
+        } else if !shapes_letters(c) || has_effect(c, seen.chars().next_back(), chars.peek().copied()) {
+            seen.push(c);
+        }
+    }
+    seen
+}
+
 /// Control characters, what Unicode calls format characters and default ignorable ones, where they are used outside
-/// single scripts, and the letters and symbols that are drawn as nothing or as a gap.
+/// single scripts, and the letters, symbols and unassigned characters that the system font draws as nothing or as a gap.
 fn hides_text(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff0}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{e00}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{181a}'..='\u{181f}' | '\u{1879}'..='\u{187f}' | '\u{18ab}'..='\u{18af}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{a48d}'..='\u{a48f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fb0f}' | '\u{fff0}'..='\u{fffc}' | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e00ff}' | '\u{e01f0}'..='\u{e0fff}')
 }
 
 /// Nothing by itself, but a part of the word it is in: it chooses the form of a kanji, an emoji or a Mongolian letter,

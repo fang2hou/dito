@@ -83,7 +83,7 @@ impl PromptsPage {
         )
     }
 
-    fn remove_application(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn remove_application(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let removed_target = self.target.clone();
         let before = self.drafts.clone();
         self.drafts.remove_target(&removed_target);
@@ -94,7 +94,9 @@ impl PromptsPage {
             return;
         }
         for lang in Lang::PROMPT_LANGUAGES {
-            self.histories.remove(&(lang, Some(removed_target.clone())));
+            let prompt = PromptId { language: lang, target: Some(removed_target.clone()) };
+            self.histories.remove(&prompt);
+            self.edited.remove(&prompt);
         }
         self.apps = app_choices(&self.drafts);
         self.target = AppTarget::General;

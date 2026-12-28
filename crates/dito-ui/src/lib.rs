@@ -59,8 +59,8 @@ pub use assets::{Assets, FontFile, mplus_1p, plex_sans_sc};
 pub use banner::{BannerAction, BannerTone, banner, banner_with_tone, dismissible_banner, notice_strip};
 pub use button::{
     BtnKind, BtnSize, CONTROL_H, CircleAppearance, CircleSize, bare_icon_button, button, button_with, circle_control,
-    circle_control_with_glyph, close_button, disabled_button, disabled_icon_button, disabled_icon_button_with,
-    icon_button, icon_button_with, labeled_icon_button, status_disc,
+    circle_control_with_glyph, close_button, close_button_with, disabled_button, disabled_icon_button,
+    disabled_icon_button_with, icon_button, icon_button_with, labeled_icon_button, status_disc,
 };
 pub use callbacks::{Cb, CopyCb, IndexCb, ToggleCb, cbk, cbk_copy, cbk_idx, click_cb};
 pub use chip::{chip_surface, selection_ring, wordbook_chip_surface};
@@ -93,7 +93,7 @@ pub use inputs::{
 };
 pub use layout::{
     StatusTone, card, card_segment, drag_area, group, page_title, row, row_described, row_described_lines,
-    source_label, status_chip, status_tag, text_link, tinted_tag,
+    small_text_link, source_label, status_chip, status_tag, text_link, tinted_tag,
 };
 pub use markdown_notes::{NoteBlock, NoteSpan, NoteStyle, OpenLink, markdown_notes, parse_markdown_notes};
 pub use menu_button::{menu_button, menu_button_on};

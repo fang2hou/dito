@@ -213,7 +213,14 @@ pub const BUILTIN_APP_RULES: &[BuiltinAppRules] = &[
     },
 ];
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+/// One prompt of the Prompts page: the common rules (`target` is `None`) or the rules of one app, in one language.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PromptId {
+    pub language: Lang,
+    pub target: Option<AppTarget>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct AppRules {
     pub instruction: String,
@@ -353,6 +360,32 @@ impl Prompts {
             Lang::Ja => &mut self.ja,
             Lang::Zh => &mut self.zh,
             _ => &mut self.en,
+        }
+    }
+
+    pub fn ids(&self) -> Vec<PromptId> {
+        let own = self.applications.keys().cloned().map(AppTarget::Application);
+        let targets: Vec<_> = std::iter::once(None).chain(AppTarget::all().into_iter().chain(own).map(Some)).collect();
+        Lang::PROMPT_LANGUAGES
+            .into_iter()
+            .flat_map(|language| targets.iter().cloned().map(move |target| PromptId { language, target }))
+            .collect()
+    }
+
+    /// The common rules never have examples.
+    pub fn text(&self, id: &PromptId) -> AppRules {
+        let set = self.set(id.language);
+        match &id.target {
+            None => AppRules { instruction: set.base.clone(), samples: Vec::new() },
+            Some(target) => set.app_rules(target).clone(),
+        }
+    }
+
+    pub fn set_text(&mut self, id: &PromptId, text: AppRules) {
+        let set = self.set_mut(id.language);
+        match &id.target {
+            None => set.base = text.instruction,
+            Some(target) => *set.app_rules_mut(target) = text,
         }
     }
 

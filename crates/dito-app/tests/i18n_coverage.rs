@@ -13,6 +13,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("dev/mock_router.rs", "*"),
     // The text the command HUD shots show in the answer, confirm and typing windows (user content).
     ("dev/shots/hud.rs", "*"),
+    // Prompts as the user and an agent write them.
+    ("dev/shots/agent_confirm.rs", "*"),
     // The sample sentences of the README animations (user content, not UI copy).
     ("dev/shots/readme_film.rs", "*"),
     // The dictations the History shots seed (user content, not UI copy).
@@ -29,6 +31,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("dev/shots/compare.rs", "*"),
     // List separator chosen per language in code (the ideographic comma, for Japanese and Chinese).
     ("ui/format.rs", "、"),
+    // The sign of an added line, as wide as the minus sign beside it.
+    ("hud/view/agent_card.rs", "＋"),
 ];
 
 fn src_dir() -> PathBuf {

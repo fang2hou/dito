@@ -6,10 +6,11 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dito_core::agents::{ANSWER_TIME, Card, Consequence, Phase, SettingChange};
+use dito_core::agents::{ANSWER_TIME, Card, Change, Consequence, Difference, Line, Phase, PromptChange, SettingChange};
 use dito_core::i18n::{Lang, Tr, fmt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -32,17 +33,34 @@ const CARD_EDGE: f32 = 0.75;
 const INNER_W: f32 = CARD_W - 2. * (CARD_PAD + CARD_EDGE);
 const CHANGES_PAD: f32 = 12.;
 /// Keeps the scroll thumb out of the box's round corners.
-const CHANGES_INSET: f32 = 4.;
+const BOX_INSET: f32 = 4.;
 const CHANGE_W: f32 = INNER_W - 2. * CHANGES_PAD;
 const ARROW: f32 = 14.;
 const VALUE_GAP: f32 = 8.;
 const LINE_H: f32 = 20.;
+const SMALL_LINE_H: f32 = 18.;
+const SIGN_W: f32 = 14.;
+const EXAMPLES_GAP: f32 = 6.;
+const FOOTER_H: f32 = 29.;
 const TIME_LINE_H: f32 = 2.;
 
 const CLICKS_IGNORED: Duration = Duration::from_millis(600);
 const FADE: Duration = Duration::from_millis(120);
 
+/// Between two rows of a prompt.
+const ROWS_GAP: f32 = 4.;
+const ROWS_PAD: f32 = 10. - BOX_INSET;
+
+type Rows = Rc<RefCell<Vec<Range<Pixels>>>>;
 type Regions = Rc<RefCell<Vec<Bounds<Pixels>>>>;
+
+/// What decides how much of the changes the last frame could show.
+#[derive(Clone, Copy, PartialEq)]
+struct Layout {
+    room: f32,
+    compact: bool,
+    counts_lines: bool,
+}
 
 pub(super) struct CardUi {
     card: Option<Card>,
@@ -56,20 +74,26 @@ pub(super) struct CardUi {
     fits: bool,
     /// Only the servers stay beside the changes, and every other consequence scrolls with them.
     compact: bool,
-    /// The room the last frame laid the card out in, and whether it was compact.
-    laid_out: Option<(f32, bool)>,
+    laid_out: Option<Layout>,
     /// Since when the card is on the screen as it is now.
     shown: Option<Instant>,
     /// Where the last frame had it in the window.
     place: Option<Bounds<Pixels>>,
     /// The mouse button went down on the card after the first moments.
     pressed: bool,
+    /// Of a prompt; empty for settings.
+    difference: Difference,
+    /// Where the rows of the difference are in the list. The first frame measures them, and later ones draw only those
+    /// near the part in view, because a prompt can have thousands.
+    rows: Rows,
     scroll: ScrollHandle,
     /// The card's bounds in the last frame, which the pointer poll reads.
     regions: Regions,
     /// From the card's bottom edge to the highest place its top edge may reach.
     room: f32,
     time_tick: Option<i32>,
+    /// How many lines the last frame had below its lower edge.
+    below: usize,
     /// When the last card left.
     closed: Option<Instant>,
 }
@@ -88,10 +112,13 @@ impl Default for CardUi {
             shown: None,
             place: None,
             pressed: false,
+            difference: Difference::default(),
+            rows: Rows::default(),
             scroll: ScrollHandle::new(),
             regions: Regions::default(),
             room: CARD_MAX_H,
             time_tick: None,
+            below: 0,
             closed: None,
         }
     }
@@ -125,18 +152,52 @@ impl CardUi {
         (self.outcome_since.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.)
     }
 
+    /// How many lines of a prompt are not fully shown below, a folded stretch as one.
+    fn lines_below(&self) -> usize {
+        let end = self.in_view().end + px(0.5);
+        let rows = difference_rows(&self.difference);
+        let places = self.rows.borrow();
+        rows.iter().zip(places.iter()).filter(|(row, place)| matches!(row, Row::Line(_)) && place.end > end).count()
+    }
+
+    /// The part of the list that is in view.
+    fn in_view(&self) -> Range<Pixels> {
+        let start = -self.scroll.offset().y;
+        start..start + self.scroll.bounds().size.height
+    }
+
+    /// Whether a row is drawn. One more card above and below leaves no gap when a scroll goes far.
+    fn is_near(&self, place: &Range<Pixels>) -> bool {
+        let view = self.in_view();
+        place.end >= view.start - px(CARD_MAX_H) && place.start <= view.end + px(CARD_MAX_H)
+    }
+
     /// Follows what the last frame measured. `false` when the screen has no room for the card.
     fn fit(&mut self) -> bool {
-        if self.laid_out == Some((self.room, self.compact)) {
-            let cut = self.scroll.max_offset().y > px(0.) && self.scroll.bounds().size.height < px(LEAST_IN_VIEW);
-            if cut && self.compact {
-                return false;
-            }
-            self.fits = !cut;
-            self.compact |= cut;
+        let layout = Layout { room: self.room, compact: self.compact, counts_lines: self.lines_below() > 0 };
+        if self.laid_out.replace(layout) != Some(layout) {
+            return true;
         }
-        self.laid_out = Some((self.room, self.compact));
+        let cut = self.scroll.max_offset().y > px(0.) && self.scroll.bounds().size.height < px(LEAST_IN_VIEW);
+        if cut && self.compact {
+            return false;
+        }
+        self.compact |= cut;
+        if !cut && !std::mem::replace(&mut self.fits, true) {
+            self.show_first_change();
+        }
+        self.fits = !cut;
         true
+    }
+
+    /// The lines before the first change of a prompt can be long.
+    fn show_first_change(&self) {
+        let changed = |row: &Row| matches!(row, Row::Line(Line::Removed(_) | Line::Added(_)));
+        let Some(first) = difference_rows(&self.difference).iter().position(changed) else { return };
+        let Some(place) = self.rows.borrow().get(first).cloned() else { return };
+        if place.end > self.in_view().end {
+            self.scroll.set_offset(point(px(0.), -place.start.min(self.scroll.max_offset().y)));
+        }
     }
 
     /// Whether the card looks different than in the last frame.
@@ -148,7 +209,9 @@ impl CardUi {
             Phase::Asking { until } => Some((time_left(until) * INNER_W * 2.).round() as i32),
             Phase::Changed | Phase::NotSaved => None,
         });
-        std::mem::replace(&mut self.time_tick, tick) != tick
+        let below = self.lines_below();
+        let counted = std::mem::replace(&mut self.below, below) != below;
+        std::mem::replace(&mut self.time_tick, tick) != tick || counted
     }
 }
 
@@ -164,7 +227,11 @@ impl HudView {
         let known = self.card.card.as_ref().map(|card| card.id);
         if card.as_ref().map(|card| card.id) != known {
             let closed = known.map(|_| Instant::now()).or(self.card.closed);
-            self.card = CardUi { card, closed, ..CardUi::default() };
+            let difference = match card.as_ref().map(|card| &card.change) {
+                Some(Change::Prompt(change)) => change.difference(),
+                Some(Change::Settings(_)) | None => Difference::default(),
+            };
+            self.card = CardUi { card, difference, closed, ..CardUi::default() };
         } else {
             self.card.asked = std::mem::replace(&mut self.card.card, card);
             self.card.outcome_since = Instant::now();
@@ -239,7 +306,7 @@ impl HudView {
             .into_iter()
             .collect();
         let opacity = if layers.is_empty() { 1. } else { fade };
-        layers.push(placed(outcome(p, lang, card.phase, &self.card.regions)).opacity(opacity));
+        layers.push(placed(outcome(p, lang, &card, &self.card.regions)).opacity(opacity));
         layers
     }
 
@@ -250,27 +317,32 @@ impl HudView {
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(move |view, _, _, _| view.press_card(now.now())))
             .child(head(p, lang, card))
-            .child(self.content(p, lang, card, cx))
+            .child(match &card.change {
+                Change::Settings(changes) => self.settings(p, lang, changes, &card.consequences, cx),
+                Change::Prompt(change) => self.prompt(p, lang, change, cx),
+            })
             .child(self.answers(p, lang, card, cx))
     }
 
     /// The changes are the part that gives way when the card would get too high. The user is asked because of the servers
     /// their content goes to, so these never scroll out of view.
-    fn content(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
-        let column = || div().w_full().min_h(px(0.)).flex().flex_col();
-        let changes = card.changes.iter().map(|change| change_rows(p, lang, change).flex_none());
-        let changes = column().gap(px(CHANGES_PAD)).py(px(CHANGES_PAD - CHANGES_INSET)).children(changes);
-        let boxed =
-            |changes: Div| column().px(px(CHANGES_PAD)).py(px(CHANGES_INSET)).rounded(px(10.)).bg(p.seg).child(changes);
+    fn settings(
+        &self,
+        p: &Palette,
+        lang: Lang,
+        changes: &[SettingChange],
+        consequences: &[Consequence],
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let changes = changes.iter().map(|change| change_rows(p, lang, change).flex_none());
+        let changes = column().gap(px(CHANGES_PAD)).py(px(CHANGES_PAD - BOX_INSET)).children(changes);
+        let boxed = |list: Div| changes_box(p, list, [CHANGES_PAD; 2]);
         let lines = |consequences: Vec<&Consequence>| {
-            let lines = consequences.iter().map(|consequence| {
-                text(consequence.text(lang), tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H))
-            });
+            let lines = consequences.iter().map(|consequence| note(p, consequence.text(lang)));
             (!consequences.is_empty()).then(|| column().flex_none().gap(px(4.)).children(lines))
         };
         let mut servers = HashSet::new();
-        let (stay, scroll): (Vec<_>, Vec<_>) = card
-            .consequences
+        let (stay, scroll): (Vec<_>, Vec<_>) = consequences
             .iter()
             .partition(|consequence| !self.card.compact || consequence.host().is_some_and(|host| servers.insert(host)));
         let list = if self.card.compact {
@@ -280,6 +352,69 @@ impl HudView {
             boxed(self.scrolling(p, changes, cx))
         };
         column().gap(px(CARD_GAP)).child(list).children(lines(stay))
+    }
+
+    /// Its lines scroll below its name.
+    fn prompt(&self, p: &Palette, lang: Lang, change: &PromptChange, cx: &mut Context<Self>) -> Div {
+        let shown = &self.card.difference;
+        let name = text(ui::prompt_name(lang, &change.prompt), tx(13.), FontWeight::MEDIUM, p.text);
+        let count = text(line_count(lang, shown), tx(12.), FontWeight::NORMAL, p.muted);
+        let head = column()
+            .flex_none()
+            .gap(px(1.))
+            .child(name.w_full().line_height(px(LINE_H)))
+            .child(count.w_full().line_height(px(SMALL_LINE_H)));
+        let undo = change.undo.then(|| note(p, lang.tr(Tr::AgentConfirmUndoNote).to_owned()).flex_none());
+        let (scrolled, below) = if self.card.compact { (undo, None) } else { (None, undo) };
+        let list = column()
+            .gap(px(ROWS_GAP))
+            .py(px(ROWS_PAD))
+            .child(self.rows(p, lang))
+            .children(scrolled.map(|note| note.pt(px(EXAMPLES_GAP))));
+        let more = self.card.lines_below();
+        let footer = (more > 0).then(|| {
+            let label =
+                text(fmt::agent_confirm_lines_more(lang, &more.to_string()), tx(12.), FontWeight::NORMAL, p.muted);
+            div()
+                .flex_none()
+                .w_full()
+                .h(px(FOOTER_H))
+                .border_t_1()
+                .border_color(p.border_strong)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(label.line_height(px(SMALL_LINE_H)))
+        });
+        let lines = changes_box(p, self.scrolling(p, list, cx), [8., 14.]).children(footer);
+        let lines = column().gap(px(8.)).child(head).child(lines);
+        column().gap(px(CARD_GAP)).child(lines).children(below)
+    }
+
+    fn rows(&self, p: &Palette, lang: Lang) -> Div {
+        let rows = difference_rows(&self.card.difference).into_iter();
+        let draw = |row: Row| match row {
+            Row::Line(line) => line_row(p, lang, line),
+            Row::ExamplesTitle => {
+                let title = text(lang.tr(Tr::AgentConfirmExamples), tx(12.), FontWeight::MEDIUM, p.text);
+                title.flex_none().w_full().pt(px(EXAMPLES_GAP)).line_height(px(SMALL_LINE_H))
+            }
+        };
+        let places = self.card.rows.borrow();
+        let Some(last) = places.last() else {
+            let places = self.card.rows.clone();
+            return column().flex_none().gap(px(ROWS_GAP)).children(rows.map(draw)).on_children_prepainted(
+                move |rows, _, _| {
+                    let Some(top) = rows.first().map(|row| row.top() - px(ROWS_PAD)) else { return };
+                    *places.borrow_mut() = rows.iter().map(|row| row.top() - top..row.bottom() - top).collect();
+                },
+            );
+        };
+        let near = rows.zip(places.iter()).filter(|(_, place)| self.card.is_near(place));
+        let near = near.map(|(row, place)| {
+            div().absolute().top(place.start - px(ROWS_PAD)).left_0().right_0().flex().flex_col().child(draw(row))
+        });
+        div().relative().flex_none().w_full().h(last.end - px(ROWS_PAD)).children(near)
     }
 
     fn scrolling(&self, p: &Palette, list: Div, cx: &mut Context<Self>) -> Div {
@@ -295,7 +430,7 @@ impl HudView {
             .track_scroll(scroll)
             .on_scroll(cx.listener(|_, _: &ScrollEvent, _, cx| cx.notify()));
         let thumb = ui::overlay_thumb("agent-card-thumb", p, true, extent, 0.);
-        div().relative().w_full().min_h(px(0.)).flex().flex_col().child(list).child(thumb)
+        column().relative().child(list).child(thumb)
     }
 
     fn answers(&self, p: &Palette, lang: Lang, card: &Card, cx: &mut Context<Self>) -> Div {
@@ -328,6 +463,25 @@ fn placed(card: Div) -> Div {
     div().absolute().left_0().right_0().bottom(px(CARD_BOTTOM)).flex().justify_center().child(card)
 }
 
+fn column() -> Div {
+    div().w_full().min_h(px(0.)).flex().flex_col()
+}
+
+/// What follows from a change.
+fn note(p: &Palette, content: String) -> Div {
+    text(content, tx(13.), FontWeight::NORMAL, p.text).w_full().line_height(px(LINE_H))
+}
+
+/// `sides` are its left and right padding.
+fn changes_box(p: &Palette, list: Div, sides: [f32; 2]) -> Div {
+    let [left, right] = sides;
+    column().rounded(px(10.)).bg(p.seg).child(column().pl(px(left)).pr(px(right)).py(px(BOX_INSET)).child(list))
+}
+
+fn undoes(card: &Card) -> bool {
+    matches!(&card.change, Change::Prompt(change) if change.undo)
+}
+
 fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
     let named = !card.agent.is_empty();
     let from = if named {
@@ -336,6 +490,7 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
         lang.tr(Tr::AgentConfirmFromUnnamed).to_owned()
     };
     let from = text(from, tx(13.), FontWeight::NORMAL, p.text);
+    let title = if undoes(card) { Tr::AgentConfirmUndoTitle } else { Tr::AgentConfirmTitle };
     let note = text(lang.tr(Tr::AgentConfirmNameNote), tx(12.), FontWeight::NORMAL, p.muted);
     div()
         .flex_none()
@@ -343,7 +498,7 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
         .flex()
         .flex_col()
         .gap(px(4.))
-        .child(text(lang.tr(Tr::AgentConfirmTitle), tx(14.), FontWeight::BOLD, p.text).w_full().line_height(px(22.)))
+        .child(text(lang.tr(title), tx(14.), FontWeight::BOLD, p.text).w_full().line_height(px(22.)))
         .child(
             div()
                 .w_full()
@@ -353,6 +508,53 @@ fn head(p: &Palette, lang: Lang, card: &Card) -> Div {
                 .child(from.w_full().line_height(px(LINE_H)).truncate())
                 .children(named.then(|| note.w_full().line_height(px(18.)))),
         )
+}
+
+enum Row<'a> {
+    Line(&'a Line),
+    ExamplesTitle,
+}
+
+fn difference_rows(shown: &Difference) -> Vec<Row<'_>> {
+    let title = (!shown.examples.is_empty()).then_some(Row::ExamplesTitle);
+    shown.instruction.iter().map(Row::Line).chain(title).chain(shown.examples.iter().map(Row::Line)).collect()
+}
+
+fn line_count(lang: Lang, shown: &Difference) -> String {
+    match (shown.added, shown.removed) {
+        (added, 0) => fmt::agent_confirm_lines_added(lang, &added.to_string()),
+        (0, removed) => fmt::agent_confirm_lines_removed(lang, &removed.to_string()),
+        (added, removed) => fmt::agent_confirm_lines_changed(lang, &added.to_string(), &removed.to_string()),
+    }
+}
+
+/// The sign and the strike through say what happens to a line, so it does not depend on color.
+fn line_row(p: &Palette, lang: Lang, line: &Line) -> Div {
+    let (sign, content, color) = match line {
+        Line::Removed(content) => ("−", content, p.muted),
+        Line::Added(content) => ("＋", content, p.text),
+        Line::Unchanged(content) => ("", content, p.muted),
+        Line::Folded(count) => {
+            let rule = || div().flex_1().h(px(1.)).bg(p.border_strong);
+            let label = text(
+                fmt::agent_confirm_lines_unchanged(lang, &count.to_string()),
+                tx(12.),
+                FontWeight::NORMAL,
+                p.muted,
+            );
+            let label = label.flex_none().line_height(px(SMALL_LINE_H));
+            let row = div().flex_none().w_full().flex().items_center().gap(px(8.));
+            return row.child(rule()).child(label).child(rule());
+        }
+    };
+    let sign = text(sign, tx(12.), FontWeight::MEDIUM, color).flex_none().w(px(SIGN_W)).line_height(px(SMALL_LINE_H));
+    let content = text(content.clone(), tx(12.), FontWeight::NORMAL, color)
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(SMALL_LINE_H))
+        .line_height(px(SMALL_LINE_H))
+        .when(matches!(line, Line::Removed(_)), |content| content.line_through());
+    div().flex_none().w_full().flex().items_start().gap(px(4.)).child(sign).child(content)
 }
 
 /// Short values share a line; otherwise the new one goes below the old one.
@@ -376,9 +578,10 @@ fn change_rows(p: &Palette, lang: Lang, change: &SettingChange) -> Div {
 }
 
 /// It keeps the clicks for itself: the second one of a double-click must not reach the app below.
-fn outcome(p: &Palette, lang: Lang, phase: Phase, regions: &Regions) -> Div {
-    let (glyph, message) = match phase {
+fn outcome(p: &Palette, lang: Lang, card: &Card, regions: &Regions) -> Div {
+    let (glyph, message) = match card.phase {
         Phase::NotSaved => (Ic::Alert, Tr::ModelsSaveFailed),
+        Phase::Changed | Phase::Asking { .. } if undoes(card) => (Ic::Check, Tr::AgentConfirmUndone),
         Phase::Changed | Phase::Asking { .. } => (Ic::Check, Tr::AgentConfirmChanged),
     };
     let message = text(lang.tr(message), tx(14.), FontWeight::MEDIUM, p.text).min_w(px(0.)).line_height(px(LINE_H));
