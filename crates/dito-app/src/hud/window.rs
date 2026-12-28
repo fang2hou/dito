@@ -5,8 +5,7 @@ use std::sync::Arc;
 use dito_core::config::HudPosition;
 use dito_core::controller::HudState;
 use dito_platform::system::{
-    HudFollowState, HudNativeWindow, HudWindowMove, NapGuard, PointerContact, give_front_back, pointer_location,
-    source_app_in_front,
+    HudFollowState, HudNativeWindow, HudWindowMove, NapGuard, give_front_back, pointer_location, source_app_in_front,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -27,6 +26,7 @@ pub const WIN_PAD: f32 = 10.0;
 
 /// A window that opens for a confirmation card is this much taller, which holds the tallest one (600 pt). Every other
 /// window stays low, because macOS treats it as one block: on a screen above it, and while something is dragged over it.
+/// A dictation that outlives a card keeps the tall one, because a change of size could show as a jump of the capsule.
 pub const CARD_HEADROOM: f32 = 280.;
 /// The confirmation card ends this far below the menu bar.
 const MENU_BAR_GAP: f32 = 12.;
@@ -200,6 +200,10 @@ impl Placement {
         if !pointer.button_down {
             native.set_click_through(!interactive);
         }
+        if view.card_is_open() && view.card_top().is_none() {
+            // Its place depends on its height, which the next frame measures.
+            return (None, key, interval);
+        }
         let anchor = crate::onboarding::try_anchor(cx).filter(|_| !view.card_is_open());
         let movement = if let Some(anchor) = anchor {
             self.follow = HudFollowState::default();
@@ -210,13 +214,7 @@ impl Placement {
                 HudPosition::Centered if pointer.button_down => None,
                 HudPosition::Centered => native.center_above_dock(clearance),
                 HudPosition::Pointer => {
-                    // The user has to reach the card's buttons, so it stays where it came up.
-                    let card_stands = view.card_is_open() && self.follow.placed();
-                    let contact = if interactive || pointer.button_down || card_stands {
-                        PointerContact::OnControls
-                    } else {
-                        PointerContact::Away
-                    };
+                    let contact = self.follow.contact(view.card_id(), interactive || pointer.button_down);
                     native.follow_pointer(&mut self.follow, contact, view.card_top().map(|top| top + MENU_BAR_GAP))
                 }
             }

@@ -131,6 +131,7 @@ fn bedrock_host(region: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::DisplayLanguage;
 
     const HOST: &str = "inference-gateway.ap-northeast-1.models.example.net";
 
@@ -202,6 +203,7 @@ mod tests {
         let name = cfg.text_model.text_configurations(Lang::Ja).active().unwrap().name.clone();
         assert_eq!(text_model_host(&cfg), name, "no address was entered yet");
         cfg.text_model.text_configurations_mut(Lang::Ja).selected = "removed".into();
-        assert!(!text_model_host(&cfg).is_empty());
+        cfg.general.display_language = DisplayLanguage::Ja;
+        assert_eq!(text_model_host(&cfg), Lang::Ja.tr(Tr::ModelsProvider));
     }
 }

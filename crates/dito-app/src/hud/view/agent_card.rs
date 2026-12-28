@@ -208,12 +208,16 @@ impl HudView {
                 Some(Change::Prompt(change)) => change.difference(),
                 Some(Change::Settings(_)) | None => Difference::default(),
             };
-            self.card = CardUi { card, difference, closed, room: self.card.room, ..CardUi::default() };
+            self.card = CardUi { card, difference, closed, ..CardUi::default() };
         } else {
             self.card.asked = std::mem::replace(&mut self.card.card, card);
             self.card.outcome_since = Instant::now();
         }
         cx.notify();
+    }
+
+    pub(in crate::hud) fn card_id(&self) -> Option<u64> {
+        self.card.card.as_ref().map(|card| card.id)
     }
 
     pub(in crate::hud) fn card_is_open(&self) -> bool {
@@ -226,11 +230,11 @@ impl HudView {
         self.card.pressed = false;
     }
 
-    /// How far above the window's bottom edge the open card ends.
+    /// How far above the window's bottom edge the open card ends, once a frame has measured it.
     pub(in crate::hud) fn card_top(&self) -> Option<f32> {
         self.card.card.as_ref()?;
-        let height = self.card.regions.borrow().iter().map(|region| f32::from(region.size.height)).fold(0., f32::max);
-        Some(CARD_BOTTOM + height)
+        let heights = self.card.regions.borrow().iter().map(|region| f32::from(region.size.height)).reduce(f32::max);
+        heights.map(|height| CARD_BOTTOM + height)
     }
 
     /// The window is in its place, with this much room for the card if the screen is known.

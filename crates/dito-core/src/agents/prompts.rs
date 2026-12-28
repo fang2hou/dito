@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::access::{PromptName, visible};
+use super::access::{PromptName, readable};
 use super::difference::PromptChange;
 use crate::config::Config;
 use crate::i18n::Lang;
@@ -106,10 +106,10 @@ pub(super) fn change(prompts: &Prompts, prompt: PromptName, wanted: WantedPrompt
         return Err(Refusal::CommonExamples);
     }
     let samples = match wanted.examples {
-        Some(examples) => examples.iter().map(|example| readable(example)).collect(),
+        Some(examples) => examples.iter().map(|example| readable_lines(example)).collect(),
         None => old.samples.clone(),
     };
-    let new = AppRules { instruction: readable(&wanted.instruction), samples };
+    let new = AppRules { instruction: readable_lines(&wanted.instruction), samples };
     let texts = || std::iter::once(&new.instruction).chain(&new.samples);
     let chars: usize = texts().map(|text| text.chars().count()).sum();
     let lines: usize = texts().map(|text| text.split('\n').count()).sum();
@@ -141,9 +141,9 @@ pub(super) fn apply(cfg: &Config, change: &PromptChange) -> Option<Config> {
 }
 
 /// What the card shows is what gets saved, so nothing in it may hide or reorder text.
-fn readable(text: &str) -> String {
-    let lines = text.replace("\r\n", "\n");
-    lines.trim_end().chars().map(|c| if c == '\n' { c } else { visible(c) }).collect()
+fn readable_lines(text: &str) -> String {
+    let text = text.replace("\r\n", "\n");
+    text.trim_end().split('\n').map(readable).collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -162,6 +162,18 @@ mod tests {
         let change = change(&prompts, slack, wanted(text.into(), Some(vec!["x\u{2066}\ny".into()]))).unwrap();
         assert_eq!(change.new.instruction, "a\n- b c d e \u{fe0f}");
         assert_eq!(change.new.samples, ["x \ny"]);
+    }
+
+    #[test]
+    fn a_text_from_an_agent_keeps_what_shapes_its_characters_but_no_text_hidden_in_that_way() {
+        let prompts = Prompts::default();
+        let stored = |text: &str| {
+            let common = named(&prompts, PromptLanguage::Ja, COMMON).unwrap();
+            change(&prompts, common, wanted(text.into(), None)).unwrap().new.instruction
+        };
+        let text = "\u{845b}\u{e0100}\u{57ce}\n\u{2764}\u{fe0f}\u{200d}\u{1f525}\n\u{645}\u{6cc}\u{200c}\u{62e}\n\u{1820}\u{180b}\u{1821}";
+        assert_eq!(stored(text), text);
+        assert_eq!(stored("a\u{e0101}\u{e0102}\u{e0103}b\u{200c}\u{200c}\u{200d}c"), "a\u{e0101}  b\u{200c} \u{200d}c");
     }
 
     #[test]

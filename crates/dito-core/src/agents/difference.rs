@@ -1,6 +1,6 @@
 //! What a change does to a prompt, line by line, as the card shows it (`design:hud/agent-confirm`).
 
-use super::access::{PromptName, visible};
+use super::access::{PromptName, readable};
 use crate::prompts::AppRules;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -91,7 +91,7 @@ fn compare(old: &[String], new: &[String]) -> Vec<Line> {
 
 fn push(result: &mut Vec<Line>, kind: fn(String) -> Line, texts: &[String]) {
     let lines = texts.iter().flat_map(|text| text.split('\n'));
-    result.extend(lines.map(|line| kind(line.chars().map(visible).collect())));
+    result.extend(lines.map(|line| kind(readable(line))));
 }
 
 /// One unchanged line stays on each side of a change. A longer stretch becomes one line with its count.
@@ -193,5 +193,11 @@ mod tests {
         let shown = difference(rules("a\u{202e}b", &[]), rules("a b", &["c\u{200b}d"]));
         assert_eq!(shown.instruction, [removed("a b"), added("a b")]);
         assert_eq!(shown.examples, [added("c d")]);
+        let name = "\u{845b}\u{e0100}\u{57ce}";
+        assert_eq!(
+            difference(rules("", &[]), rules(name, &[])).instruction,
+            [added(name)],
+            "a form of a kanji is seen"
+        );
     }
 }
