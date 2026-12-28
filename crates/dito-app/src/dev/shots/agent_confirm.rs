@@ -184,7 +184,8 @@ fn cases(lang: Lang) -> Vec<Case> {
         ..paste()
     };
     let long_title = "週次定例と来月のリリース計画についての打ち合わせ、および残っている課題の確認";
-    let cannot_open = lang.tr(Tr::TranscriptionAudioOpenFailed).to_owned();
+    let cannot_open = lang.tr(Tr::TranscriptionSystemAudioOpenFailed).to_owned();
+    let output_has_microphone = lang.tr(Tr::TranscriptionOutputHasMicrophone).to_owned();
     let toggle = HudState::Listening { mode: RecordMode::Toggle };
     let error = HudState::Error { kind: ErrorKind::Mic, detail: String::new(), action: ErrorAction::OpenSettings };
     vec![
@@ -233,6 +234,7 @@ fn cases(lang: Lang) -> Vec<Case> {
         Case { name: "record-starting", outcome: Some(Phase::Starting), ..local() },
         Case { name: "record-started", outcome: Some(Phase::Changed), ..local() },
         Case { name: "record-failed", outcome: Some(Phase::NotRecorded(cannot_open)), ..local() },
+        Case { name: "record-failed-output", outcome: Some(Phase::NotRecorded(output_has_microphone)), ..local() },
         Case { name: "record-stopped", change: Change::RecordingStopped, consequences: Vec::new(), ..paste() },
         paste(),
     ]

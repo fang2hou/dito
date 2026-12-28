@@ -147,9 +147,10 @@ pub(super) async fn start(
         return (Err(obstacle.to_string()), obstacle.outcome());
     }
     let recording = Recording::of(&cfg, title);
+    let refused = |why: NotChanged| (Err(not_recorded(why).to_owned()), why.into());
     let started = match deps.confirmations.ask_to_record(agent.to_owned(), recording, left.clone()).await {
         Ok(started) => started,
-        Err(why) => return (Err(not_recorded(why).to_owned()), why.into()),
+        Err(why) => return refused(why),
     };
     let done = Outcome::Done { count: None };
     let Ok(started) = timeout_at(asked + LIMIT, started).await else {
@@ -157,7 +158,11 @@ pub(super) async fn start(
             "The user allowed the recording. Dito is still loading the speech model; status shows when it records.";
         return (Ok(json!({ "state": "starting", "note": note })), done);
     };
-    match started.unwrap_or(Err(NotStarted::Stopped)) {
+    let started = match started.unwrap_or(Ok(Err(NotStarted::Stopped))) {
+        Ok(started) => started,
+        Err(why) => return refused(why),
+    };
+    match started {
         Ok(id) => (Ok(json!({ "state": "recording", "meeting": id })), done),
         Err(NotStarted::Running) => (Err(Obstacle::Running.to_string()), Outcome::Busy),
         Err(NotStarted::Stopped) => {
@@ -222,6 +227,7 @@ fn not_recorded(why: NotChanged) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use tokio::sync::watch;
@@ -232,7 +238,7 @@ mod tests {
     use super::*;
     use crate::agents::{Card, Change, Confirmations, Phase, ScreenLock};
     use crate::config::{CloudAsrConfigurations, LocalTextParams, RecordMode};
-    use crate::controller::{HudState, RunKind};
+    use crate::controller::{HudState, RecorderError, RunKind};
     use crate::error::{ErrorKind, ProviderError, ProviderResult};
     use crate::factory::LocalBackend;
     use crate::i18n::{Lang, Tr};
@@ -270,11 +276,12 @@ mod tests {
         }
     }
 
-    struct Unlocked;
+    #[derive(Default)]
+    struct Screen(AtomicBool);
 
-    impl ScreenLock for Unlocked {
+    impl ScreenLock for Screen {
         fn locked(&self) -> bool {
-            false
+            self.0.load(Ordering::SeqCst)
         }
     }
 
@@ -284,6 +291,7 @@ mod tests {
         deps: Arc<Deps>,
         silent: SilentSession,
         local: Arc<Local>,
+        screen: Arc<Screen>,
         hud: watch::Sender<HudState>,
         run_kind: watch::Sender<RunKind>,
         card: watch::Receiver<Option<Card>>,
@@ -306,12 +314,13 @@ mod tests {
             let local = Arc::new(Local(Mutex::new(EngineStatus::Stopped)));
             let (run_kind, kinds) = watch::channel(RunKind::Dictation);
             let gate = silent.gate.clone();
+            let screen = Arc::new(Screen::default());
             deps.confirmations =
-                Confirmations::new(deps.cfg.clone(), hud.subscribe(), kinds, Arc::new(Unlocked), gate.clone());
+                Confirmations::new(deps.cfg.clone(), hud.subscribe(), kinds, screen.clone(), gate.clone());
             deps.recordings = gate;
             deps.local = local.clone();
             let card = deps.confirmations.card();
-            Self { deps: Arc::new(deps), silent, local, hud, run_kind, card, _dir: dir }
+            Self { deps: Arc::new(deps), silent, local, screen, hud, run_kind, card, _dir: dir }
         }
 
         fn ask(&self, title: Option<&str>) -> JoinHandle<Answer> {
@@ -345,6 +354,28 @@ mod tests {
             let card = self.card().await;
             self.deps.confirmations.answer(card.id, true);
             call.await.unwrap()
+        }
+
+        /// A request the user allowed, held while its model loads or its audio opens.
+        async fn starts_slowly(&mut self, loading: bool) -> JoinHandle<Answer> {
+            if loading {
+                self.silent.loading.send_replace(true);
+            } else {
+                self.silent.audio.hold(true);
+            }
+            let call = self.ask(None);
+            let card = self.card().await;
+            self.deps.confirmations.answer(card.id, true);
+            self.until(|state| *state == SessionState::Starting).await;
+            while !loading && self.silent.audio.opened() == 0 {
+                tokio::task::yield_now().await;
+            }
+            call
+        }
+
+        fn go_on(&self) {
+            self.silent.loading.send_replace(false);
+            self.silent.audio.hold(false);
         }
 
         fn meetings(&self) -> usize {
@@ -486,31 +517,117 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn audio_that_cannot_be_opened_shows_the_reason_for_four_seconds() {
-        for taken_away in [false, true] {
+        type Event = fn(&Dito);
+        let only_microphone = |cfg: &mut Config| {
+            cfg.transcription.system = false;
+            cfg.transcription.microphone = true;
+        };
+        let events: [(fn(&mut Config), Event, Tr); 5] = [
+            (
+                |_| {},
+                |d| d.silent.audio.break_down(|| RecorderError::OpenTimeout),
+                Tr::TranscriptionSystemAudioOpenFailed,
+            ),
+            (
+                |_| {},
+                |d| d.silent.audio.break_down(|| RecorderError::OutputHasMicrophone),
+                Tr::TranscriptionOutputHasMicrophone,
+            ),
+            (
+                only_microphone,
+                |d| d.silent.audio.break_down(|| RecorderError::NoInputDevice),
+                Tr::TranscriptionAudioOpenFailed,
+            ),
+            (
+                |_| {},
+                |d| *d.silent.needs.lock().unwrap() = Readiness { system_audio: Permission::Denied, ..READY },
+                Tr::TranscriptionSystemAudioOpenFailed,
+            ),
+            (
+                only_microphone,
+                |d| *d.silent.needs.lock().unwrap() = Readiness { microphone: Permission::Denied, ..READY },
+                Tr::TranscriptionAudioOpenFailed,
+            ),
+        ];
+        for (sources, event, reason) in events {
             let mut dito = Dito::new();
-            let microphone = |cfg: &mut Config| {
-                cfg.transcription.system = false;
-                cfg.transcription.microphone = true;
-            };
-            dito.deps.cfg.update(microphone).unwrap();
+            dito.deps.cfg.update(sources).unwrap();
             let call = dito.ask(None);
             let card = dito.card().await;
-            if taken_away {
-                *dito.silent.needs.lock().unwrap() = Readiness { microphone: Permission::Denied, ..READY };
-            } else {
-                dito.silent.audio.break_down();
-            }
+            event(&dito);
             dito.deps.confirmations.answer(card.id, true);
             let (answer, outcome) = call.await.unwrap();
             assert!(answer.is_err());
             assert_eq!(outcome, Outcome::Refused);
-            let reason = dito.deps.cfg.get().general.lang().tr(Tr::TranscriptionAudioOpenFailed);
+            let reason = dito.deps.cfg.get().general.lang().tr(reason);
             assert_eq!(dito.outcome().await, Phase::NotRecorded(reason.to_owned()));
             let shown = Instant::now();
             dito.card_gone().await;
             assert_eq!(shown.elapsed(), Duration::from_secs(4));
             assert_eq!(dito.meetings(), 0);
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_user_takes_back_after_the_click_records_nothing() {
+        type Event = fn(&mut Config);
+        let events: [(&str, Event, NotChanged); 5] = [
+            ("right", |c| c.agents.rights.record_meetings = false, NotChanged::NotAllowed),
+            ("switch", |c| c.agents.enabled = false, NotChanged::NotAllowed),
+            ("sources", |c| c.transcription.microphone ^= true, NotChanged::Outdated),
+            ("model", |c| c.asr.local_model = "other".into(), NotChanged::Outdated),
+            ("where the text goes", |c| c.text_model = Config::dev_azure().text_model, NotChanged::Outdated),
+        ];
+        for (name, event, why) in events {
+            for loading in [true, false] {
+                let mut dito = Dito::new();
+                dito.deps.cfg.update(|cfg| cfg.polish.enabled = true).unwrap();
+                let call = dito.starts_slowly(loading).await;
+                dito.deps.cfg.update(event).unwrap();
+                dito.go_on();
+                assert_eq!(call.await.unwrap(), (Err(not_recorded(why).to_owned()), why.into()), "{name}");
+                assert!(dito.card.borrow().is_none(), "{name}: the user did it");
+                assert_eq!(dito.meetings(), 0, "{name}");
+                assert_eq!(dito.silent.audio.opened(), usize::from(!loading), "{name}");
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_recording_the_user_stops_before_it_runs_leaves_no_meeting() {
+        for loading in [true, false] {
+            let mut dito = Dito::new();
+            let call = dito.starts_slowly(loading).await;
+            dito.silent.session().stop();
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+            dito.go_on();
+            let (answer, outcome) = call.await.unwrap();
+            assert!(answer.unwrap_err().contains("The user stopped the recording"));
+            assert_eq!(outcome, Outcome::Cancelled);
+            assert!(dito.card.borrow().is_none());
+            assert_eq!((dito.meetings(), dito.silent.audio.opened()), (0, usize::from(!loading)));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_screen_locked_before_the_click_records_nothing_and_after_it_changes_nothing() {
+        let mut dito = Dito::new();
+        let call = dito.ask(None);
+        let card = dito.card().await;
+        // macOS does not tell when the screen gets locked, so the open card has not seen it yet.
+        dito.screen.0.store(true, Ordering::SeqCst);
+        dito.deps.confirmations.answer(card.id, true);
+        let expected = (Err(not_recorded(NotChanged::NotAllowed).to_owned()), Outcome::Refused);
+        assert_eq!(call.await.unwrap(), expected);
+        assert!(dito.untouched());
+
+        dito.screen.0.store(false, Ordering::SeqCst);
+        let call = dito.starts_slowly(true).await;
+        dito.screen.0.store(true, Ordering::SeqCst);
+        dito.go_on();
+        assert_eq!(call.await.unwrap().1, DONE);
     }
 
     #[tokio::test(start_paused = true)]
@@ -579,6 +696,18 @@ mod tests {
         let shown = Instant::now();
         dito.card_gone().await;
         assert_eq!(shown.elapsed(), Duration::from_secs(4));
+
+        dito.until(|state| *state == SessionState::Idle).await;
+        dito.allowed(None).await.0.unwrap();
+        dito.outcome().await;
+        dito.card_gone().await;
+        dito.screen.0.store(true, Ordering::SeqCst);
+        stop(&dito.deps, "another").await.0.unwrap();
+        sleep(Duration::from_secs(30)).await;
+        assert!(dito.card.borrow().is_none(), "nobody can read it on a locked screen");
+        dito.screen.0.store(false, Ordering::SeqCst);
+        assert_eq!(dito.card().await.change, Change::RecordingStopped);
+        dito.card_gone().await;
 
         dito.until(|state| *state == SessionState::Idle).await;
         assert_eq!(stop(&dito.deps, "another").await.1, Outcome::Refused);

@@ -48,6 +48,7 @@ Using models is a right of its own because of the cloud: a cloud text model cost
 - No card opens when the recording could not start: a macOS permission or a model is missing, or a meeting is being recorded or finished. The agent hears which, and Dito never asks macOS for a permission on its behalf.
 - The card closes, and nothing is recorded, when the sources, a model or a server change or the user starts a meeting. Every request to record counts as the same change for a refusal, whatever its title.
 - After the click the recording starts also when the agent has left, because the user allowed it. The agent gets its answer within the same 55 seconds. While a local model still loads, the answer says that the recording is starting.
+- Right before the audio opens, and once more before the meeting is made, Dito checks that what the user allowed still holds. When they have turned off the right or agent access meanwhile, or the sources, a model or a server is no longer the one on the card, nothing is recorded, and the agent hears the same as when this happens on the open card. A screen locked after the click changes nothing.
 - Any agent can stop a recording that an agent asked for, because a name is only a claim. This needs no click: the meeting is saved and can be continued, and a message tells the user who stopped it. A recording the user started or continued is theirs, and no agent can stop it. Agents cannot pause or resume.
 
 ### Settings and prompts

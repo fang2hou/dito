@@ -94,7 +94,7 @@ impl Shots<'_> {
 
         let _ = self.st.command.install();
         services::save_config(self.st, |c| c.agents.rights = ALL_RIGHTS);
-        size(cx, 1120., 1530.);
+        size(cx, 1120., 1572.);
         self.pose(cx, |page, cx| {
             page.set_active(true, cx);
             page.show_recent(sample_accesses(), cx);
@@ -178,7 +178,8 @@ fn sample_accesses() -> Vec<Access> {
         ("codex", Action::GenerateText, count(1)),
         ("codex", words(&["Contoso", "gpui-kit"]), count(2)),
         ("claude-code", change(Setting::PreferredLanguage, json!("auto"), json!("ja")), done),
-        ("claude-code", Action::ChangePrompt(Some(common_rules)), done),
+        ("claude-code", Action::ChangePrompt(Some(common_rules.clone())), done),
+        ("claude-code", Action::UndoPromptChange(Some(common_rules)), done),
         ("claude-code", Action::ReadSettings, done),
         ("codex", change(Setting::InsertMethod, json!("key_input"), json!("paste")), Outcome::Refused),
         ("codex", change(Setting::Polish, json!(false), json!(true)), Outcome::TimedOut),

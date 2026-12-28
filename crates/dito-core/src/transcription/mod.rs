@@ -24,7 +24,8 @@ pub use gate::{Readiness, RecordingGate, RecordingNeeds};
 pub use live::LiveText;
 pub use paragraphs::{PARAGRAPH_GAP_MS, PARAGRAPH_MAX_CHARS, PARAGRAPH_MIN_CHARS};
 pub use session::{
-    NotStarted, NotStopped, SessionState, TranscriptionDeps, TranscriptionHandle, TranscriptionStatus, spawn,
+    NotStarted, NotStopped, SessionState, StillAllowed, TranscriptionDeps, TranscriptionHandle, TranscriptionStatus,
+    spawn,
 };
 
 pub use crate::store::{Sources, Speaker};

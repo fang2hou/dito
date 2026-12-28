@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use dito_agent::Permission;
 
-use super::{NotStarted, Sources, TranscriptionHandle};
+use super::{NotStarted, Sources, StillAllowed, TranscriptionHandle};
 
 /// What a meeting recording needs. The user can take each away outside Dito, so it is asked anew every time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,12 +61,17 @@ impl RecordingGate {
     }
 
     /// A new meeting for an agent, once the user has allowed it. The answer comes when the audio is open.
-    pub async fn start_for_agent(&self, sources: Sources, title: Option<String>) -> Result<i64, NotStarted> {
+    pub async fn start_for_agent(
+        &self,
+        sources: Sources,
+        title: Option<String>,
+        still_allowed: StillAllowed,
+    ) -> Result<i64, NotStarted> {
         let readiness = self.readiness();
         if !readiness.ready() {
             return Err(NotStarted::NotReady(readiness));
         }
-        self.session.start_for_agent(sources, title).await
+        self.session.start_for_agent(sources, title, still_allowed).await
     }
 
     pub fn session(&self) -> &TranscriptionHandle {
@@ -103,7 +108,8 @@ mod tests {
             allow(missing);
             assert_eq!(silent.gate.start(None, sources), Err(missing));
             assert_eq!(silent.gate.start(Some(earlier), sources), Err(missing));
-            assert_eq!(silent.gate.start_for_agent(sources, None).await, Err(NotStarted::NotReady(missing)));
+            let for_agent = silent.gate.start_for_agent(sources, None, Box::new(|| true)).await;
+            assert_eq!(for_agent, Err(NotStarted::NotReady(missing)));
         }
         let nothing = tokio::time::timeout(Duration::from_millis(200), status.changed()).await;
         assert!(nothing.is_err(), "a start went past the gate: {:?}", session.status());

@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
-use dito_core::agents::{Access, Action, Outcome, SettingChange};
+use dito_core::agents::{Access, Action, Outcome, PromptName, SettingChange};
 use dito_core::i18n::{Lang, Tr, fmt};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
@@ -112,6 +112,7 @@ pub(super) fn agent_name(lang: Lang, access: &Access) -> String {
 /// The action, with its words or settings where it has some. Only a change that was made has values worth showing.
 pub(super) fn action_text(lang: Lang, access: &Access) -> String {
     let done = matches!(access.outcome, Outcome::Done { .. });
+    let name = |prompt: &Option<PromptName>| prompt.iter().map(|prompt| ui::prompt_name(lang, prompt)).collect();
     let (label, details) = match &access.action {
         Action::SearchHistory => (Tr::AgentsDidSearchHistory, Vec::new()),
         Action::ReadMeetings => (Tr::AgentsDidReadMeeting, Vec::new()),
@@ -122,9 +123,8 @@ pub(super) fn action_text(lang: Lang, access: &Access) -> String {
             (Tr::AgentsDidChangeSetting, changes.iter().map(|change| change_text(lang, change, done)).collect())
         }
         // A prompt has no old and new value here: its text is never recorded.
-        Action::ChangePrompt(prompt) | Action::UndoPromptChange(prompt) => {
-            (Tr::AgentsDidChangeSetting, prompt.iter().map(|prompt| ui::prompt_name(lang, prompt)).collect())
-        }
+        Action::ChangePrompt(prompt) => (Tr::AgentsDidChangeSetting, name(prompt)),
+        Action::UndoPromptChange(prompt) => (Tr::AgentsDidRestorePrompt, name(prompt)),
         Action::StartRecording => (Tr::AgentsDidStartRecording, Vec::new()),
         Action::StopRecording => (Tr::AgentsDidStopRecording, Vec::new()),
     };

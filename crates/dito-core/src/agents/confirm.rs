@@ -3,10 +3,10 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
-use dito_agent::Right;
+use dito_agent::{Permission, Right};
 use serde_json::Value;
 use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -20,7 +20,7 @@ use crate::config::{Config, ConfigStore};
 use crate::controller::{HudState, RunKind};
 use crate::i18n::Tr;
 use crate::prompts::{AppRules, PromptId};
-use crate::transcription::{NotStarted, RecordingGate, SessionState};
+use crate::transcription::{NotStarted, RecordingGate, SessionState, StillAllowed};
 
 /// With the wait for a dictation this stays within the 60 seconds an agent waits for a tool.
 pub const ANSWER_TIME: Duration = Duration::from_secs(45);
@@ -212,13 +212,14 @@ impl Confirmations {
     }
 
     /// Shows the card and starts `recording` once the user allows it. The receiver gets the meeting when its audio is
-    /// open. The start goes on when the agent leaves, because the user has allowed it.
+    /// open, or why what the user allowed no longer held by then. The start goes on when the agent leaves, because the
+    /// user has allowed it.
     pub async fn ask_to_record(
         self: &Arc<Self>,
         agent: String,
         recording: Recording,
         cancelled: CancellationToken,
-    ) -> Result<oneshot::Receiver<Result<i64, NotStarted>>, NotChanged> {
+    ) -> Result<oneshot::Receiver<Result<Result<i64, NotStarted>, NotChanged>>, NotChanged> {
         let Recording { sources, title, .. } = recording.clone();
         let shown = recording.clone();
         let apply = move |cfg: &Config| (Recording::of(cfg, shown.title.clone()) == shown).then(|| cfg.clone());
@@ -228,8 +229,19 @@ impl Confirmations {
         self.set_phase(card.id, Phase::Starting);
         let (tell, started) = oneshot::channel();
         let (this, id) = (self.clone(), card.id);
+        let withdrawn = Arc::new(OnceLock::new());
+        let still_allowed: StillAllowed = {
+            let (this, withdrawn, shown) = (self.clone(), withdrawn.clone(), card.consequences.clone());
+            Box::new(move || match this.effect(&request, &this.cfg.get()).and_then(|effect| as_shown(effect, &shown)) {
+                Ok(_) => true,
+                Err(why) => {
+                    let _ = withdrawn.set(why);
+                    false
+                }
+            })
+        };
         tokio::spawn(async move {
-            let start = this.recordings.start_for_agent(sources, title);
+            let start = this.recordings.start_for_agent(sources, title, still_allowed);
             tokio::pin!(start);
             // Loading a model can take long, and a command needs the place of the card.
             let answer = tokio::select! {
@@ -244,14 +256,19 @@ impl Confirmations {
                 Err(NotStarted::Failed(reason)) => {
                     this.show_outcome(id, Phase::NotRecorded(reason.clone()), MESSAGE_TIME);
                 }
-                Err(NotStarted::NotReady(_)) => {
-                    let reason = this.cfg.get().general.lang().tr(Tr::TranscriptionAudioOpenFailed).to_owned();
+                Err(NotStarted::NotReady(missing)) => {
+                    let reason = if missing.microphone == Permission::Granted {
+                        Tr::TranscriptionSystemAudioOpenFailed
+                    } else {
+                        Tr::TranscriptionAudioOpenFailed
+                    };
+                    let reason = this.cfg.get().general.lang().tr(reason).to_owned();
                     this.show_outcome(id, Phase::NotRecorded(reason), MESSAGE_TIME);
                 }
                 // The user did it, so there is nothing to tell them.
                 Err(NotStarted::Running | NotStarted::Stopped) => this.take_down(id),
             }
-            let _ = tell.send(answer);
+            let _ = tell.send(withdrawn.get().map_or(Ok(answer), |why| Err(*why)));
         });
         Ok(started)
     }
@@ -370,18 +387,25 @@ impl Confirmations {
 
     /// The configuration `request` leads to and what follows from it, if the user may be asked now.
     fn judge(&self, request: &Request, cfg: &Config) -> Result<(Config, Vec<Consequence>), NotChanged> {
-        let allowed = cfg.agents.enabled && cfg.agents.rights.allow(request.change.right());
-        if !allowed || self.screen.locked() {
+        if self.screen.locked() {
+            return Err(NotChanged::NotAllowed);
+        }
+        let records = matches!(request.change, Change::Recording(_));
+        if records && self.recordings.session().status().state != SessionState::Idle {
+            return Err(NotChanged::MeetingRuns);
+        }
+        self.effect(request, cfg)
+    }
+
+    /// What of [`Self::judge`] also has to hold after the click.
+    fn effect(&self, request: &Request, cfg: &Config) -> Result<(Config, Vec<Consequence>), NotChanged> {
+        if !cfg.agents.enabled || !cfg.agents.rights.allow(request.change.right()) {
             return Err(NotChanged::NotAllowed);
         }
         if let Change::Prompt(change) = &request.change
             && self.edited.borrow().contains(&change.prompt.id)
         {
             return Err(NotChanged::UserEdits);
-        }
-        let records = matches!(request.change, Change::Recording(_));
-        if records && self.recordings.session().status().state != SessionState::Idle {
-            return Err(NotChanged::MeetingRuns);
         }
         let changed = (request.apply)(cfg).ok_or(NotChanged::Outdated)?;
         let consequences = match &request.change {
@@ -393,8 +417,7 @@ impl Confirmations {
 
     /// Fails as well when the change would now have another consequence than the card says.
     fn judge_again(&self, request: &Request, cfg: &Config, shown: &[Consequence]) -> Result<Config, NotChanged> {
-        let (changed, consequences) = self.judge(request, cfg)?;
-        if consequences == shown { Ok(changed) } else { Err(NotChanged::Outdated) }
+        as_shown(self.judge(request, cfg)?, shown)
     }
 
     /// Judged inside the update, so no other change comes between the check and the write.
@@ -547,6 +570,10 @@ impl Change {
             Self::RecordingStopped => Vec::new(),
         }
     }
+}
+
+fn as_shown((changed, consequences): (Config, Vec<Consequence>), shown: &[Consequence]) -> Result<Config, NotChanged> {
+    if consequences == shown { Ok(changed) } else { Err(NotChanged::Outdated) }
 }
 
 fn forget_old(unwanted: &mut Vec<Unwanted>, now: Instant) {

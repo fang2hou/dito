@@ -26,6 +26,7 @@ use super::source::{SourceEvent, detect};
 use super::wordbook::SessionWordbook;
 use super::{AudioSource, LiveAudio, LiveInput, Readiness, Sources, Speaker, VoiceDetectors};
 use crate::config::ConfigStore;
+use crate::controller::RecorderError;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
 use crate::i18n::{Lang, Tr};
@@ -108,7 +109,7 @@ pub enum NotStarted {
     NotReady(Readiness),
     /// Another recording runs or is being finished.
     Running,
-    /// The user stopped it before the audio was open.
+    /// The user stopped it before it recorded, or the [`StillAllowed`] of the start said no.
     Stopped,
     /// In the words the user gets.
     Failed(String),
@@ -123,9 +124,14 @@ pub enum NotStopped {
     Finishing,
 }
 
+/// Whether what the user allowed still holds. Asked right before the audio opens and before the meeting is made,
+/// because loading a model can take long.
+pub type StillAllowed = Box<dyn Fn() -> bool + Send + Sync>;
+
 /// A recording an agent asked for and the user allowed.
 struct ForAgent {
     title: Option<String>,
+    still_allowed: StillAllowed,
     /// Answered once the audio is open, with the id of the meeting.
     started: oneshot::Sender<Result<i64, NotStarted>>,
 }
@@ -168,9 +174,15 @@ impl TranscriptionHandle {
 
     /// Starts a new meeting, and answers once its audio is open. Agents get here through
     /// [`RecordingGate`](super::RecordingGate).
-    pub(super) async fn start_for_agent(&self, sources: Sources, title: Option<String>) -> Result<i64, NotStarted> {
+    pub(super) async fn start_for_agent(
+        &self,
+        sources: Sources,
+        title: Option<String>,
+        still_allowed: StillAllowed,
+    ) -> Result<i64, NotStarted> {
         let (started, answer) = oneshot::channel();
-        let _ = self.tx.send(Cmd::Start { sources, resume: None, agent: Some(ForAgent { title, started }) });
+        let agent = Some(ForAgent { title, still_allowed, started });
+        let _ = self.tx.send(Cmd::Start { sources, resume: None, agent });
         answer.await.unwrap_or(Err(NotStarted::Stopped))
     }
 
@@ -453,10 +465,12 @@ impl Streams<'_> {
             });
             let input = audio.open(source, on_chunk).map_err(|e| {
                 tracing::warn!("transcription: the {source:?} stream could not be opened: {e}");
-                match source {
-                    AudioSource::Microphone => lang.tr(Tr::TranscriptionAudioOpenFailed).to_owned(),
-                    AudioSource::System => e.to_string(),
-                }
+                let reason = match (source, e) {
+                    (AudioSource::Microphone, _) => Tr::TranscriptionAudioOpenFailed,
+                    (AudioSource::System, RecorderError::OutputHasMicrophone) => Tr::TranscriptionOutputHasMicrophone,
+                    (AudioSource::System, _) => Tr::TranscriptionSystemAudioOpenFailed,
+                };
+                lang.tr(reason).to_owned()
             })?;
             let speaking = Arc::new(AtomicBool::new(false));
             let flag = speaking.clone();
@@ -575,9 +589,7 @@ async fn record(
     if wanted.is_empty() {
         return Err("no audio source selected".into());
     }
-    if end.stop.is_cancelled() {
-        return Ok(());
-    }
+    let called_off = || end.stop.is_cancelled() || agent.as_ref().is_some_and(|agent| !(agent.still_allowed)());
 
     let session_start = Instant::now();
     let streams = Streams { deps, session_start, paused, status, lang: cfg.general.lang() };
@@ -586,10 +598,16 @@ async fn record(
     let mut opened = Vec::new();
     let mut taps = Vec::new();
     for (source, speaker) in wanted {
+        if called_off() {
+            return Ok(());
+        }
         let generation = generations.next(source);
         let (input, tap) = streams.open_source(source, speaker, &heard_tx, generation).await?;
         opened.push((source, input));
         taps.push(tap);
+    }
+    if called_off() {
+        return Ok(());
     }
     // Kept open until the session stops: the threads alone would close `heard_rx` before the user is done.
     let mut heard = Some(heard_tx);
@@ -1054,7 +1072,6 @@ mod tests {
     use std::sync::{Mutex, OnceLock, Weak};
 
     use super::*;
-    use crate::controller::RecorderError;
     use crate::factory::FixedEngines;
     use crate::provider::mock::{MockTextModel, MockTranscriber};
     use crate::store::{ParagraphState, Speaker};
@@ -1663,7 +1680,7 @@ mod tests {
         let sources = Sources { system: true, microphone: false };
         let start = |title: Option<&str>| {
             let (handle, title) = (handle.clone(), title.map(str::to_owned));
-            async move { handle.start_for_agent(sources, title).await }
+            async move { handle.start_for_agent(sources, title, Box::new(|| true)).await }
         };
         let idle = || wait_until(&handle, |s| s.state == SessionState::Idle && !s.by_agent);
         let recording = || wait_until(&handle, |s| matches!(s.state, SessionState::Recording { .. }));
@@ -1696,7 +1713,7 @@ mod tests {
         handle.stop();
         idle().await;
 
-        silent.audio.break_down();
+        silent.audio.break_down(|| RecorderError::NoInputDevice);
         let meetings = store.list_transcripts().unwrap().len();
         let Err(NotStarted::Failed(reason)) = start(Some("Never")).await else { panic!("nothing can record") };
         assert_eq!(handle.status().error, Some(reason));
