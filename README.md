@@ -72,7 +72,7 @@ While a meeting records, the notes button opens live meeting notes beside the tr
 
 ### 4. Chat and Local API
 
-Chat uses your selected text model, supports attaching files or completed meeting transcripts, and streams replies with Markdown, code, and tables. With a local model selected, conversations never leave your Mac. Enable the Local API to let other apps on your Mac use the models Dito is set to: the OpenAI-compatible HTTP endpoint offers text generation and speech transcription. With a cloud model selected, those requests go to that provider. Turn on Agents to let AI agents such as Claude Code or Codex use Dito, and choose what they may read, add, change and use.
+Chat uses your selected text model, supports attaching files or completed meeting transcripts, and streams replies with Markdown, code, and tables. With a local model selected, conversations never leave your Mac. Enable the Local API to let other apps on your Mac use the models Dito is set to: the OpenAI-compatible HTTP endpoint offers text generation and speech transcription, and MCP offers text generation and the model list. With a cloud model selected, those requests go to that provider.
 
 <p align="center"><img src="assets/readme/chat-en.webp" alt="A question about the next meeting is answered by a local model, streaming as a list" width="720"></p>
 
