@@ -72,9 +72,19 @@ While a meeting records, the notes button opens live meeting notes beside the tr
 
 ### 4. Chat and Local API
 
-Chat uses your selected text model, supports attaching files or completed meeting transcripts, and streams replies with Markdown, code, and tables. With a local model selected, conversations never leave your Mac. Enable the Local API to let other apps on your Mac use the models Dito is set to: the OpenAI-compatible HTTP endpoint offers text generation and speech transcription, and MCP offers text generation and the model list. With a cloud model selected, those requests go to that provider.
+Chat uses your selected text model, supports attaching files or completed meeting transcripts, and streams replies with Markdown, code, and tables. With a local model selected, conversations never leave your Mac. Enable the Local API to let other apps on your Mac use the models Dito is set to: the OpenAI-compatible HTTP endpoint offers text generation and speech transcription. With a cloud model selected, those requests go to that provider.
 
 <p align="center"><img src="assets/readme/chat-en.webp" alt="A question about the next meeting is answered by a local model, streaming as a list" width="720"></p>
+
+### 5. AI agents
+
+Let Claude Code, Codex and other AI agents use Dito: ask them for what you just dictated or what this morning's meeting decided, or have them add the names of a project to the wordbook and change a setting. Turn this on from the Agents page of the Tools window. Everything is off at first, and you allow four things separately: reading history and meetings, adding words, using the models, and changing settings and prompts. The page also shows what agents did recently. What an agent reads is usually sent to the cloud model it uses.
+
+Agents connect over MCP through the `dito` command, which you install on the same page. Agents without MCP learn the command from a skill:
+
+```bash
+npx skills add fang2hou/dito --skill dito
+```
 
 ### More features
 
