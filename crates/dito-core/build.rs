@@ -111,6 +111,7 @@ fn write_tables(code: &mut String, msgs: &[Msg]) {
 
 fn write_formatters(code: &mut String, msgs: &[Msg]) {
     let _ = writeln!(code, "/// Formatting functions for templates with placeholders (`fmt.*` in messages.toml).");
+    let _ = writeln!(code, "#[allow(clippy::useless_format, reason = \"a language may need no text around a value\")]");
     let _ = writeln!(code, "pub mod fmt {{");
     for m in msgs.iter().filter(|m| m.id.starts_with(PARAMETERIZED)) {
         let mut args = placeholders(&m.id, "ja", &m.texts[0]);

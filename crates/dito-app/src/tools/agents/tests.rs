@@ -55,7 +55,13 @@ impl Rig {
         VisualTestContext::from_window(self.window, &self.app.cx)
     }
 
-    /// Where the element is drawn now.
+    /// Whether the page has drawn the element by itself.
+    fn shows(&self, name: &'static str) -> bool {
+        self.app.cx.run_until_parked();
+        self.visual().debug_bounds(name).is_some()
+    }
+
+    /// Where the element is, drawn anew.
     fn find(&mut self, name: &str) -> Option<Bounds<Pixels>> {
         self.app.cx.run_until_parked();
         self.window
@@ -247,7 +253,7 @@ fn while_another_dito_has_the_connection_there_is_nothing_to_press_and_the_rest_
 
     drop(other);
     rig.waits_for("the connection is taken over", |status| matches!(status, ServiceStatus::Running));
-    wait_until("the banner is gone", || rig.find("agents-failed").is_none());
+    wait_until("the banner is gone", || !rig.shows("agents-failed"));
 }
 
 #[test]
@@ -264,7 +270,7 @@ fn a_call_of_an_agent_appears_while_the_page_is_open() {
     ] {
         writeln!(agent, "{message}").unwrap();
     }
-    wait_until("the entry is on screen", || rig.find("agents-access-agent-0").is_some());
+    wait_until("the entry is on screen", || rig.shows("agents-access-agent-0"));
     let entry = rig.page(|page| page.recent.borrow()[0].clone());
     assert_eq!((entry.agent.as_str(), entry.outcome), ("codex", Outcome::NoRight));
 }
