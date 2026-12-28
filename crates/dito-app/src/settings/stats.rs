@@ -269,7 +269,11 @@ impl DayViews {
                 let id = ElementId::Name(format!("stats-day-{:?}-{day}", snapshot.period).into());
                 DayView {
                     outline_id: ElementId::from((id.clone(), "outline")),
-                    tip: fmt::stats_day_tip(lang, &fmt_int(*chars), &date_label(lang, day)).into(),
+                    tip: fmt::stats_day_tip(
+                        lang,
+                        fmt::StatsDayTip { date: &date_label(lang, day), count: &fmt_int(*chars) },
+                    )
+                    .into(),
                     heat_step: heat_step(*chars, &quartiles),
                     id,
                 }
@@ -367,12 +371,12 @@ fn month_label(lang: Lang, month: u8) -> &'static str {
 
 fn date_label(lang: Lang, day: i64) -> String {
     let (_, month, day) = civil(day);
-    fmt::stats_date(lang, &day.to_string(), month_label(lang, month))
+    fmt::stats_date(lang, fmt::StatsDate { month: month_label(lang, month), day: &day.to_string() })
 }
 
 fn year_month_label(c: &Ctx, day: i64) -> String {
     let (year, month, _) = civil(day);
-    fmt::stats_year_month(c.lang, month_label(c.lang, month), &year.to_string())
+    fmt::stats_year_month(c.lang, fmt::StatsYearMonth { year: &year.to_string(), month: month_label(c.lang, month) })
 }
 
 fn range_label(daily: &Daily) -> String {
@@ -381,9 +385,19 @@ fn range_label(daily: &Daily) -> String {
         Period::Week => {
             let ((_, from_month, from), (_, to_month, to)) = (civil(first), civil(last));
             if from_month == to_month {
-                fmt::stats_days_in_month(c.lang, &from.to_string(), month_label(c.lang, from_month), &to.to_string())
+                fmt::stats_days_in_month(
+                    c.lang,
+                    fmt::StatsDaysInMonth {
+                        month: month_label(c.lang, from_month),
+                        from: &from.to_string(),
+                        to: &to.to_string(),
+                    },
+                )
             } else {
-                fmt::stats_date_span(c.lang, &date_label(c.lang, first), &date_label(c.lang, last))
+                fmt::stats_date_span(
+                    c.lang,
+                    fmt::StatsDateSpan { from: &date_label(c.lang, first), to: &date_label(c.lang, last) },
+                )
             }
         }
         Period::Month => year_month_label(c, first),

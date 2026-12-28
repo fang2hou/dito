@@ -103,7 +103,7 @@ impl ModelsPage {
                 let mut progress = download_progress(c.lang, *done, *total, state.eta_secs());
                 let host = if *fell_back { Some(HUGGING_FACE) } else { custom_host.as_deref() };
                 if let Some(host) = host {
-                    progress = fmt::download_from_host(c.lang, host, &progress);
+                    progress = fmt::download_from_host(c.lang, fmt::DownloadFromHost { host, progress: &progress });
                 }
                 fell_back_tip = *fell_back;
                 let pause = action("pause", Tr::ModelsPause, BtnKind::Secondary, Ic::Pause, ModelManager::pause);
@@ -228,13 +228,15 @@ fn amount(done: u64, total: u64) -> String {
 }
 
 fn with_amount(lang: Lang, status: &str, done: u64, total: u64) -> String {
-    fmt::text_with_detail(lang, &amount(done, total), status)
+    fmt::text_with_detail(lang, fmt::TextWithDetail { text: status, detail: &amount(done, total) })
 }
 
 fn download_progress(lang: Lang, done: u64, total: u64, seconds_left: Option<u64>) -> String {
     let amount = amount(done, total);
     match seconds_left {
-        Some(seconds) => fmt::text_with_detail(lang, &ui::fmt_eta(lang, seconds), &amount),
+        Some(seconds) => {
+            fmt::text_with_detail(lang, fmt::TextWithDetail { text: &amount, detail: &ui::fmt_eta(lang, seconds) })
+        }
         None => amount,
     }
 }

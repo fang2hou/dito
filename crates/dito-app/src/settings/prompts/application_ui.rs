@@ -1,5 +1,7 @@
 //! Selection, copy-source, and reset dialogs for per-app prompt rules.
 
+use dito_core::i18n::fmt;
+
 use super::*;
 use crate::assets::Ic;
 use crate::ui::{BtnKind, cbk, text};
@@ -243,20 +245,15 @@ impl PromptsPage {
         if let Dialog::Reset(editor) = dialog {
             let language = self.lang.name(c.lang);
             let scope = match editor {
-                Editor::Common => dito_core::i18n::fmt::reset_common_scope(c.lang, language),
-                Editor::Application => dito_core::i18n::fmt::reset_app_scope(c.lang, &remove_name, language),
+                Editor::Common => fmt::reset_common_scope(c.lang, language),
+                Editor::Application => fmt::reset_app_scope(c.lang, fmt::ResetAppScope { language, app: &remove_name }),
             };
             content.push(text(scope, 13., FontWeight::NORMAL, p.text).line_height(px(20.)).into_any_element());
         } else if dialog == Dialog::RemoveApp {
             content.push(
-                text(
-                    dito_core::i18n::fmt::remove_application_scope(c.lang, &remove_name),
-                    13.,
-                    FontWeight::NORMAL,
-                    p.text,
-                )
-                .line_height(px(20.))
-                .into_any_element(),
+                text(fmt::remove_application_scope(c.lang, &remove_name), 13., FontWeight::NORMAL, p.text)
+                    .line_height(px(20.))
+                    .into_any_element(),
             );
             content.push(
                 text(c.t(Tr::PromptsRemoveHistory), 13., FontWeight::NORMAL, p.muted)

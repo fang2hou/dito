@@ -125,10 +125,13 @@ fn write_formatters(code: &mut String, msgs: &[Msg]) {
 
 fn write_formatter(code: &mut String, m: &Msg, args: &[String]) {
     let fname = m.id.strip_prefix(PARAMETERIZED).expect("only parameterized messages get a formatter");
+    let params = match args {
+        [only] => format!("{only}: &str"),
+        _ => write_values(code, m, fname, args),
+    };
     let _ =
         writeln!(code, "/// `{}` — `{}`", m.id, m.texts.iter().map(|t| t.as_str()).collect::<Vec<_>>().join("` / `"));
-    let sig = args.iter().map(|a| format!("{a}: &str")).collect::<Vec<_>>().join(", ");
-    let _ = writeln!(code, "pub fn {fname}(lang: crate::i18n::Lang, {sig}) -> String {{");
+    let _ = writeln!(code, "pub fn {fname}(lang: crate::i18n::Lang, {params}) -> String {{");
     let _ = writeln!(code, "    match lang {{");
     for (li, (_, v)) in LANGS.iter().enumerate() {
         let _ = write!(code, "        crate::i18n::Lang::{v} => format!({:?}", m.texts[li]);
@@ -140,6 +143,20 @@ fn write_formatter(code: &mut String, m: &Msg, args: &[String]) {
     let _ = writeln!(code, "    }}");
     let _ = writeln!(code, "}}");
     let _ = writeln!(code);
+}
+
+/// Two or more values are passed by name, because swapped texts would still compile. Returns the parameter that takes
+/// them apart.
+fn write_values(code: &mut String, m: &Msg, fname: &str, args: &[String]) -> String {
+    let name = variant_name(fname);
+    let _ = writeln!(code, "/// The values of `{}`.", m.id);
+    let _ = writeln!(code, "pub struct {name}<'a> {{");
+    for a in args {
+        let _ = writeln!(code, "    pub {a}: &'a str,");
+    }
+    let _ = writeln!(code, "}}");
+    let _ = writeln!(code);
+    format!("{name} {{ {} }}: {name}<'_>", args.join(", "))
 }
 
 fn flatten(out: &mut Vec<Msg>, node: &toml::Table, prefix: &str) {
