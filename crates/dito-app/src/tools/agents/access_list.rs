@@ -45,7 +45,7 @@ impl AgentsPage {
 fn access_row(c: &Ctx, index: usize, access: &Access, utc_offset: i32, last: bool) -> Div {
     let p = &c.p;
     let at = access.at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let agent = cut_text(p, "agent", index, access.agent.clone());
+    let agent = cut_text(p, "agent", index, agent_name(c.lang, access));
     let action = cut_text(p, "action", index, action_text(c.lang, access));
     div()
         .w_full()
@@ -103,6 +103,10 @@ fn outcome_cell(c: &Ctx, outcome: Outcome) -> Option<Div> {
         Outcome::Busy => Tr::AgentsResultBusy,
     };
     Some(cell(c.t(label), c.p.muted).flex_none())
+}
+
+pub(super) fn agent_name(lang: Lang, access: &Access) -> String {
+    if access.agent.is_empty() { lang.tr(Tr::AgentsNoName).to_owned() } else { access.agent.clone() }
 }
 
 /// The action, with its words or settings where it has some. Only a change that was made has values worth showing.

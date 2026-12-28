@@ -12,7 +12,7 @@ const MAX_NAME: usize = 32;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Access {
     pub at: SystemTime,
-    /// A claim of the agent: one line, at most 32 characters.
+    /// A claim of the agent: one line, at most 32 characters. Empty when it gave none that can be seen.
     pub agent: String,
     pub action: Action,
     pub outcome: Outcome,

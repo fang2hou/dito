@@ -302,6 +302,15 @@ fn only_words_that_are_cut_have_a_tooltip() {
 }
 
 #[test]
+fn an_agent_that_gave_no_name_is_shown_as_such() {
+    let shown = |agent| {
+        let access = access(agent, Action::ReadSettings, Outcome::NoRight);
+        super::access_list::agent_name(dito_core::i18n::Lang::En, &access)
+    };
+    assert_eq!([shown("codex"), shown("")], ["codex", "No name"]);
+}
+
+#[test]
 fn an_entry_says_what_was_done_and_only_names_what_was_not() {
     let shown = |action: Action, outcome| {
         super::access_list::action_text(dito_core::i18n::Lang::En, &access("a", action, outcome))

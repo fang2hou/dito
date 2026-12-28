@@ -859,6 +859,7 @@ agents.install_first = { ja = "先に dito コマンドをインストールし�
 agents.recent = { ja = "最近のアクセス", en = "Recent access", zh = "最近的访问", zh_hant = "最近的存取", ko = "최근 접근", mn = "Сүүлийн хандалт", fr = "Accès récents" }
 agents.recent_empty = { ja = "アクセスはまだありません", en = "No access yet", zh = "暂无访问", zh_hant = "尚無存取", ko = "아직 접근 기록이 없습니다", mn = "Хандалт хараахан алга", fr = "Aucun accès pour l’instant" }
 agents.recent_note = { ja = "名前はエージェントの自己申告です。読み取った内容は記録しません。", en = "Agents choose their own names. What they read is not recorded.", zh = "名称由 Agent 自行提供。不会记录读取的内容。", zh_hant = "名稱由 Agent 自行提供。不會記錄讀取的內容。", ko = "이름은 에이전트가 스스로 밝힌 것입니다. 읽은 내용은 기록하지 않습니다.", mn = "Нэрийг агент өөрөө мэдэгддэг. Уншсан агуулгыг бүртгэдэггүй.", fr = "Les agents indiquent eux-mêmes leur nom. Ce qu’ils lisent n’est pas enregistré." }
+agents.no_name = { ja = "名前なし", en = "No name", zh = "无名称", zh_hant = "無名稱", ko = "이름 없음", mn = "Нэргүй", fr = "Sans nom" }
 agents.did_search_history = { ja = "履歴を検索", en = "Searched history", zh = "搜索历史", zh_hant = "搜尋歷史記錄", ko = "기록 검색", mn = "Түүхээс хайсан", fr = "Recherche dans l’historique" }
 agents.did_read_meeting = { ja = "会議を読み取り", en = "Read meetings", zh = "读取会议", zh_hant = "讀取會議", ko = "회의 읽기", mn = "Хурлыг уншсан", fr = "Lecture de réunions" }
 agents.did_generate = { ja = "文章を作成", en = "Wrote text", zh = "生成文字", zh_hant = "產生文字", ko = "글 작성", mn = "Текст үүсгэсэн", fr = "Texte rédigé" }
