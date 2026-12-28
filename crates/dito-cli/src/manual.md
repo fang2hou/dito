@@ -11,9 +11,9 @@ Dito is a dictation app on this Mac. It types what the user says and transcribes
 | `dito history read <id>` | One of these in full, also as it was spoken |
 | `dito meeting list [<text>] [--since <time>] [--limit <n>]` | Recorded meetings, newest first: start, length, title, and whether there are notes. The text is searched in titles and in what was said |
 | `dito meeting read <id> --notes` | The notes of a meeting: decided, to do, open, and how it went. `current` instead of the id reads the meeting being recorded |
-| `dito meeting read <id> [--page <n>]` | The notes and the transcript, which comes in pages |
+| `dito meeting read <id> [--page <n>]` | The notes and the transcript, which comes in pages. While the meeting is recorded its last page grows, so to read on later start with that page again |
 | `dito words add <word> ...` | Adds up to 20 names or terms to the wordbook, so that Dito spells them right, and says which were new |
-| `dito text generate [--system <text>] <prompt>` | A text written by the model Dito is set to. After 55 seconds the answer has `"finished": false` and holds what was written so far |
+| `dito text generate [--system <text>] <prompt>` | A text written by the model Dito is set to. After 55 seconds, or when the user dictates with the same model, the answer has `"finished": false` and holds what was written so far. With nothing written yet, a dictation gives an error: try again in a moment |
 | `dito models list` | The models Dito is set to and the other installed local ones |
 | `dito settings read` | The settings agents may change: name, value, allowed values, and the values the user has to confirm |
 | `dito settings change <name>=<value> ...` | Changes up to three settings, all of them or none, and prints the old and the new values |

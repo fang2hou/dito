@@ -51,6 +51,9 @@ pub struct Utterance {
     pub text: String,
 }
 
+/// Between two blocks of a meeting's text.
+pub(crate) const BLOCK_GAP: &str = "\n\n";
+
 /// The names speakers carry in text handed to a model, in the interface language.
 #[derive(Debug, Clone, Copy)]
 pub struct SpeakerNames<'a> {
@@ -131,25 +134,25 @@ impl MeetingContext {
         self.started_ts + (ms / 1000) as i64
     }
 
+    pub fn text(&self, names: SpeakerNames<'_>, timed: bool, local_offset_secs: i32) -> String {
+        self.blocks(names, timed, local_offset_secs).collect::<Vec<_>>().join(BLOCK_GAP)
+    }
+
     /// One block per utterance, the speaker named only when both sources were recorded and a time mark in front when
     /// `timed`, which lets a model cite when something was said. `local_offset_secs` places the mark in local time.
-    pub fn text(&self, names: SpeakerNames<'_>, timed: bool, local_offset_secs: i32) -> String {
-        self.utterances
-            .iter()
-            .map(|u| {
-                let mut line = String::new();
-                if timed {
-                    line.push_str(&format!("[{}] ", hhmm(self.wall_ts(u.start_ms), local_offset_secs)));
-                }
-                if self.both_sources {
-                    line.push_str(if u.speaker == Speaker::Me { names.me } else { names.others });
-                    line.push_str(": ");
-                }
-                line.push_str(&u.text);
-                line
-            })
-            .collect::<Vec<_>>()
-            .join("\n\n")
+    pub fn blocks(&self, names: SpeakerNames<'_>, timed: bool, local_offset_secs: i32) -> impl Iterator<Item = String> {
+        self.utterances.iter().map(move |u| {
+            let mut line = String::new();
+            if timed {
+                line.push_str(&format!("[{}] ", hhmm(self.wall_ts(u.start_ms), local_offset_secs)));
+            }
+            if self.both_sources {
+                line.push_str(if u.speaker == Speaker::Me { names.me } else { names.others });
+                line.push_str(": ");
+            }
+            line.push_str(&u.text);
+            line
+        })
     }
 }
 

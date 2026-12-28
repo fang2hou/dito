@@ -153,7 +153,8 @@ impl AgentTool {
             Self::ReadMeeting => Spec {
                 name: "read_meeting",
                 description: "Reads one meeting: the notes Dito wrote, and the transcript in pages. The notes are \
-                              short, so read them alone first when they may be enough.",
+                              short, so read them alone first when they may be enough. While a meeting is recorded \
+                              its last page grows: to read on later, start with that page again.",
                 right: Some(Right::ReadHistoryAndMeetings),
                 read_only: true,
                 input: json!({
@@ -192,7 +193,8 @@ impl AgentTool {
                 name: "generate_text",
                 description: "Has the text model Dito is set to write a text. It may be a cloud model, which costs the \
                               user money and receives the prompt. After 55 seconds it answers with what is written so \
-                              far and \"finished\": false.",
+                              far and \"finished\": false. A model on this Mac stops the same way when the user \
+                              dictates, or answers that it is busy.",
                 right: Some(Right::UseModels),
                 read_only: false,
                 input: json!({
@@ -233,10 +235,15 @@ impl AgentTool {
         self.spec().right
     }
 
+    /// It only returns something and changes nothing.
+    pub fn reads(self) -> bool {
+        self.spec().read_only
+    }
+
     fn definition(self) -> Tool {
         let Spec { name, description, read_only, input, .. } = self.spec();
         Tool::new(name, description, object(input))
-            .with_annotations(ToolAnnotations::new().read_only(read_only).destructive(false))
+            .with_annotations(ToolAnnotations::new().read_only(read_only).destructive(self == Self::ChangeSettings))
     }
 }
 

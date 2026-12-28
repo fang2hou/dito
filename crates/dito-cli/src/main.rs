@@ -176,3 +176,36 @@ async fn run(command: Command, app: App) -> Result<(), Unavailable> {
         Command::Print(text) => Ok(output::print(&text)?),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_option_reaches_the_tool() {
+        for (words, tool, arguments) in [
+            (
+                "history search --since 2026-12-28 --limit 3 on friday",
+                AgentTool::SearchHistory,
+                json!({ "text": "on friday", "since": "2026-12-28", "limit": 3 }),
+            ),
+            ("meeting list --since 2026-12-28", AgentTool::ListMeetings, json!({ "since": "2026-12-28" })),
+            ("meeting read 7 --page 2", AgentTool::ReadMeeting, json!({ "meeting": "7", "page": 2 })),
+            (
+                "meeting read current --notes",
+                AgentTool::ReadMeeting,
+                json!({ "meeting": "current", "notes_only": true }),
+            ),
+            (
+                "text generate --system Short. Hello",
+                AgentTool::GenerateText,
+                json!({ "system": "Short.", "prompt": "Hello" }),
+            ),
+        ] {
+            let Ok((Command::Call(called, given), _)) = parse(words.split(' ').map(OsString::from)) else {
+                panic!("{words}")
+            };
+            assert_eq!((called, given), (tool, arguments), "{words}");
+        }
+    }
+}

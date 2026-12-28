@@ -97,6 +97,13 @@ impl Store {
     pub(crate) fn execute_for_test(&self, sql: &str) {
         self.conn().execute_batch(sql).expect("test SQL runs");
     }
+
+    /// Every other use of the store waits until `meanwhile` is over.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self, meanwhile: impl FnOnce()) {
+        let _held = self.conn();
+        meanwhile();
+    }
 }
 
 /// A language a newer build wrote reads as unknown: the notes then settle their language again.

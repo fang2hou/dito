@@ -1,3 +1,5 @@
+use tokio::sync::watch;
+
 use crate::config::RecordMode;
 use crate::error::ErrorKind;
 use crate::intent::Intent;
@@ -76,5 +78,12 @@ impl HudState {
     /// A dictation or a command is recording or needs its models.
     pub fn is_busy(&self) -> bool {
         matches!(self, Self::Listening { .. } | Self::Transcribing | Self::Polishing | Self::Thinking | Self::Working)
+    }
+
+    /// For work that leaves a local model to the user: never returns once the controller is gone.
+    pub(crate) async fn wait_until_busy(hud: &mut watch::Receiver<Self>) {
+        if hud.wait_for(Self::is_busy).await.is_err() {
+            std::future::pending().await
+        }
     }
 }

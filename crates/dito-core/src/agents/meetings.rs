@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use super::history::{Search, shortened};
 use super::{Found, moment, unreadable};
 use crate::store::Store;
-use crate::transcription::{MeetingContext, SpeakerNames, TranscriptionStatus, Utterance};
+use crate::transcription::{BLOCK_GAP, MeetingContext, SpeakerNames, TranscriptionStatus};
 
 /// Claude Code cuts an answer at 25,000 tokens, and a Japanese character can take more than one.
 const PAGE_CHARS: usize = 12_000;
@@ -45,7 +45,7 @@ pub(super) fn list(store: &Store, status: &TranscriptionStatus, wanted: &Search)
 /// The notes come with the first page only.
 pub(super) fn read(store: &Store, status: &TranscriptionStatus, wanted: &Meeting) -> Found {
     let id = wanted.id(status)?;
-    let Some(mut meeting) = MeetingContext::read(store, status, id).map_err(unreadable)? else {
+    let Some(meeting) = MeetingContext::read(store, status, id).map_err(unreadable)? else {
         return Err(format!("There is no meeting with the id {id}."));
     };
     let offset = store.utc_offset_secs();
@@ -63,15 +63,21 @@ pub(super) fn read(store: &Store, status: &TranscriptionStatus, wanted: &Meeting
         "live": meeting.live
     });
     if !wanted.notes_only {
-        let mut pages = pages(std::mem::take(&mut meeting.utterances));
+        let mut pages = pages(meeting.blocks(NAMES, true, offset));
         let count = pages.len();
         if !(1..=count).contains(&page) {
             return Err(format!("This meeting has pages 1 to {count}."));
         }
-        meeting.utterances = pages.swap_remove(page - 1);
-        content["transcript"] = meeting.text(NAMES, true, offset).into();
+        content["transcript"] = pages.swap_remove(page - 1).into();
         read["page"] = page.into();
         read["pages"] = count.into();
+        if meeting.live && page == count {
+            read["read_on"] = format!(
+                "The meeting is still being recorded, so this page can grow. To read on later, start with page {page} \
+                 again."
+            )
+            .into();
+        }
     }
     read["content"] = content;
     Ok((read, 1))
@@ -94,17 +100,22 @@ fn minutes(ms: u64) -> u64 {
 }
 
 /// At least one page, and at least one utterance on each when there are any.
-fn pages(utterances: Vec<Utterance>) -> Vec<Vec<Utterance>> {
-    let mut pages = vec![Vec::new()];
+fn pages(blocks: impl Iterator<Item = String>) -> Vec<String> {
+    let mut pages = vec![String::new()];
     let mut chars = 0;
-    for utterance in utterances {
-        let more = utterance.text.chars().count();
-        if chars > 0 && chars + more > PAGE_CHARS {
-            pages.push(Vec::new());
+    for block in blocks {
+        let more = block.chars().count();
+        if chars > 0 && chars + BLOCK_GAP.len() + more > PAGE_CHARS {
+            pages.push(String::new());
             chars = 0;
         }
+        let page = pages.last_mut().expect("there is a page");
+        if chars > 0 {
+            page.push_str(BLOCK_GAP);
+            chars += BLOCK_GAP.len();
+        }
+        page.push_str(&block);
         chars += more;
-        pages.last_mut().expect("there is a page").push(utterance);
     }
     pages
 }
