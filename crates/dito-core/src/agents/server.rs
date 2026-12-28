@@ -2,38 +2,119 @@ use std::sync::Arc;
 
 use dito_agent::{AgentTool, Right, Rights};
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult, PaginatedRequestParams,
-    ServerConfig,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, JsonObject, ListToolsResult,
+    PaginatedRequestParams, ServerConfig,
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use serde_json::json;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tokio::net::UnixStream;
 use tokio_util::sync::CancellationToken;
 
+use super::access::{self, AccessList, Action, Outcome};
 use super::connection::Connection;
+use super::prompts::{self, PromptLanguage};
+use super::settings::{self, Reviewed, SettingChange, Wanted};
 use super::{Deps, status};
 
-const MAX_LOGGED_NAME: usize = 64;
+const NEEDS_CLICK: &str = "The user has to confirm this change, and this version of Dito cannot ask them for you. Nothing \
+                           was changed. Tell the user which setting to change in Dito.";
 
+#[derive(Clone)]
 pub(super) struct AgentServer {
     pub(super) deps: Arc<Deps>,
-    /// `AgentTool::right`, except in the test of a refused call: no tool needs a right yet.
-    pub(super) right_of: fn(AgentTool) -> Option<Right>,
+    pub(super) accesses: Arc<AccessList>,
+}
+
+/// What the agent gets, and what the access list says about it (`None`: not listed).
+struct Answer {
+    result: Result<Value, String>,
+    access: Option<(Action, Outcome)>,
+}
+
+impl Answer {
+    fn listed(result: Result<Value, String>, action: Action, outcome: Outcome) -> Self {
+        Self { result, access: Some((action, outcome)) }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeSettings {
+    changes: Vec<Wanted>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadPrompts {
+    language: PromptLanguage,
+}
+
+fn arguments<T: DeserializeOwned>(arguments: JsonObject) -> Result<T, ErrorData> {
+    serde_json::from_value(Value::Object(arguments)).map_err(|e| ErrorData::invalid_params(e.to_string(), None))
 }
 
 impl AgentServer {
-    pub(super) fn new(deps: Arc<Deps>) -> Self {
-        Self { deps, right_of: AgentTool::right }
+    fn call(&self, tool: AgentTool, given: JsonObject) -> Result<Answer, ErrorData> {
+        let cfg = self.deps.cfg.get();
+        if let Some(reason) = refusal(tool.right(), &cfg.agents.rights) {
+            let access = listed_as(tool).map(|action| (action, Outcome::NoRight));
+            return Ok(Answer { result: Err(reason), access });
+        }
+        let done = Outcome::Done { count: None };
+        Ok(match tool {
+            AgentTool::Status => Answer { result: Ok(json!(status::current(&self.deps))), access: None },
+            AgentTool::ReadSettings => Answer::listed(Ok(settings::listing(&cfg)), Action::ReadSettings, done),
+            AgentTool::ChangeSettings => self.change_settings(arguments::<ChangeSettings>(given)?.changes),
+            AgentTool::ReadPrompts => {
+                let ReadPrompts { language } = arguments(given)?;
+                Answer::listed(Ok(prompts::listing(&cfg.prompts, language)), Action::ReadPrompts, done)
+            }
+        })
     }
 
-    fn call(&self, tool: AgentTool) -> CallToolResult {
-        if let Some(reason) = refusal((self.right_of)(tool), &self.deps.cfg.get().agents.rights) {
-            return CallToolResult::error(vec![ContentBlock::text(reason)]);
+    fn change_settings(&self, wanted: Vec<Wanted>) -> Answer {
+        let mut reviewed = None;
+        let saved = self.deps.cfg.update(|cfg| {
+            let review = settings::review(cfg, wanted);
+            if let Ok(review) = &review
+                && !review.needs_click
+            {
+                *cfg = review.config.clone();
+            }
+            reviewed = Some(review);
+        });
+        let refused =
+            |reason: String, changes| Answer::listed(Err(reason), Action::ChangeSettings(changes), Outcome::Refused);
+        let Reviewed { changes, needs_click, .. } = match reviewed.expect("the update ran") {
+            Ok(reviewed) => reviewed,
+            Err(refusal) => return refused(refusal.to_string(), Vec::new()),
+        };
+        if needs_click {
+            return refused(NEEDS_CLICK.to_owned(), changes);
         }
-        match tool {
-            AgentTool::Status => CallToolResult::structured(json!(status::current(&self.deps))),
+        if let Err(e) = saved {
+            tracing::warn!("a change by an agent could not be saved: {e}");
+            return refused("Dito could not save its settings, so nothing was changed.".to_owned(), changes);
         }
+        let changed: Vec<_> = changes
+            .iter()
+            .map(|SettingChange { setting, old, new }| json!({ "name": setting.name(), "old": old, "new": new }))
+            .collect();
+        let done = Outcome::Done { count: None };
+        Answer::listed(Ok(json!({ "changed": changed })), Action::ChangeSettings(changes), done)
+    }
+}
+
+/// The entry of a call that was turned away before Dito looked at its arguments.
+fn listed_as(tool: AgentTool) -> Option<Action> {
+    match tool {
+        AgentTool::Status => None,
+        AgentTool::ReadSettings => Some(Action::ReadSettings),
+        AgentTool::ChangeSettings => Some(Action::ChangeSettings(Vec::new())),
+        AgentTool::ReadPrompts => Some(Action::ReadPrompts),
     }
 }
 
@@ -58,9 +139,9 @@ pub(super) fn refusal(right: Option<Right>, rights: &Rights) -> Option<String> {
     Some(format!("The user has not allowed agents to {what}. Only the user can turn this on in Dito."))
 }
 
-/// The name is a claim of the agent, so it is cut and only ever logged.
+/// The name is a claim of the agent, so it is only ever shown.
 fn claimed_name(context: &RequestContext<RoleServer>) -> String {
-    context.client_info().map(|client| client.name.chars().take(MAX_LOGGED_NAME).collect()).unwrap_or_default()
+    context.client_info().map(|client| access::shown_name(&client.name)).unwrap_or_default()
 }
 
 impl ServerHandler for AgentServer {
@@ -84,9 +165,17 @@ impl ServerHandler for AgentServer {
         let Some(tool) = AgentTool::named(&request.name) else {
             return Err(ErrorData::invalid_params(format!("unknown tool: {}", request.name), None));
         };
-        let result = self.call(tool);
-        let refused = result.is_error == Some(true);
-        tracing::info!(agent = ?claimed_name(&context), tool = tool.name(), refused, "agent call");
+        let Answer { result, access } = self.call(tool, request.arguments.unwrap_or_default())?;
+        let agent = claimed_name(&context);
+        let outcome = access.as_ref().map(|(_, outcome)| outcome);
+        tracing::info!(?agent, tool = tool.name(), ?outcome, "agent call");
+        if let Some((action, outcome)) = access {
+            self.accesses.add(agent, action, outcome);
+        }
+        let result = match result {
+            Ok(value) => CallToolResult::structured(value),
+            Err(reason) => CallToolResult::error(vec![ContentBlock::text(reason)]),
+        };
         Ok(result.into())
     }
 }

@@ -15,6 +15,7 @@ use super::*;
 use crate::config::{Config, LocalTextParams, RecordMode};
 use crate::error::ProviderResult;
 use crate::health::EngineStatus;
+use crate::prompts::AppTarget;
 use crate::provider::{Router, TextModel, Transcriber};
 use crate::transcription::SessionState;
 
@@ -53,6 +54,7 @@ struct Fixture {
     hud: watch::Sender<HudState>,
     transcription: watch::Sender<TranscriptionStatus>,
     status: watch::Receiver<ServiceStatus>,
+    recent: watch::Receiver<Vec<Access>>,
 }
 
 fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<TranscriptionStatus>) {
@@ -73,14 +75,19 @@ fn deps_in(data_dir: &Path) -> (Deps, watch::Sender<HudState>, watch::Sender<Tra
 fn dito_in(data_dir: &Path) -> Fixture {
     let (deps, hud, transcription) = deps_in(data_dir);
     let cfg = deps.cfg.clone();
-    let status = spawn(deps, &tokio::runtime::Handle::current());
-    Fixture { cfg, hud, transcription, status }
+    let AgentAccess { status, recent } = spawn(deps, &tokio::runtime::Handle::current());
+    Fixture { cfg, hud, transcription, status, recent }
 }
 
 impl Fixture {
     async fn set(&mut self, change: impl FnOnce(&mut Config), reached: fn(&ServiceStatus) -> bool) {
         self.cfg.update(change).unwrap();
         tokio::time::timeout(Duration::from_secs(5), self.status.wait_for(reached)).await.unwrap().unwrap();
+    }
+
+    /// What agents did, newest first.
+    fn accesses(&self) -> Vec<(Action, Outcome)> {
+        self.recent.borrow().iter().map(|access| (access.action.clone(), access.outcome)).collect()
     }
 
     async fn turn_off(&mut self) {
@@ -128,8 +135,18 @@ impl Agent {
     }
 
     async fn status(&mut self) -> Value {
-        let answer = self.request("tools/call", json!({ "name": "status", "arguments": {} })).await;
-        answer["result"]["structuredContent"].clone()
+        self.call("status", json!({})).await.unwrap()
+    }
+
+    /// The answer, or the reason why there is none.
+    async fn call(&mut self, tool: &str, arguments: Value) -> Result<Value, String> {
+        let answer = self.request("tools/call", json!({ "name": tool, "arguments": arguments })).await;
+        let result = &answer["result"];
+        if result["isError"] == true || result.is_null() {
+            let reason = result["content"][0]["text"].as_str().or(answer["error"]["message"].as_str());
+            return Err(reason.unwrap().to_owned());
+        }
+        Ok(result["structuredContent"].clone())
     }
 }
 
@@ -292,22 +309,119 @@ async fn the_status_tool_follows_what_dito_does_and_what_the_user_allows() {
 }
 
 #[tokio::test]
-async fn a_call_without_its_right_is_refused_over_the_socket() {
+async fn a_call_without_its_right_is_refused_and_listed() {
     let dir = tempfile::tempdir().unwrap();
-    let (deps, ..) = deps_in(dir.path());
-    let cfg = deps.cfg.clone();
-    let server = AgentServer { deps: Arc::new(deps), right_of: |_| Some(Right::AddWords) };
-    let (stream, dito_side) = UnixStream::pair().unwrap();
-    tokio::spawn(server::serve(server, dito_side, CancellationToken::new()));
-    let mut agent = Agent::greet(stream).await;
-    let call = json!({ "name": "status", "arguments": {} });
-    let refused = agent.request("tools/call", call).await["result"].clone();
-    assert_eq!(refused["isError"], true);
-    assert_eq!(refused["structuredContent"], Value::Null);
-    assert!(refused["content"][0]["text"].as_str().unwrap().contains("add words"), "{refused}");
+    let mut dito = dito_in(dir.path());
+    dito.turn_on().await;
+    let mut agent = Agent::connect(dir.path()).await;
+    let change = json!({ "changes": [{ "name": "general.record_mode", "value": "hold" }] });
+    for (tool, arguments, action) in [
+        ("change_settings", change.clone(), Action::ChangeSettings(Vec::new())),
+        ("read_prompts", json!({ "language": "ja" }), Action::ReadPrompts),
+        ("read_settings", json!({}), Action::ReadSettings),
+    ] {
+        let refused = agent.call(tool, arguments).await.unwrap_err();
+        assert!(refused.contains("change settings and prompts"), "{refused}");
+        assert_eq!(dito.accesses()[0], (action, Outcome::NoRight));
+    }
+    assert_eq!(dito.recent.borrow()[0].agent, "test-agent");
+    assert_eq!(dito.cfg.get().general, Config::default().general);
 
-    cfg.update(|cfg| cfg.agents.rights.add_words = true).unwrap();
-    assert_eq!(agent.status().await["dictation"], "idle");
+    agent.status().await;
+    assert_eq!(dito.accesses().len(), 3, "the status tells nothing about the user's content");
+    dito.cfg.update(|cfg| cfg.agents.rights.change_settings_and_prompts = true).unwrap();
+    agent.call("change_settings", change).await.expect("the right counts at once");
+}
+
+#[tokio::test]
+async fn an_agent_changes_all_settings_of_a_request_or_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dito = dito_in(dir.path());
+    dito.cfg.update(|cfg| cfg.agents.rights.change_settings_and_prompts = true).unwrap();
+    dito.turn_on().await;
+    let mut agent = Agent::connect(dir.path()).await;
+    let request = |changes: &[(&str, Value)]| {
+        let changes: Vec<_> = changes.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect();
+        json!({ "changes": changes })
+    };
+
+    let two = request(&[("general.preferred_language", json!("ja")), ("polish.enabled", json!("false"))]);
+    let changed = agent.call("change_settings", two).await.unwrap();
+    assert_eq!(
+        changed["changed"],
+        json!([
+            { "name": "general.preferred_language", "old": "auto", "new": "ja" },
+            { "name": "polish.enabled", "old": true, "new": false }
+        ])
+    );
+    let (listed, outcome) = dito.accesses().remove(0);
+    let language = SettingChange { setting: Setting::PreferredLanguage, old: json!("auto"), new: json!("ja") };
+    let polish = SettingChange { setting: Setting::Polish, old: json!(true), new: json!(false) };
+    assert_eq!((listed, outcome), (Action::ChangeSettings(vec![language, polish]), Outcome::Done { count: None }));
+
+    let before = dito.cfg.get();
+    assert_eq!(ConfigStore::open(dir.path().join("config.toml")).unwrap().get(), before, "it is saved");
+    let hold = ("general.record_mode", json!("hold"));
+    for (changes, reason) in [
+        (vec![hold.clone(), ("general.insert_method", json!("paste"))], "has to confirm"),
+        (vec![hold.clone(), ("general.shortcut", json!("Fn"))], "Agents cannot change this setting"),
+        (vec![hold.clone(), ("agents.enabled", json!(false))], "Agents cannot change this setting"),
+        (vec![hold.clone(), ("general.hud_height_level", json!(13))], r#"{"from":-2,"to":12}"#),
+        (vec![hold.clone(), hold.clone()], "each of them once"),
+        (vec![], "1 to 3 settings"),
+        (
+            vec![
+                hold,
+                ("general.appearance", json!("dark")),
+                ("general.show_dock_icon", json!(true)),
+                ("general.hud_position", json!("pointer")),
+            ],
+            "1 to 3 settings",
+        ),
+    ] {
+        let refused = agent.call("change_settings", request(&changes)).await.unwrap_err();
+        assert!(refused.contains(reason), "{refused}");
+        assert_eq!(dito.cfg.get(), before, "{reason}");
+        assert_eq!(dito.accesses()[0].1, Outcome::Refused);
+    }
+}
+
+#[tokio::test]
+async fn an_agent_reads_settings_and_prompts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut dito = dito_in(dir.path());
+    dito.cfg
+        .update(|cfg| {
+            cfg.agents.rights.change_settings_and_prompts = true;
+            cfg.prompts.ja.base = "the common rules".into();
+            cfg.prompts.add_application("com.example.notes", "Notes", &AppTarget::General);
+            cfg.prompts.remove_target(&AppTarget::builtin("teams").unwrap());
+        })
+        .unwrap();
+    dito.turn_on().await;
+    let mut agent = Agent::connect(dir.path()).await;
+
+    let settings = agent.call("read_settings", json!({})).await.unwrap()["settings"].clone();
+    assert_eq!(settings.as_array().unwrap().len(), Setting::ALL.len());
+    let insert = json!({
+        "name": "general.insert_method",
+        "value": "key_input",
+        "allowed": ["key_input", "paste"],
+        "user_must_confirm": ["paste"]
+    });
+    assert!(settings.as_array().unwrap().contains(&insert), "{settings}");
+
+    let prompts = agent.call("read_prompts", json!({ "language": "ja" })).await.unwrap();
+    assert_eq!(prompts["common"], "the common rules");
+    let targets = prompts["targets"].as_array().unwrap();
+    let ids: Vec<_> = targets.iter().map(|target| target["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, ["general", "slack", "herdr", "orca", "rex", "application:com.example.notes"]);
+    assert_eq!(targets[5]["name"], "Notes");
+    assert_eq!(targets[1]["examples"].as_array().unwrap().len(), 2);
+    assert!(agent.call("read_prompts", json!({ "language": "ko" })).await.is_err());
+
+    let read = Outcome::Done { count: None };
+    assert_eq!(dito.accesses(), [(Action::ReadPrompts, read), (Action::ReadSettings, read)]);
 }
 
 #[test]
