@@ -171,13 +171,19 @@ mod tests {
     use super::*;
     use crate::output_tap::tests::{Headset, assert_exist};
 
-    /// Builds the stream of a tap but never starts it, so nothing is recorded.
+    /// Builds the stream of a tap but never starts it, so nothing is recorded. Any error ends it.
     fn unstarted(
         device: &cpal::Device,
         config: cpal::SupportedStreamConfig,
-        _: Ended,
+        ended: Ended,
     ) -> Result<cpal::Stream, RecorderError> {
-        device.build_input_stream(config.into(), |_: &[f32], _: &_| {}, |_| {}, None).map_err(device_error)
+        let on_error = move |error: cpal::Error| *ended.lock().unwrap() = Some(error.to_string());
+        device.build_input_stream(config.into(), |_: &[f32], _: &_| {}, on_error, None).map_err(device_error)
+    }
+
+    fn assert_no_error_follows(tap: &OutputTap) {
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*tap.ended.lock().unwrap(), None);
     }
 
     #[test]
@@ -192,6 +198,9 @@ mod tests {
                 if fails { Err(RecorderError::OpenTimeout) } else { unstarted(device, config, ended) }
             });
             assert_eq!(tap.is_err(), fails);
+            if let Ok(tap) = &tap {
+                assert_no_error_follows(tap);
+            }
             drop(tap);
             assert_exist(&uid, false);
         }
@@ -204,6 +213,7 @@ mod tests {
         let output = || cpal::default_host().default_output_device().unwrap().id().unwrap();
         let headset = Headset::new();
         let first = OutputTap::of(headset.device().id().unwrap(), unstarted).unwrap();
+        assert_no_error_follows(&first);
         assert!(!first.is_current());
 
         let (stop, stopped) = mpsc::channel::<()>();
