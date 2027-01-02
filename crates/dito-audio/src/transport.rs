@@ -7,15 +7,17 @@ use std::mem::size_of;
 use std::ptr::NonNull;
 
 use objc2_core_audio::{
-    AudioDeviceID, AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress,
-    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyMute, kAudioDevicePropertyTransportType,
-    kAudioDevicePropertyVolumeScalar, kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
-    kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI,
-    kAudioDeviceTransportTypeThunderbolt, kAudioDeviceTransportTypeUSB, kAudioHardwareNoError,
-    kAudioHardwarePropertyTranslateUIDToDevice, kAudioObjectPropertyElementMain, kAudioObjectPropertyManufacturer,
-    kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeInput, kAudioObjectSystemObject,
+    AudioDeviceID, AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectID,
+    AudioObjectPropertyAddress, kAudioAggregateDevicePropertyFullSubDeviceList, kAudioAggregateDevicePropertyTapList,
+    kAudioDevicePropertyDeviceIsAlive, kAudioDevicePropertyMute, kAudioDevicePropertyNominalSampleRate,
+    kAudioDevicePropertyStreams, kAudioDevicePropertyTransportType, kAudioDevicePropertyVolumeScalar,
+    kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE, kAudioDeviceTransportTypeBuiltIn,
+    kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypePCI, kAudioDeviceTransportTypeThunderbolt,
+    kAudioDeviceTransportTypeUSB, kAudioHardwareNoError, kAudioHardwarePropertyTranslateUIDToDevice,
+    kAudioObjectPropertyElementMain, kAudioObjectPropertyManufacturer, kAudioObjectPropertyScopeGlobal,
+    kAudioObjectPropertyScopeInput, kAudioObjectSystemObject,
 };
-use objc2_core_foundation::{CFRetained, CFString};
+use objc2_core_foundation::{CFArray, CFRetained, CFString};
 
 /// Unknown (`None`) is refused: a device whose connection cannot be determined is not worth a side effect.
 pub(crate) fn allows_auto_probe(transport: Option<u32>) -> bool {
@@ -66,7 +68,7 @@ pub(crate) fn is_muted(uid: &str, channels: u16) -> bool {
     })
 }
 
-fn address(selector: u32, scope: u32, element: u32) -> AudioObjectPropertyAddress {
+pub(crate) fn address(selector: u32, scope: u32, element: u32) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress { mSelector: selector, mScope: scope, mElement: element }
 }
 
@@ -74,7 +76,7 @@ fn address(selector: u32, scope: u32, element: u32) -> AudioObjectPropertyAddres
 ///
 /// # Safety
 /// `T` is the type Core Audio writes for this property.
-unsafe fn read<T: Copy + Default>(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> Option<T> {
+pub(crate) unsafe fn read<T: Copy + Default>(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> Option<T> {
     let mut value = T::default();
     let mut size = size_of::<T>() as u32;
     // SAFETY: `value` has the `size` passed and, by the contract of this function, the type written; the status is
@@ -133,12 +135,69 @@ pub(crate) fn is_alive(uid: &str) -> bool {
 }
 
 pub(crate) fn maker_of(uid: &str) -> Option<String> {
-    let address =
-        address(kAudioObjectPropertyManufacturer, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
-    // SAFETY: this property is one CFStringRef, which an `Option` of a non-null pointer has the layout of.
-    let maker: Option<NonNull<CFString>> = unsafe { read(device_for_uid(uid)?, &address) }?;
-    // SAFETY: the caller owns the string this property returns.
-    maker.map(|maker| unsafe { CFRetained::from_raw(maker) }.to_string())
+    // SAFETY: this property is one CFStringRef that the caller owns.
+    unsafe { read_string(device_for_uid(uid)?, kAudioObjectPropertyManufacturer) }
+}
+
+#[cfg(test)]
+pub(crate) fn tap_uid(tap: AudioObjectID) -> Option<String> {
+    // SAFETY: this property is one CFStringRef that the caller owns.
+    unsafe { read_string(tap, objc2_core_audio::kAudioTapPropertyUID) }
+}
+
+/// # Safety
+/// The property is one CFStringRef that the caller owns.
+unsafe fn read_string(object: AudioObjectID, selector: u32) -> Option<String> {
+    let address = address(selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+    // SAFETY: by the contract of this function the property is one CFStringRef, which an `Option` of a non-null
+    // pointer has the layout of.
+    let string: Option<NonNull<CFString>> = unsafe { read(object, &address) }?;
+    // SAFETY: by the contract of this function the caller owns the string.
+    string.map(|string| unsafe { CFRetained::from_raw(string) }.to_string())
+}
+
+/// In samples per second; `None` once the device is gone.
+pub(crate) fn sample_rate_of(uid: &str) -> Option<f64> {
+    let address = address(
+        kAudioDevicePropertyNominalSampleRate,
+        kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain,
+    );
+    // SAFETY: this property is one f64.
+    unsafe { read(device_for_uid(uid)?, &address) }
+}
+
+pub(crate) fn input_streams(device: AudioDeviceID) -> Option<usize> {
+    let address = address(kAudioDevicePropertyStreams, kAudioObjectPropertyScopeInput, kAudioObjectPropertyElementMain);
+    let mut size = 0;
+    // SAFETY: the property takes no qualifier, and `address` and `size` outlive the call, which writes one u32.
+    let status = unsafe {
+        AudioObjectGetPropertyDataSize(device, NonNull::from(&address), 0, std::ptr::null(), NonNull::from(&mut size))
+    };
+    (status == kAudioHardwareNoError).then_some(size as usize / size_of::<AudioObjectID>())
+}
+
+/// The devices an aggregate device is made of, active or not.
+pub(crate) fn sub_device_uids(aggregate: AudioDeviceID) -> Option<Vec<String>> {
+    // SAFETY: this property is an array of CFStrings.
+    unsafe { read_strings(aggregate, kAudioAggregateDevicePropertyFullSubDeviceList) }
+}
+
+pub(crate) fn tap_uids(aggregate: AudioDeviceID) -> Option<Vec<String>> {
+    // SAFETY: this property is an array of CFStrings.
+    unsafe { read_strings(aggregate, kAudioAggregateDevicePropertyTapList) }
+}
+
+/// # Safety
+/// The property is a CFArrayRef of CFStrings that the caller owns.
+unsafe fn read_strings(object: AudioObjectID, selector: u32) -> Option<Vec<String>> {
+    let address = address(selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain);
+    // SAFETY: by the contract of this function the property is one CFArrayRef, which an `Option` of a non-null pointer
+    // has the layout of.
+    let strings: Option<NonNull<CFArray<CFString>>> = unsafe { read(object, &address) }?;
+    // SAFETY: by the contract of this function the caller owns the array.
+    let strings = unsafe { CFRetained::from_raw(strings?) };
+    Some(strings.iter().map(|string| string.to_string()).collect())
 }
 
 #[cfg(test)]

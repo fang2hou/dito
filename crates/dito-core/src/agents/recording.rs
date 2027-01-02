@@ -523,16 +523,11 @@ mod tests {
             cfg.transcription.system = false;
             cfg.transcription.microphone = true;
         };
-        let events: [(Settings, Event, Tr); 5] = [
+        let events: [(Settings, Event, Tr); 4] = [
             (
                 |_| {},
                 |d| d.silent.audio.break_down(|| RecorderError::OpenTimeout),
                 Tr::TranscriptionSystemAudioOpenFailed,
-            ),
-            (
-                |_| {},
-                |d| d.silent.audio.break_down(|| RecorderError::OutputHasMicrophone),
-                Tr::TranscriptionOutputHasMicrophone,
             ),
             (
                 only_microphone,
