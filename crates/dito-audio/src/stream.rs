@@ -103,8 +103,8 @@ pub(crate) fn keep_current<S>(
 }
 
 /// Starts an input stream in `config` that hands over mono samples, and whether any sample of the device was not
-/// exactly zero, which the mono mix of opposite channels no longer tells. For an output device, Core Audio records
-/// what it plays through a process tap.
+/// exactly zero, which the mono mix of opposite channels no longer tells. `device` must be an input: for an output, cpal
+/// would open its microphone or make a tap of its own.
 pub(crate) fn open_stream(
     device: &Device,
     config: cpal::SupportedStreamConfig,

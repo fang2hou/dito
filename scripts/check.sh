@@ -11,8 +11,8 @@
 #         the default features (pulls the native runtimes: needs cmake and the Xcode Metal toolchain).
 #
 # Not run here, see docs/IMPLEMENTATION.md (Testing): dito-platform --test keychain and --test loopback (ignored;
-# Keychain, Accessibility), dito-runtimes regression tests and examples (real models), screenshot rendering, clippy
-# (mise run lint:rust) and release builds.
+# Keychain, Accessibility), the system audio tap tests of dito-audio (ignored; a sound output), dito-runtimes
+# regression tests and examples (real models), screenshot rendering, clippy (mise run lint:rust) and release builds.
 #
 # Notes:
 #   - Integration tests are listed by name, because bedrock needs a run of its own; a file missing

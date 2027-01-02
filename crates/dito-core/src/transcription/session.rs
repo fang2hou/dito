@@ -26,7 +26,6 @@ use super::source::{SourceEvent, detect};
 use super::wordbook::SessionWordbook;
 use super::{AudioSource, LiveAudio, LiveInput, Readiness, Sources, Speaker, VoiceDetectors};
 use crate::config::ConfigStore;
-use crate::controller::RecorderError;
 use crate::error::{ErrorKind, ProviderError, ProviderResult};
 use crate::factory::Engines;
 use crate::i18n::{Lang, Tr};
@@ -465,10 +464,9 @@ impl Streams<'_> {
             });
             let input = audio.open(source, on_chunk).map_err(|e| {
                 tracing::warn!("transcription: the {source:?} stream could not be opened: {e}");
-                let reason = match (source, e) {
-                    (AudioSource::Microphone, _) => Tr::TranscriptionAudioOpenFailed,
-                    (AudioSource::System, RecorderError::OutputHasMicrophone) => Tr::TranscriptionOutputHasMicrophone,
-                    (AudioSource::System, _) => Tr::TranscriptionSystemAudioOpenFailed,
+                let reason = match source {
+                    AudioSource::Microphone => Tr::TranscriptionAudioOpenFailed,
+                    AudioSource::System => Tr::TranscriptionSystemAudioOpenFailed,
                 };
                 lang.tr(reason).to_owned()
             })?;
@@ -1072,6 +1070,7 @@ mod tests {
     use std::sync::{Mutex, OnceLock, Weak};
 
     use super::*;
+    use crate::controller::RecorderError;
     use crate::factory::FixedEngines;
     use crate::provider::mock::{MockTextModel, MockTranscriber};
     use crate::store::{ParagraphState, Speaker};

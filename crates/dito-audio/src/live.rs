@@ -9,8 +9,10 @@ use dito_core::controller::RecorderError;
 use dito_core::transcription::{AudioSource, ChunkSink, LiveAudio, LiveInput};
 
 use crate::capture::{AutoOverrides, Microphone, resolve_input};
+use crate::output_tap::OutputSource;
 use crate::resample::Resampler;
 use crate::stream::{Ended, OPEN_TIMEOUT, Pace, StreamThread, device_error, hold, keep_current, open_stream};
+use crate::transport;
 
 /// A system audio stream checks once a second that it still records the device the sound goes to. The session shows a
 /// banner when it gives up.
@@ -92,29 +94,42 @@ fn open_microphone(
 /// A recording of what one output device plays. Core Audio binds the tap to that device, so it hears nothing once the
 /// sound goes to another one.
 struct OutputTap {
-    device: cpal::DeviceId,
+    output: cpal::DeviceId,
+    sample_rate: Option<f64>,
     ended: Ended,
+    /// Dropped before the device it reads.
     _stream: cpal::Stream,
+    _source: OutputSource,
 }
 
 impl OutputTap {
-    /// Loopback needs macOS 14.6; the tap is created when the stream is built.
     fn open(sink: &SharedSink) -> Result<Self, RecorderError> {
-        let device = cpal::default_host().default_output_device().ok_or(RecorderError::NoInputDevice)?;
-        // cpal opens the microphone of such a device instead of a tap on its output.
-        if device.supports_input() {
-            return Err(RecorderError::OutputHasMicrophone);
-        }
-        let config = device.default_output_config().map_err(device_error)?;
-        let ended = Ended::default();
-        let stream = open_into(sink, &device, config, ended.clone())?;
-        Ok(Self { device: device.id().map_err(device_error)?, ended, _stream: stream })
+        let output = cpal::default_host().default_output_device().ok_or(RecorderError::NoInputDevice)?;
+        let start = |device: &_, config, ended| open_into(sink, device, config, ended);
+        Self::of(output.id().map_err(device_error)?, start)
     }
 
-    /// Whether it still runs, on the device the sound goes to.
+    fn of(
+        output: cpal::DeviceId,
+        start: impl FnOnce(&cpal::Device, cpal::SupportedStreamConfig, Ended) -> Result<cpal::Stream, RecorderError>,
+    ) -> Result<Self, RecorderError> {
+        // Read first, so a change while the tap opens is noticed at the next look.
+        let sample_rate = transport::sample_rate_of(output.id());
+        let source = OutputSource::new(output.id())?;
+        let config = source.device().default_input_config().map_err(device_error)?;
+        let ended = Ended::default();
+        let stream = start(source.device(), config, ended.clone())?;
+        Ok(Self { output, sample_rate, ended, _stream: stream, _source: source })
+    }
+
+    /// Whether it still runs, on the device the sound goes to. The stream reports only what happens to the tap, so the
+    /// output itself is looked at here.
     fn is_current(&self) -> bool {
         let output = cpal::default_host().default_output_device().and_then(|device| device.id().ok());
-        output.as_ref() == Some(&self.device) && self.ended.lock().is_ok_and(|ended| ended.is_none())
+        output.as_ref() == Some(&self.output)
+            && transport::is_alive(self.output.id())
+            && transport::sample_rate_of(self.output.id()).is_none_or(|rate| Some(rate) == self.sample_rate)
+            && self.ended.lock().is_ok_and(|ended| ended.is_none())
     }
 }
 
@@ -154,6 +169,70 @@ impl LiveAudio for LiveCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::output_tap::tests::{Headset, assert_exist};
+
+    /// Builds the stream of a tap but never starts it, so nothing is recorded. Any error ends it.
+    fn unstarted(
+        device: &cpal::Device,
+        config: cpal::SupportedStreamConfig,
+        ended: Ended,
+    ) -> Result<cpal::Stream, RecorderError> {
+        let on_error = move |error: cpal::Error| *ended.lock().unwrap() = Some(error.to_string());
+        device.build_input_stream(config.into(), |_: &[f32], _: &_| {}, on_error, None).map_err(device_error)
+    }
+
+    fn assert_no_error_follows(tap: &OutputTap) {
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(*tap.ended.lock().unwrap(), None);
+    }
+
+    #[test]
+    #[ignore = "creates private devices in Core Audio; needs a Mac with a sound output"]
+    fn a_tap_that_fails_to_start_or_is_closed_leaves_nothing_behind() {
+        let headset = Headset::new();
+        for fails in [true, false] {
+            let mut uid = String::new();
+            let tap = OutputTap::of(headset.device().id().unwrap(), |device, config, ended| {
+                uid = device.id().unwrap().id().to_owned();
+                assert_exist(&uid, true);
+                if fails { Err(RecorderError::OpenTimeout) } else { unstarted(device, config, ended) }
+            });
+            assert_eq!(tap.is_err(), fails);
+            if let Ok(tap) = &tap {
+                assert_no_error_follows(tap);
+            }
+            drop(tap);
+            assert_exist(&uid, false);
+        }
+    }
+
+    #[test]
+    #[ignore = "creates private devices in Core Audio; needs a Mac with a sound output"]
+    fn a_tap_of_another_device_is_opened_again_on_the_current_output() {
+        const PACE: Pace = Pace { check: Duration::from_millis(1), retry: Duration::from_millis(1), tries: 5 };
+        let output = || cpal::default_host().default_output_device().unwrap().id().unwrap();
+        let headset = Headset::new();
+        let first = OutputTap::of(headset.device().id().unwrap(), unstarted).unwrap();
+        assert_no_error_follows(&first);
+        assert!(!first.is_current());
+
+        let (stop, stopped) = mpsc::channel::<()>();
+        let stop = std::cell::Cell::new(Some(stop));
+        let opened = std::cell::RefCell::new(Vec::new());
+        let is_current = |tap: &OutputTap| {
+            let current = tap.is_current();
+            if current {
+                drop(stop.take());
+            }
+            current
+        };
+        let open = || {
+            opened.borrow_mut().push(output());
+            OutputTap::of(output(), unstarted)
+        };
+        assert!(keep_current(&stopped, &PACE, first, is_current, open).is_none());
+        assert_eq!(*opened.borrow(), [output()], "once, on the output the sound goes to now");
+    }
 
     #[test]
     fn stopping_does_not_wait_for_a_stream_that_is_still_opening() {

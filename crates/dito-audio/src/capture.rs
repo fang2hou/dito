@@ -10,6 +10,7 @@ use dito_core::audio::{AudioClip, SAMPLE_RATE};
 use dito_core::controller::{Recorder, RecorderError, SampleTap};
 
 use crate::delivery::{Blocks, Buffer, Feed, OPENING, Watch};
+use crate::output_tap::is_own_device;
 use crate::resample::Resampler;
 use crate::stream::{Ended, OPEN_TIMEOUT, StreamThread, device_error, open_stream};
 use crate::transport;
@@ -59,8 +60,9 @@ impl InputDevice {
 /// One enumeration pass. Reads device properties only; opens nothing.
 fn connected_inputs() -> Vec<(Device, String)> {
     let Ok(devices) = cpal::default_host().input_devices() else { return Vec::new() };
-    let is_alive = |device: &Device| device.id().map_or(true, |id| transport::is_alive(id.id()));
-    devices.filter(is_alive).filter_map(|d| device_name(&d).map(|name| (d, name))).collect()
+    let is_microphone =
+        |device: &Device| device.id().map_or(true, |id| !is_own_device(id.id()) && transport::is_alive(id.id()));
+    devices.filter(is_microphone).filter_map(|d| device_name(&d).map(|name| (d, name))).collect()
 }
 
 fn transport_of(device: &Device) -> Option<u32> {

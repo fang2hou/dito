@@ -3,6 +3,7 @@
 mod capture;
 mod delivery;
 mod live;
+mod output_tap;
 mod resample;
 mod stream;
 mod transport;
